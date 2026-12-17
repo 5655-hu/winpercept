@@ -1,0 +1,16 @@
+# WinPercept default hard budget configuration (model-agnostic UTF-8 bytes + node caps)
+
+[observe]
+max_bytes = 4096
+max_nodes = 40
+max_visited = 2500
+max_depth = 16
+timeout_ms = 500
+quality_threshold = 0.25
+
+[diff]
+max_bytes = 1200
+max_nodes = 20
+
+[daemon]
+idle_exit_secs = 300

@@ -1,0 +1,16 @@
+[package]
+name = "wp-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WinPercept single-binary runtime: CLI, MCP stdio server, DACL Named Pipe daemon, and Windows UIA3 worker."
+
+[[bin]]
+name = "winpercept"
+path = "src/main.rs"
+
+[dependencies]
+wp-core = { path = "../wp-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+windows = { workspace = true }
