@@ -1,22 +1,24 @@
-//! MCP stdio JSON-RPC 2.0 server exposing WinPercept's Phase 1 tools:
-//! `desktop_list`, `observe`, `query`, `act`, and `session_control`.
+//! MCP stdio JSON-RPC 2.0 server exposing WinPercept's 7 Phase 2 tools:
+//! `desktop_list`, `observe`, `query`, `act`, `batch`, `wait_for`, and `session_control`.
 //!
 //! Strictly writes protocol frames to `stdout` and diagnostics to `stderr`.
 
 use crate::daemon;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
 use wp_core::error::{ActionStatus, ErrorCode, WpError};
 use wp_core::protocol::{
-    ActRequest, ActionKind, DaemonRequest, DaemonResponse, QueryFilter, SessionAction, WindowTarget,
+    ActRequest, ActionKind, BatchRequest, BatchStep, DaemonRequest, DaemonResponse,
+    ExpectCondition, ObserveMode, QueryFilter, SessionAction, WaitCondition, WaitForRequest,
+    WindowTarget,
 };
 
-/// Return the compact MCP `tools/list` definition (5 orthogonal Phase 1 tools).
+/// Return the compact MCP `tools/list` definition (7 orthogonal Phase 2 tools, < 5200B).
 pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "desktop_list",
-            "description": "List visible top-level Windows desktop windows with HWND, PID, DPI awareness, and title.",
+            "description": "List visible top-level desktop windows with HWND, PID, process, DPI, and title.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -25,21 +27,22 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "observe",
-            "description": "Observe a window via UIA3 CacheRequest and return a hard-budgeted compact text snapshot with non-recycled ref_ids (0 screenshots).",
+            "description": "Observe a window via UIA3 into a budgeted text snapshot or semantic diff.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "hwnd": { "type": "integer", "description": "Exact window HWND (decimal)." },
-                    "title_contains": { "type": "string", "description": "Case-insensitive window title or class substring." },
-                    "max_bytes": { "type": "integer", "description": "UTF-8 byte ceiling (default 4096)." },
-                    "max_nodes": { "type": "integer", "description": "Max emitted nodes (default 40)." }
+                    "title_contains": { "type": "string", "description": "Window title or class substring." },
+                    "max_bytes": { "type": "integer" },
+                    "max_nodes": { "type": "integer" },
+                    "mode": { "type": "string", "enum": ["full", "diff"] }
                 },
                 "additionalProperties": false
             }
         },
         {
             "name": "query",
-            "description": "Filter controls inside the active snapshot on demand by role, name, or automation_id.",
+            "description": "Filter controls in the active snapshot by role, name, or automation_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -55,23 +58,61 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "act",
-            "description": "Execute a semantic-first action against a snapshot-bound ref_id with SQLite idempotency and 5-pt occlusion guards.",
+            "description": "Execute semantic-first action on ref_id with 7-gate checks, EffectWitness, and consent.",
             "inputSchema": {
                 "type": "object",
                 "required": ["ref_id", "action"],
                 "properties": {
                     "ref_id": { "type": "string" },
                     "action": { "type": "string", "enum": ["click", "double_click", "focus", "toggle", "set_value"] },
-                    "text": { "type": "string", "description": "Required when action='set_value'." },
-                    "idempotency_key": { "type": "string", "description": "Optional crash-safe SQLite WAL deduplication key." },
-                    "allow_pointer_fallback": { "type": "boolean", "description": "Allow 5-pt verified SendInput fallback if UIA pattern is missing." }
+                    "text": { "type": "string", "description": "Required for set_value." },
+                    "idempotency_key": { "type": "string" },
+                    "allow_pointer_fallback": { "type": "boolean" },
+                    "expect": { "type": "object", "description": "Postcondition {kind,...}." },
+                    "settle_ms": { "type": "integer" },
+                    "consent_token": { "type": "string" },
+                    "force_pointer": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "batch",
+            "description": "Run sequential act/wait_for steps (stop-on-error default) with idempotency.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["steps"],
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "items": { "type": "object", "description": "{type:'act'|'wait_for',...} or {act|wait_for}." }
+                    },
+                    "stop_on_error": { "type": "boolean" },
+                    "max_steps": { "type": "integer" },
+                    "idempotency_key": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "wait_for",
+            "description": "Wait via WinEvent/UIA cache for window, control, value, or ui_idle condition.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["condition"],
+                "properties": {
+                    "condition": { "type": "object", "description": "WaitCondition {kind,...}." },
+                    "hwnd": { "type": "integer" },
+                    "title_contains": { "type": "string" },
+                    "snapshot_id": { "type": "string" },
+                    "timeout_ms": { "type": "integer" }
                 },
                 "additionalProperties": false
             }
         },
         {
             "name": "session_control",
-            "description": "Inspect or control the persistent local wp-daemon session (status, pause, resume, shutdown).",
+            "description": "Control wp-daemon session (status, pause, resume, shutdown).",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -84,31 +125,336 @@ pub fn tool_definitions() -> Value {
     ])
 }
 
+fn parse_optional_target(args: &Value) -> Result<Option<WindowTarget>, WpError> {
+    if let Some(h_val) = args.get("hwnd").filter(|v| !v.is_null()) {
+        let h = h_val.as_u64().ok_or_else(|| {
+            WpError::new(ErrorCode::InvalidRequest, "'hwnd' must be an unsigned integer")
+        })?;
+        return Ok(Some(WindowTarget::Hwnd(h)));
+    }
+    if let Some(t_val) = args.get("title_contains").filter(|v| !v.is_null()) {
+        let t = t_val.as_str().ok_or_else(|| {
+            WpError::new(ErrorCode::InvalidRequest, "'title_contains' must be a string")
+        })?;
+        return Ok(Some(WindowTarget::TitleContains(t.to_string())));
+    }
+    if let Some(target_val) = args.get("target").filter(|v| !v.is_null()) {
+        let parsed: WindowTarget = serde_json::from_value(target_val.clone()).map_err(|e| {
+            WpError::new(ErrorCode::InvalidRequest, format!("invalid 'target': {e}"))
+        })?;
+        return Ok(Some(parsed));
+    }
+    Ok(None)
+}
+
+fn parse_optional_usize(args: &Value, key: &str) -> Result<Option<usize>, WpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(|n| Some(n as usize))
+            .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, format!("'{key}' must be an integer"))),
+    }
+}
+
+fn parse_optional_u64(args: &Value, key: &str) -> Result<Option<u64>, WpError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, format!("'{key}' must be an integer"))),
+    }
+}
+
+/// Parse an `ActRequest` from MCP tool arguments or a batch step object.
+pub fn parse_act_request(args: &Value) -> Result<ActRequest, WpError> {
+    let ref_id = args
+        .get("ref_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "act requires 'ref_id'"))?
+        .to_string();
+
+    let action_val = args
+        .get("action")
+        .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "act requires 'action'"))?;
+
+    let action = if let Some(action_str) = action_val.as_str() {
+        match action_str {
+            "click" => ActionKind::Click,
+            "double_click" => ActionKind::DoubleClick,
+            "focus" => ActionKind::Focus,
+            "toggle" => ActionKind::Toggle,
+            "set_value" => {
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        WpError::new(ErrorCode::InvalidRequest, "set_value requires 'text'")
+                    })?
+                    .to_string();
+                ActionKind::SetValue { text }
+            }
+            other => {
+                return Err(WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("unknown action '{other}'"),
+                ))
+            }
+        }
+    } else if action_val.is_object() {
+        serde_json::from_value::<ActionKind>(action_val.clone()).map_err(|e| {
+            WpError::new(ErrorCode::InvalidRequest, format!("invalid 'action': {e}"))
+        })?
+    } else {
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            "act 'action' must be a string or ActionKind object",
+        ));
+    };
+
+    let expect = match args.get("expect") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value::<ExpectCondition>(v.clone()).map_err(|e| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("invalid act 'expect' condition: {e}"),
+            )
+        })?),
+    };
+
+    let settle_ms = parse_optional_u64(args, "settle_ms")?;
+
+    Ok(ActRequest {
+        ref_id,
+        action,
+        idempotency_key: args
+            .get("idempotency_key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        allow_pointer_fallback: args
+            .get("allow_pointer_fallback")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        expect,
+        settle_ms,
+        consent_token: args
+            .get("consent_token")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        force_pointer: args
+            .get("force_pointer")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+    })
+}
+
+fn ensure_filter_defaults(filter_val: &mut Value) {
+    if let Value::Object(map) = filter_val {
+        if !map.contains_key("interactive_only") {
+            map.insert("interactive_only".to_string(), Value::Bool(false));
+        }
+    }
+}
+
+/// Normalize and deserialize a `WaitCondition` from JSON, filling `QueryFilter.interactive_only`
+/// defaults and optional outer `WindowTarget` fallback for `window_open`/`window_closed`.
+pub fn parse_wait_condition(
+    cond_val: &Value,
+    outer_target: Option<&WindowTarget>,
+) -> Result<WaitCondition, WpError> {
+    let mut normalized = cond_val.clone();
+    if let Value::Object(ref mut map) = normalized {
+        if let Some(f) = map.get_mut("filter") {
+            ensure_filter_defaults(f);
+        }
+        let kind = map.get("kind").and_then(|v| v.as_str()).map(|s| s.to_string());
+        if matches!(kind.as_deref(), Some("window_open") | Some("window_closed"))
+            && !map.contains_key("target")
+        {
+            if let Some(t) = parse_optional_target(cond_val)? {
+                map.insert(
+                    "target".to_string(),
+                    serde_json::to_value(t).unwrap_or(Value::Null),
+                );
+            } else if let Some(t) = outer_target {
+                map.insert(
+                    "target".to_string(),
+                    serde_json::to_value(t).unwrap_or(Value::Null),
+                );
+            }
+        }
+        if kind.as_deref() == Some("control_appear") && !map.contains_key("filter") {
+            let mut filter_map = Map::new();
+            for k in ["role", "name_contains", "automation_id", "interactive_only", "limit"] {
+                if let Some(v) = map.get(k) {
+                    filter_map.insert(k.to_string(), v.clone());
+                }
+            }
+            if !filter_map.is_empty() {
+                if !filter_map.contains_key("interactive_only") {
+                    filter_map.insert("interactive_only".to_string(), Value::Bool(false));
+                }
+                map.insert("filter".to_string(), Value::Object(filter_map));
+            }
+        }
+    }
+
+    serde_json::from_value::<WaitCondition>(normalized).map_err(|e| {
+        WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("invalid wait_for 'condition': {e}"),
+        )
+    })
+}
+
+/// Parse a `WaitForRequest` from MCP tool arguments or a batch step object.
+pub fn parse_wait_for_request(args: &Value) -> Result<WaitForRequest, WpError> {
+    if let Some(s) = args.get("snapshot_id").filter(|v| !v.is_null()) {
+        if !s.is_string() {
+            return Err(WpError::new(
+                ErrorCode::InvalidRequest,
+                "wait_for 'snapshot_id' must be a string",
+            ));
+        }
+    }
+    let target = parse_optional_target(args)?;
+    let cond_val = args
+        .get("condition")
+        .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "wait_for requires 'condition'"))?;
+    let condition = parse_wait_condition(cond_val, target.as_ref())?;
+    let timeout_ms = parse_optional_u64(args, "timeout_ms")?;
+
+    Ok(WaitForRequest {
+        target,
+        condition,
+        timeout_ms,
+    })
+}
+
+/// Parse a single `BatchStep` supporting `{type: "act"|"wait_for", ...}` and `{act: ...}` / `{wait_for: ...}`.
+pub fn parse_batch_step(step: &Value, index: usize) -> Result<BatchStep, WpError> {
+    let obj = step.as_object().ok_or_else(|| {
+        WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("batch step[{index}] must be an object"),
+        )
+    })?;
+
+    if let Some(act_val) = obj.get("act") {
+        return parse_act_request(act_val).map(BatchStep::Act).map_err(|e| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("batch step[{index}] act error: {}", e.message),
+            )
+        });
+    }
+    if let Some(wait_val) = obj.get("wait_for") {
+        return parse_wait_for_request(wait_val)
+            .map(BatchStep::WaitFor)
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("batch step[{index}] wait_for error: {}", e.message),
+                )
+            });
+    }
+    match obj.get("type").and_then(|v| v.as_str()) {
+        Some("act") => parse_act_request(step).map(BatchStep::Act).map_err(|e| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("batch step[{index}] act error: {}", e.message),
+            )
+        }),
+        Some("wait_for") => parse_wait_for_request(step)
+            .map(BatchStep::WaitFor)
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("batch step[{index}] wait_for error: {}", e.message),
+                )
+            }),
+        Some(other) => Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("batch step[{index}] has unknown type '{other}'"),
+        )),
+        None => Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("batch step[{index}] requires 'type' ('act'|'wait_for') or 'act'/'wait_for' object"),
+        )),
+    }
+}
+
+/// Parse a `BatchRequest` from MCP tool arguments or JSON payload.
+pub fn parse_batch_request(args: &Value) -> Result<BatchRequest, WpError> {
+    let steps_arr = args
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "batch requires 'steps' array"))?;
+
+    let mut steps = Vec::with_capacity(steps_arr.len());
+    for (idx, step) in steps_arr.iter().enumerate() {
+        steps.push(parse_batch_step(step, idx)?);
+    }
+
+    let stop_on_error = match args.get("stop_on_error") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or_else(|| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                "batch 'stop_on_error' must be a boolean",
+            )
+        })?,
+    };
+    let max_steps = parse_optional_usize(args, "max_steps")?;
+    let idempotency_key = args
+        .get("idempotency_key")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    Ok(BatchRequest {
+        steps,
+        stop_on_error,
+        idempotency_key,
+        max_steps,
+    })
+}
+
 /// Convert an MCP tool call into a `DaemonRequest`.
 pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpError> {
     match name {
         "desktop_list" => Ok(DaemonRequest::DesktopList),
         "observe" => {
-            let target = if let Some(h) = args.get("hwnd").and_then(|v| v.as_u64()) {
-                WindowTarget::Hwnd(h)
-            } else if let Some(t) = args.get("title_contains").and_then(|v| v.as_str()) {
-                WindowTarget::TitleContains(t.to_string())
-            } else {
-                return Err(WpError::new(
+            let target = parse_optional_target(args)?.ok_or_else(|| {
+                WpError::new(
                     ErrorCode::InvalidRequest,
                     "observe requires either 'hwnd' or 'title_contains'",
-                ));
+                )
+            })?;
+            let mode = match args.get("mode") {
+                None | Some(Value::Null) => ObserveMode::Full,
+                Some(v) => match v.as_str() {
+                    Some("full") => ObserveMode::Full,
+                    Some("diff") => ObserveMode::Diff,
+                    Some(other) => {
+                        return Err(WpError::new(
+                            ErrorCode::InvalidRequest,
+                            format!("unknown observe mode '{other}'"),
+                        ))
+                    }
+                    None => {
+                        return Err(WpError::new(
+                            ErrorCode::InvalidRequest,
+                            "observe 'mode' must be 'full' or 'diff'",
+                        ))
+                    }
+                },
             };
             Ok(DaemonRequest::Observe {
                 target,
-                max_bytes: args
-                    .get("max_bytes")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize),
-                max_nodes: args
-                    .get("max_nodes")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize),
+                max_bytes: parse_optional_usize(args, "max_bytes")?,
+                max_nodes: parse_optional_usize(args, "max_nodes")?,
+                mode,
             })
         }
         "query" => Ok(DaemonRequest::Query {
@@ -133,60 +479,12 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
                     .get("interactive_only")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
-                limit: args
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize),
+                limit: parse_optional_usize(args, "limit")?,
             },
         }),
-        "act" => {
-            let ref_id = args
-                .get("ref_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "act requires 'ref_id'"))?
-                .to_string();
-            let action_str = args
-                .get("action")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "act requires 'action'"))?;
-            let action = match action_str {
-                "click" => ActionKind::Click,
-                "double_click" => ActionKind::DoubleClick,
-                "focus" => ActionKind::Focus,
-                "toggle" => ActionKind::Toggle,
-                "set_value" => {
-                    let text = args
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| {
-                            WpError::new(
-                                ErrorCode::InvalidRequest,
-                                "set_value requires 'text'",
-                            )
-                        })?
-                        .to_string();
-                    ActionKind::SetValue { text }
-                }
-                other => {
-                    return Err(WpError::new(
-                        ErrorCode::InvalidRequest,
-                        format!("unknown action '{other}'"),
-                    ))
-                }
-            };
-            Ok(DaemonRequest::Act(ActRequest {
-                ref_id,
-                action,
-                idempotency_key: args
-                    .get("idempotency_key")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                allow_pointer_fallback: args
-                    .get("allow_pointer_fallback")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-            }))
-        }
+        "act" => parse_act_request(args).map(DaemonRequest::Act),
+        "batch" => parse_batch_request(args).map(DaemonRequest::Batch),
+        "wait_for" => parse_wait_for_request(args).map(DaemonRequest::WaitFor),
         "session_control" => {
             let act = match args.get("action").and_then(|v| v.as_str()) {
                 Some("status") => SessionAction::Status,
@@ -279,8 +577,38 @@ where
                     }
                 })),
                 Ok(DaemonResponse::Act(act)) => {
-                    let is_err = act.status == ActionStatus::Refused;
+                    let is_err = matches!(
+                        act.status,
+                        ActionStatus::Refused | ActionStatus::NeedsHuman | ActionStatus::Unknown
+                    );
                     let text = serde_json::to_string(&act).unwrap_or_default();
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": is_err
+                        }
+                    }))
+                }
+                Ok(DaemonResponse::Batch(batch)) => {
+                    let is_err = matches!(
+                        batch.status,
+                        ActionStatus::Refused | ActionStatus::NeedsHuman | ActionStatus::Unknown
+                    );
+                    let text = serde_json::to_string(&batch).unwrap_or_default();
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": is_err
+                        }
+                    }))
+                }
+                Ok(DaemonResponse::WaitFor(wf)) => {
+                    let is_err = !wf.satisfied || wf.error.is_some();
+                    let text = serde_json::to_string(&wf).unwrap_or_default();
                     Some(json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -293,9 +621,14 @@ where
                 Ok(DaemonResponse::DesktopList(wins)) => {
                     let mut text = String::new();
                     for w in &wins {
+                        let proc_label = if w.process_name.is_empty() {
+                            "-"
+                        } else {
+                            w.process_name.as_str()
+                        };
                         text.push_str(&format!(
-                            "hwnd={} (0x{:X}) pid={} dpi={}({}) cls={} \"{}\"\n",
-                            w.hwnd, w.hwnd, w.pid, w.dpi, w.awareness, w.class_name, w.title
+                            "hwnd={} (0x{:X}) pid={} proc={} dpi={}({}) cls={} \"{}\"\n",
+                            w.hwnd, w.hwnd, w.pid, proc_label, w.dpi, w.awareness, w.class_name, w.title
                         ));
                     }
                     Some(json!({
@@ -371,6 +704,7 @@ pub fn run_mcp_stdio(pipe_name: &str) -> Result<(), WpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wp_core::protocol::{BatchReceipt, BatchStepResult, WaitForReceipt};
 
     #[test]
     fn mcp_initialize_and_tools_list_contract() {
@@ -387,9 +721,25 @@ mod tests {
         )
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 7);
+        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "desktop_list",
+                "observe",
+                "query",
+                "act",
+                "batch",
+                "wait_for",
+                "session_control"
+            ]
+        );
         let schema_bytes = serde_json::to_string(&list).unwrap().len();
-        assert!(schema_bytes < 3200, "MCP tool schema too bloated: {schema_bytes}B");
+        assert!(
+            schema_bytes < 5200,
+            "MCP tool schema too bloated: {schema_bytes}B"
+        );
     }
 
     #[test]
@@ -413,5 +763,202 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("INVALID_REQUEST"));
+    }
+
+    #[test]
+    fn mcp_parse_observe_diff_and_act_phase2_fields() {
+        let obs = parse_tool_call(
+            "observe",
+            &json!({ "title_contains": "Trap", "mode": "diff", "max_bytes": 1200 }),
+        )
+        .unwrap();
+        match obs {
+            DaemonRequest::Observe {
+                target,
+                max_bytes,
+                mode,
+                ..
+            } => {
+                assert_eq!(target, WindowTarget::TitleContains("Trap".into()));
+                assert_eq!(max_bytes, Some(1200));
+                assert_eq!(mode, ObserveMode::Diff);
+            }
+            other => panic!("unexpected req: {other:?}"),
+        }
+
+        let act = parse_tool_call(
+            "act",
+            &json!({
+                "ref_id": "e7",
+                "action": "set_value",
+                "text": "hello",
+                "settle_ms": 500,
+                "consent_token": "snap_1_1:e7:set_value",
+                "force_pointer": true,
+                "expect": { "kind": "value_equals", "expected": "hello" }
+            }),
+        )
+        .unwrap();
+        match act {
+            DaemonRequest::Act(r) => {
+                assert_eq!(r.ref_id, "e7");
+                assert_eq!(r.action, ActionKind::SetValue { text: "hello".into() });
+                assert_eq!(r.settle_ms, Some(500));
+                assert_eq!(r.consent_token.as_deref(), Some("snap_1_1:e7:set_value"));
+                assert!(r.force_pointer);
+                assert_eq!(
+                    r.expect,
+                    Some(ExpectCondition::ValueEquals {
+                        expected: "hello".into()
+                    })
+                );
+            }
+            other => panic!("unexpected req: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mcp_parse_batch_supports_both_step_shapes() {
+        let req = parse_tool_call(
+            "batch",
+            &json!({
+                "idempotency_key": "batch-1",
+                "stop_on_error": false,
+                "max_steps": 5,
+                "steps": [
+                    {
+                        "type": "act",
+                        "ref_id": "e2",
+                        "action": "click",
+                        "consent_token": "snap_1:e2:click"
+                    },
+                    {
+                        "act": {
+                            "ref_id": "e3",
+                            "action": "set_value",
+                            "text": "abc"
+                        }
+                    },
+                    {
+                        "wait_for": {
+                            "hwnd": 42,
+                            "timeout_ms": 1500,
+                            "condition": {
+                                "kind": "control_appear",
+                                "filter": { "role": "button", "name_contains": "Done" }
+                            }
+                        }
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+        match req {
+            DaemonRequest::Batch(b) => {
+                assert_eq!(b.idempotency_key.as_deref(), Some("batch-1"));
+                assert!(!b.stop_on_error);
+                assert_eq!(b.max_steps, Some(5));
+                assert_eq!(b.steps.len(), 3);
+                assert!(matches!(b.steps[0], BatchStep::Act(ref a) if a.ref_id == "e2"));
+                assert!(matches!(b.steps[1], BatchStep::Act(ref a) if a.ref_id == "e3"));
+                assert!(matches!(
+                    b.steps[2],
+                    BatchStep::WaitFor(ref w)
+                        if w.target == Some(WindowTarget::Hwnd(42)) && w.timeout_ms == Some(1500)
+                ));
+            }
+            other => panic!("unexpected req: {other:?}"),
+        }
+
+        let err = parse_tool_call("batch", &json!({ "steps": [ { "foo": 1 } ] })).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn mcp_parse_wait_for_and_handle_jsonrpc_responses() {
+        let wf = parse_tool_call(
+            "wait_for",
+            &json!({
+                "title_contains": "TrapFixture",
+                "snapshot_id": "snap_1",
+                "timeout_ms": 2000,
+                "condition": { "kind": "ui_idle", "quiet_ms": 250 }
+            }),
+        )
+        .unwrap();
+        match wf {
+            DaemonRequest::WaitFor(w) => {
+                assert_eq!(
+                    w.target,
+                    Some(WindowTarget::TitleContains("TrapFixture".into()))
+                );
+                assert_eq!(w.timeout_ms, Some(2000));
+                assert_eq!(w.condition, WaitCondition::UiIdle { quiet_ms: 250 });
+            }
+            other => panic!("unexpected req: {other:?}"),
+        }
+
+        // ControlAppear without explicit interactive_only should default false cleanly
+        let wf2 = parse_tool_call(
+            "wait_for",
+            &json!({
+                "condition": {
+                    "kind": "control_appear",
+                    "filter": { "role": "dialog", "name_contains": "Confirm" }
+                }
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            wf2,
+            DaemonRequest::WaitFor(WaitForRequest {
+                condition: WaitCondition::ControlAppear { .. },
+                ..
+            })
+        ));
+
+        let batch_rpc = handle_jsonrpc(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"batch","arguments":{"steps":[{"type":"act","ref_id":"e1","action":"click"}]}}}"#,
+            |_| {
+                Ok(DaemonResponse::Batch(BatchReceipt {
+                    status: ActionStatus::Verified,
+                    total_steps: 1,
+                    completed_steps: 1,
+                    failed_step_index: None,
+                    step_results: vec![BatchStepResult::Act(wp_core::protocol::ActionReceipt {
+                        status: ActionStatus::Verified,
+                        ref_id: "e1".into(),
+                        epoch: 1,
+                        channel: "uia_invoke".into(),
+                        detail: "ok".into(),
+                        error: None,
+                        witness: None,
+                        delta_compact: None,
+                    })],
+                    error: None,
+                    freeze_latency_ms: None,
+                    delta_compact: None,
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(batch_rpc["result"]["isError"], false);
+
+        let wf_rpc = handle_jsonrpc(
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"wait_for","arguments":{"condition":{"kind":"ui_idle"}}}}"#,
+            |_| {
+                Ok(DaemonResponse::WaitFor(WaitForReceipt {
+                    satisfied: false,
+                    elapsed_ms: 3000,
+                    condition: "ui_idle".into(),
+                    matched_ref_id: None,
+                    freeze_latency_ms: None,
+                    error: None,
+                }))
+            },
+        )
+        .unwrap();
+        assert_eq!(wf_rpc["result"]["isError"], true);
     }
 }

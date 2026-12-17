@@ -1,0 +1,340 @@
+//! Pure-Rust human takeover state machine, sliding-window mouse displacement detector,
+//! `Ctrl+Alt+Pause` (`VK_PAUSE` / `VK_CANCEL`) chord detector, and cross-module `ModifierTracker`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Virtual-key constants (Win32-compatible, zero Win32 dependency).
+pub const VK_CANCEL: u16 = 0x03;
+pub const VK_SHIFT: u16 = 0x10;
+pub const VK_CONTROL: u16 = 0x11;
+pub const VK_MENU: u16 = 0x12;
+pub const VK_PAUSE: u16 = 0x13;
+pub const VK_LSHIFT: u16 = 0xA0;
+pub const VK_RSHIFT: u16 = 0xA1;
+pub const VK_LCONTROL: u16 = 0xA2;
+pub const VK_RCONTROL: u16 = 0xA3;
+pub const VK_LMENU: u16 = 0xA4;
+pub const VK_RMENU: u16 = 0xA5;
+
+/// Bitmask constants for `ModifierTracker`.
+pub const MOD_LCTRL: u32 = 1 << 0;
+pub const MOD_RCTRL: u32 = 1 << 1;
+pub const MOD_LALT: u32 = 1 << 2;
+pub const MOD_RALT: u32 = 1 << 3;
+pub const MOD_LSHIFT: u32 = 1 << 4;
+pub const MOD_RSHIFT: u32 = 1 << 5;
+pub const MOD_LWIN: u32 = 1 << 6;
+pub const MOD_RWIN: u32 = 1 << 7;
+pub const MOD_CTRL_ANY: u32 = MOD_LCTRL | MOD_RCTRL;
+pub const MOD_ALT_ANY: u32 = MOD_LALT | MOD_RALT;
+pub const MOD_SHIFT_ANY: u32 = MOD_LSHIFT | MOD_RSHIFT;
+
+/// Reason the agent was frozen for human takeover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeoverReason {
+    PhysicalMouse,
+    PhysicalKeyboard,
+    KillSwitch,
+    ManualPause,
+}
+
+impl TakeoverReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PhysicalMouse => "physical_mouse",
+            Self::PhysicalKeyboard => "physical_keyboard",
+            Self::KillSwitch => "kill_switch",
+            Self::ManualPause => "manual_pause",
+        }
+    }
+}
+
+/// Sliding-window Manhattan displacement detector that ignores touchpad micro-drift
+/// while triggering promptly when cumulative physical motion exceeds `threshold_units`.
+#[derive(Debug, Clone)]
+pub struct SlidingMouseWindow {
+    window_ms: u64,
+    threshold_units: i64,
+    samples: VecDeque<(u64, i64)>,
+    running_sum: i64,
+    last_abs: Option<(i32, i32)>,
+}
+
+impl SlidingMouseWindow {
+    pub fn new(window_ms: u64, threshold_units: i64) -> Self {
+        Self {
+            window_ms: window_ms.max(1),
+            threshold_units: threshold_units.max(1),
+            samples: VecDeque::new(),
+            running_sum: 0,
+            last_abs: None,
+        }
+    }
+
+    pub fn window_ms(&self) -> u64 {
+        self.window_ms
+    }
+
+    pub fn threshold_units(&self) -> i64 {
+        self.threshold_units
+    }
+
+    pub fn running_sum(&self) -> i64 {
+        self.running_sum
+    }
+
+    pub fn reset(&mut self) {
+        self.samples.clear();
+        self.running_sum = 0;
+        self.last_abs = None;
+    }
+
+    fn prune_before(&mut self, now_ms: u64) {
+        let cutoff = now_ms.saturating_sub(self.window_ms);
+        while let Some(&(ts, dist)) = self.samples.front() {
+            if ts < cutoff {
+                self.samples.pop_front();
+                self.running_sum = self.running_sum.saturating_sub(dist);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Record a direct Manhattan distance unit at `now_ms`. Returns `true` if threshold exceeded.
+    pub fn record_delta(&mut self, now_ms: u64, manhattan_dist: i64) -> bool {
+        self.prune_before(now_ms);
+        let d = manhattan_dist.max(0);
+        if d > 0 {
+            self.samples.push_back((now_ms, d));
+            self.running_sum += d;
+        }
+        self.running_sum > self.threshold_units
+    }
+
+    /// Record a relative `MOUSE_MOVE_RELATIVE` motion `(dx, dy)`. Returns `true` if threshold exceeded.
+    pub fn record_relative(&mut self, now_ms: u64, dx: i32, dy: i32) -> bool {
+        let dist = (dx as i64).abs() + (dy as i64).abs();
+        self.record_delta(now_ms, dist)
+    }
+
+    /// Record a `MOUSE_MOVE_ABSOLUTE` sample `(abs_x, abs_y)`, computing delta from previous sample.
+    pub fn record_absolute(&mut self, now_ms: u64, abs_x: i32, abs_y: i32) -> bool {
+        self.prune_before(now_ms);
+        let Some((lx, ly)) = self.last_abs else {
+            self.last_abs = Some((abs_x, abs_y));
+            return self.running_sum > self.threshold_units;
+        };
+        self.last_abs = Some((abs_x, abs_y));
+        let dist = (abs_x as i64 - lx as i64).abs() + (abs_y as i64 - ly as i64).abs();
+        self.record_delta(now_ms, dist)
+    }
+}
+
+/// Pure-Rust takeover state core shared across `wp-core` tests and `wp-cli` daemon.
+#[derive(Debug, Clone)]
+pub struct TakeoverCore {
+    pub frozen: bool,
+    pub reason: Option<TakeoverReason>,
+    pub events_count: u64,
+    pub last_freeze_latency_ms: Option<f64>,
+    pub mouse_window: SlidingMouseWindow,
+    pub ctrl_down: bool,
+    pub alt_down: bool,
+}
+
+impl TakeoverCore {
+    pub fn new(window_ms: u64, threshold_units: i64) -> Self {
+        Self {
+            frozen: false,
+            reason: None,
+            events_count: 0,
+            last_freeze_latency_ms: None,
+            mouse_window: SlidingMouseWindow::new(window_ms, threshold_units),
+            ctrl_down: false,
+            alt_down: false,
+        }
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.frozen
+    }
+
+    pub fn trigger(&mut self, reason: TakeoverReason) -> bool {
+        let was_frozen = self.frozen;
+        self.frozen = true;
+        if reason == TakeoverReason::KillSwitch || self.reason.is_none() {
+            self.reason = Some(reason);
+        }
+        self.events_count += 1;
+        !was_frozen
+    }
+
+    pub fn record_freeze_latency(&mut self, latency_ms: f64) {
+        self.last_freeze_latency_ms = Some(latency_ms);
+    }
+
+    pub fn resume(&mut self) {
+        self.frozen = false;
+        self.reason = None;
+        self.ctrl_down = false;
+        self.alt_down = false;
+        self.mouse_window.reset();
+    }
+
+    /// Handle a raw mouse event. Injected events (`is_physical == false`) are always ignored.
+    pub fn on_raw_mouse(
+        &mut self,
+        is_physical: bool,
+        is_absolute: bool,
+        x: i32,
+        y: i32,
+        now_ms: u64,
+    ) -> Option<TakeoverReason> {
+        if !is_physical {
+            return None;
+        }
+        let exceeded = if is_absolute {
+            self.mouse_window.record_absolute(now_ms, x, y)
+        } else {
+            self.mouse_window.record_relative(now_ms, x, y)
+        };
+        if exceeded {
+            self.trigger(TakeoverReason::PhysicalMouse);
+            Some(TakeoverReason::PhysicalMouse)
+        } else {
+            None
+        }
+    }
+
+    /// Handle a raw keyboard event (`vkey`, `is_key_up`).
+    ///
+    /// - Injected events (`is_physical == false`) are ignored.
+    /// - Tracks `Ctrl` and `Alt` modifier chord state.
+    /// - Matches `Ctrl+Alt+Pause` on BOTH `VK_PAUSE` (`0x13`) and `VK_CANCEL` (`0x03`).
+    /// - Any physical key-down freezes immediately.
+    pub fn on_raw_key(
+        &mut self,
+        is_physical: bool,
+        vkey: u16,
+        is_key_up: bool,
+    ) -> Option<TakeoverReason> {
+        if !is_physical {
+            return None;
+        }
+
+        match vkey {
+            VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
+                self.ctrl_down = !is_key_up;
+            }
+            VK_MENU | VK_LMENU | VK_RMENU => {
+                self.alt_down = !is_key_up;
+            }
+            _ => {}
+        }
+
+        if is_key_up {
+            return None;
+        }
+
+        // Windows translates Ctrl+Pause to VK_CANCEL (0x03); Ctrl+Alt+Pause can emit either VK_PAUSE or VK_CANCEL.
+        let is_kill_chord = (vkey == VK_PAUSE && self.ctrl_down && self.alt_down)
+            || (vkey == VK_CANCEL && (self.ctrl_down && self.alt_down || self.alt_down));
+
+        if is_kill_chord {
+            self.trigger(TakeoverReason::KillSwitch);
+            Some(TakeoverReason::KillSwitch)
+        } else {
+            self.trigger(TakeoverReason::PhysicalKeyboard);
+            Some(TakeoverReason::PhysicalKeyboard)
+        }
+    }
+}
+
+/// Lock-free atomic bitmask tracking synthetic modifier keys held by `SendInput`.
+#[derive(Debug, Default)]
+pub struct ModifierTracker {
+    held_mask: AtomicU32,
+}
+
+impl ModifierTracker {
+    pub const fn new() -> Self {
+        Self {
+            held_mask: AtomicU32::new(0),
+        }
+    }
+
+    pub fn mark_down(&self, bits: u32) {
+        self.held_mask.fetch_or(bits, Ordering::SeqCst);
+    }
+
+    pub fn mark_up(&self, bits: u32) {
+        self.held_mask.fetch_and(!bits, Ordering::SeqCst);
+    }
+
+    pub fn held_mask(&self) -> u32 {
+        self.held_mask.load(Ordering::SeqCst)
+    }
+
+    pub fn take_all(&self) -> u32 {
+        self.held_mask.swap(0, Ordering::SeqCst)
+    }
+
+    /// Acquire an RAII guard that marks `bits` held and clears them on `Drop`.
+    pub fn scoped<'a>(&'a self, bits: u32) -> ScopedModifier<'a> {
+        self.mark_down(bits);
+        ScopedModifier {
+            tracker: self,
+            bits,
+            armed: true,
+            on_release: None,
+        }
+    }
+
+    /// Acquire an RAII guard that marks `bits` held and invokes `release(bits)` on `Drop`
+    /// unless explicitly disarmed after manual release.
+    pub fn scoped_with_release<'a, F>(&'a self, bits: u32, release: F) -> ScopedModifier<'a>
+    where
+        F: FnOnce(u32) + 'a,
+    {
+        self.mark_down(bits);
+        ScopedModifier {
+            tracker: self,
+            bits,
+            armed: true,
+            on_release: Some(Box::new(release)),
+        }
+    }
+}
+
+/// RAII modifier guard ensuring `ModifierTracker` (and optional Win32 `KEYUP` callback)
+/// is always cleaned up on scope exit or panic unwind.
+pub struct ScopedModifier<'a> {
+    tracker: &'a ModifierTracker,
+    bits: u32,
+    armed: bool,
+    on_release: Option<Box<dyn FnOnce(u32) + 'a>>,
+}
+
+impl<'a> ScopedModifier<'a> {
+    /// Clear tracking bits and skip the `on_release` callback on drop (after manual release).
+    pub fn disarm(mut self) {
+        self.armed = false;
+        self.tracker.mark_up(self.bits);
+        self.on_release = None;
+    }
+}
+
+impl<'a> Drop for ScopedModifier<'a> {
+    fn drop(&mut self) {
+        self.tracker.mark_up(self.bits);
+        if self.armed {
+            if let Some(cb) = self.on_release.take() {
+                cb(self.bits);
+            }
+        }
+    }
+}

@@ -1,0 +1,453 @@
+//! Concurrent DACL-locked Named Pipe server, non-blocking `SessionControl` fast-path,
+//! `WaitNamedPipeW` (`ERROR_PIPE_BUSY`) retry, and auto-spawn client helper.
+
+use super::{DaemonEngine, StatusSnapshot};
+use crate::daemon::takeover_win32::{
+    spawn_raw_input_thread, ModifierGuard, TakeoverController,
+};
+use std::ffi::c_void;
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, INVALID_HANDLE_VALUE};
+use windows::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows::Win32::Storage::FileSystem::{
+    FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX,
+};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+};
+use wp_core::error::{ErrorCode, WpError};
+use wp_core::protocol::{DaemonRequest, DaemonResponse, SessionAction, SessionStatus};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const ERROR_PIPE_BUSY_CODE: i32 = 231;
+
+/// Per-user Named Pipe path (`\\.\pipe\winpercept-<sanitized-user>`).
+pub fn default_pipe_name() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "user".into());
+    let clean: String = user
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!(r"\\.\pipe\winpercept-{clean}")
+}
+
+/// Default persistent SQLite WAL journal path (`%LOCALAPPDATA%\WinPercept\journal.db`).
+pub fn default_journal_path() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        PathBuf::from(local).join("WinPercept").join("journal.db")
+    } else {
+        std::env::temp_dir().join("WinPercept").join("journal.db")
+    }
+}
+
+/// Create a DACL-locked Named Pipe server instance accessible ONLY to Owner (`OW`) and SYSTEM (`SY`).
+unsafe fn create_dacl_pipe(pipe_name: &str) -> Result<HANDLE, WpError> {
+    let sddl = HSTRING::from("D:P(A;;GA;;;OW)(A;;GA;;;SY)");
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        PCWSTR(sddl.as_ptr()),
+        SDDL_REVISION_1,
+        &mut sd,
+        None,
+    )
+    .map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("ConvertStringSecurityDescriptorToSecurityDescriptorW failed: {e:?}"),
+        )
+    })?;
+
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: false.into(),
+    };
+
+    let wide_name = HSTRING::from(pipe_name);
+    let handle = CreateNamedPipeW(
+        PCWSTR(wide_name.as_ptr()),
+        PIPE_ACCESS_DUPLEX,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_UNLIMITED_INSTANCES,
+        65_536,
+        65_536,
+        0,
+        Some(&sa),
+    );
+    let _ = LocalFree(HLOCAL(sd.0));
+
+    if handle == INVALID_HANDLE_VALUE || handle.is_invalid() {
+        return Err(WpError::new(
+            ErrorCode::InternalError,
+            format!("CreateNamedPipeW failed for {pipe_name}"),
+        ));
+    }
+    Ok(handle)
+}
+
+fn wake_accept_loop(pipe_name: &str) {
+    let _ = OpenOptions::new().read(true).write(true).open(pipe_name);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_session_control_fast(
+    action: SessionAction,
+    takeover: &TakeoverController,
+    manual_paused: &AtomicBool,
+    shutdown_flag: &AtomicBool,
+    invalidate_pending: &AtomicBool,
+    status_cache: &Mutex<StatusSnapshot>,
+    engine: &Mutex<DaemonEngine>,
+) -> SessionStatus {
+    match action {
+        SessionAction::Pause => {
+            manual_paused.store(true, Ordering::Release);
+            takeover.trigger_manual_pause();
+        }
+        SessionAction::Resume => {
+            takeover.resume();
+            manual_paused.store(false, Ordering::Release);
+            invalidate_pending.store(true, Ordering::Release);
+            if let Ok(mut eng) = engine.try_lock() {
+                eng.apply_pending_invalidation();
+                if let Ok(mut sc) = status_cache.lock() {
+                    *sc = eng.status_snapshot();
+                }
+            } else if let Ok(mut sc) = status_cache.lock() {
+                sc.tombstoned_refs = sc.tombstoned_refs.saturating_add(sc.live_refs);
+                sc.live_refs = 0;
+                sc.active_snapshot_id = None;
+                sc.active_epoch = sc.active_epoch.saturating_add(1);
+            }
+        }
+        SessionAction::Shutdown => {
+            shutdown_flag.store(true, Ordering::Release);
+            takeover.wake_worker();
+        }
+        SessionAction::Status => {}
+    }
+
+    let snap = status_cache.lock().map(|g| g.clone()).unwrap_or_default();
+    let (takeover_active, takeover_reason, takeover_events_count, last_freeze_latency_ms) =
+        takeover.snapshot_status();
+    let paused = manual_paused.load(Ordering::Acquire) || takeover_active;
+
+    SessionStatus {
+        daemon_pid: std::process::id(),
+        paused,
+        active_epoch: snap.active_epoch,
+        active_snapshot_id: snap.active_snapshot_id,
+        live_refs: snap.live_refs,
+        tombstoned_refs: snap.tombstoned_refs,
+        journal_entries: snap.journal_entries,
+        takeover_active,
+        takeover_reason,
+        takeover_events_count,
+        last_freeze_latency_ms,
+        watched_hwnds: snap.watched_hwnds,
+        policy_profile: snap.policy_profile,
+    }
+}
+
+/// Run the concurrent DACL-locked Named Pipe daemon loop until `shutdown` or `idle_secs`.
+pub fn run_daemon_server(pipe_name: &str, journal_path: PathBuf, idle_secs: u64) -> Result<(), WpError> {
+    let engine_raw = DaemonEngine::new(journal_path)?;
+    let takeover = engine_raw.takeover_controller();
+    let manual_paused = engine_raw.manual_paused_flag();
+    let shutdown_flag = engine_raw.shutdown_flag();
+    let invalidate_pending = engine_raw.invalidate_pending_flag();
+    let status_cache = Arc::new(Mutex::new(engine_raw.status_snapshot()));
+    let engine = Arc::new(Mutex::new(engine_raw));
+
+    ModifierGuard::install_panic_hook(takeover.modifier_tracker());
+    let _mod_guard = ModifierGuard::new(takeover.modifier_tracker());
+    let _raw_input = match spawn_raw_input_thread(Arc::clone(&takeover)) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            eprintln!("[wp-daemon] warning: Raw Input thread unavailable: {e}");
+            None
+        }
+    };
+
+    let start = Instant::now();
+    let last_active_ms = Arc::new(AtomicU64::new(0));
+    let idle_limit_ms = idle_secs.max(10).saturating_mul(1000);
+
+    // Lightweight idle watchdog so idle-exit unblocks ConnectNamedPipe cleanly.
+    {
+        let sd = Arc::clone(&shutdown_flag);
+        let la = Arc::clone(&last_active_ms);
+        let pname = pipe_name.to_string();
+        std::thread::Builder::new()
+            .name("wp-daemon-idle".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(500));
+                if sd.load(Ordering::Acquire) {
+                    break;
+                }
+                let now_ms = start.elapsed().as_millis() as u64;
+                if now_ms.saturating_sub(la.load(Ordering::Acquire)) >= idle_limit_ms {
+                    sd.store(true, Ordering::Release);
+                    wake_accept_loop(&pname);
+                    break;
+                }
+            })
+            .ok();
+    }
+
+    while !shutdown_flag.load(Ordering::Acquire) {
+        let pipe = unsafe { create_dacl_pipe(pipe_name)? };
+        let connected = unsafe { ConnectNamedPipe(pipe, None) };
+        if connected.is_err() {
+            let code = connected.unwrap_err().code().0 as u32;
+            if code != 0x8007_0217 {
+                unsafe {
+                    let _ = CloseHandle(pipe);
+                }
+                continue;
+            }
+        }
+
+        if shutdown_flag.load(Ordering::Acquire) {
+            unsafe {
+                let _ = DisconnectNamedPipe(pipe);
+                let _ = CloseHandle(pipe);
+            }
+            break;
+        }
+
+        last_active_ms.store(start.elapsed().as_millis() as u64, Ordering::Release);
+
+        let pipe_raw = pipe.0 as usize;
+        let eng = Arc::clone(&engine);
+        let tk = Arc::clone(&takeover);
+        let mp = Arc::clone(&manual_paused);
+        let sd = Arc::clone(&shutdown_flag);
+        let ip = Arc::clone(&invalidate_pending);
+        let sc = Arc::clone(&status_cache);
+        let la = Arc::clone(&last_active_ms);
+        let pname = pipe_name.to_string();
+
+        std::thread::spawn(move || {
+            let handle = HANDLE(pipe_raw as *mut c_void);
+            let mut wake_on_shutdown = false;
+
+            let response = match read_pipe_line(handle) {
+                Ok(line) => match serde_json::from_str::<DaemonRequest>(&line) {
+                    Ok(DaemonRequest::SessionControl { action }) => {
+                        wake_on_shutdown = matches!(action, SessionAction::Shutdown);
+                        DaemonResponse::SessionStatus(handle_session_control_fast(
+                            action, &tk, &mp, &sd, &ip, &sc, &eng,
+                        ))
+                    }
+                    Ok(req) => {
+                        let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
+                        let resp = guard.handle(req);
+                        if let Ok(mut cache) = sc.lock() {
+                            *cache = guard.status_snapshot();
+                        }
+                        if guard.should_shutdown() {
+                            sd.store(true, Ordering::Release);
+                            wake_on_shutdown = true;
+                        }
+                        resp
+                    }
+                    Err(e) => DaemonResponse::Error(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("invalid DaemonRequest JSON: {e}"),
+                    )),
+                },
+                Err(e) => DaemonResponse::Error(e),
+            };
+
+            if let Ok(mut out) = serde_json::to_string(&response) {
+                out.push('\n');
+                let _ = write_pipe_all(handle, out.as_bytes());
+            }
+
+            unsafe {
+                let _ = FlushFileBuffers(handle);
+                let _ = DisconnectNamedPipe(handle);
+                let _ = CloseHandle(handle);
+            }
+
+            la.store(start.elapsed().as_millis() as u64, Ordering::Release);
+            if wake_on_shutdown {
+                wake_accept_loop(&pname);
+            }
+        });
+    }
+
+    Ok(())
+}
+
+pub(crate) fn read_pipe_line(pipe: HANDLE) -> Result<String, WpError> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let mut bytes_read = 0u32;
+        let res = unsafe { ReadFile(pipe, Some(&mut chunk), Some(&mut bytes_read), None) };
+        if bytes_read > 0 {
+            buf.extend_from_slice(&chunk[..bytes_read as usize]);
+            if buf.contains(&b'\n') || buf.len() >= 1_048_576 {
+                break;
+            }
+        }
+        if res.is_err() || bytes_read == 0 {
+            break;
+        }
+    }
+    String::from_utf8(buf).map_err(|e| {
+        WpError::new(ErrorCode::InvalidRequest, format!("non-UTF8 pipe payload: {e}"))
+    })
+}
+
+pub(crate) fn write_pipe_all(pipe: HANDLE, mut data: &[u8]) -> Result<(), WpError> {
+    while !data.is_empty() {
+        let mut written = 0u32;
+        unsafe {
+            WriteFile(pipe, Some(data), Some(&mut written), None).map_err(|e| {
+                WpError::new(ErrorCode::InternalError, format!("WriteFile failed: {e:?}"))
+            })?;
+        }
+        if written == 0 {
+            break;
+        }
+        data = &data[written as usize..];
+    }
+    Ok(())
+}
+
+/// Send one `DaemonRequest` over the Named Pipe, retrying `ERROR_PIPE_BUSY` (`WaitNamedPipeW`)
+/// up to 3 attempts before auto-spawning `wp-daemon`.
+pub fn call_or_spawn_daemon(pipe_name: &str, req: &DaemonRequest) -> Result<DaemonResponse, WpError> {
+    if let Ok(resp) = send_with_busy_retry(pipe_name, req, 3, 1000) {
+        return Ok(resp);
+    }
+
+    let exe = std::env::current_exe().map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("failed to locate current_exe for daemon spawn: {e}"),
+        )
+    })?;
+    Command::new(exe)
+        .args(["daemon", "--pipe", pipe_name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("failed to spawn wp-daemon: {e}"),
+            )
+        })?;
+
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(60));
+        if let Ok(resp) = send_with_busy_retry(pipe_name, req, 2, 250) {
+            return Ok(resp);
+        }
+    }
+
+    Err(WpError::new(
+        ErrorCode::WorkerTimeout,
+        format!("timed out connecting to wp-daemon at {pipe_name}"),
+    ))
+}
+
+fn send_with_busy_retry(
+    pipe_name: &str,
+    req: &DaemonRequest,
+    max_attempts: usize,
+    wait_ms: u32,
+) -> Result<DaemonResponse, WpError> {
+    let wide = HSTRING::from(pipe_name);
+    for attempt in 0..max_attempts {
+        match send_once(pipe_name, req) {
+            Ok(resp) => return Ok(resp),
+            Err(SendOnceErr::Busy(err)) if attempt + 1 < max_attempts => {
+                let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), wait_ms) };
+                if attempt + 2 == max_attempts {
+                    // Final busy retry also gets a brief yield.
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let _ = err;
+            }
+            Err(SendOnceErr::Busy(err)) | Err(SendOnceErr::Other(err)) => return Err(err),
+        }
+    }
+    Err(WpError::new(
+        ErrorCode::WorkerTimeout,
+        format!("pipe busy retries exhausted for {pipe_name}"),
+    ))
+}
+
+enum SendOnceErr {
+    Busy(WpError),
+    Other(WpError),
+}
+
+fn send_once(pipe_name: &str, req: &DaemonRequest) -> Result<DaemonResponse, SendOnceErr> {
+    let mut file = OpenOptions::new().read(true).write(true).open(pipe_name).map_err(|e| {
+        let wp_err = WpError::new(
+            ErrorCode::InternalError,
+            format!("pipe open failed ({pipe_name}): {e}"),
+        );
+        if e.raw_os_error() == Some(ERROR_PIPE_BUSY_CODE) {
+            SendOnceErr::Busy(wp_err)
+        } else {
+            SendOnceErr::Other(wp_err)
+        }
+    })?;
+
+    let mut payload = serde_json::to_string(req).map_err(|e| {
+        SendOnceErr::Other(WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("serialize failed: {e}"),
+        ))
+    })?;
+    payload.push('\n');
+    file.write_all(payload.as_bytes()).map_err(|e| {
+        SendOnceErr::Other(WpError::new(
+            ErrorCode::InternalError,
+            format!("pipe write failed: {e}"),
+        ))
+    })?;
+    file.flush().map_err(|e| {
+        SendOnceErr::Other(WpError::new(
+            ErrorCode::InternalError,
+            format!("pipe flush failed: {e}"),
+        ))
+    })?;
+
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    reader.read_line(&mut line).map_err(|e| {
+        SendOnceErr::Other(WpError::new(
+            ErrorCode::InternalError,
+            format!("pipe read failed: {e}"),
+        ))
+    })?;
+    serde_json::from_str::<DaemonResponse>(&line).map_err(|e| {
+        SendOnceErr::Other(WpError::new(
+            ErrorCode::InternalError,
+            format!("invalid DaemonResponse JSON from daemon: {e}"),
+        ))
+    })
+}
