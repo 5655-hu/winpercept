@@ -1,9 +1,14 @@
 # WinPercept standard fail-closed safety policy
 
+[policy]
+profile = "standard"
+
 [safety]
 allow_silent_rebind_on_destructive = false
 require_post_verify = true
 redact_passwords = true
+require_consent_on_destructive = true
+allow_pointer_fallback_default = false
 
 [takeover]
 raw_input_window_ms = 250
@@ -15,3 +20,7 @@ labels = ["delete", "remove", "pay", "purchase", "send", "transfer", "format", "
 
 [pii_deny_apps]
 process_names = ["KeePass.exe", "1Password.exe", "Bitwarden.exe"]
+
+[risk_blocked]
+process_names = ["CredentialUIBroker.exe", "SecHealthUI.exe", "regedit.exe", "Taskmgr.exe"]
+title_keywords = ["windows security", "user account control", "registry editor", "用户账户控制", "注册表编辑器"]

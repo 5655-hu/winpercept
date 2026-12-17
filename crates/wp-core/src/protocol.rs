@@ -9,6 +9,18 @@ use crate::evidence::Evidence;
 use crate::identity::ElementFingerprint;
 use serde::{Deserialize, Serialize};
 
+fn absent_string_evidence() -> Evidence<String> {
+    Evidence::Absent
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_quiet_ms() -> u64 {
+    200
+}
+
 /// Screen-space rectangle `[left, top, right, bottom]` in physical pixels (PMv2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Rect {
@@ -65,6 +77,8 @@ impl Default for BudgetConfig {
 pub struct WindowSummary {
     pub hwnd: u64,
     pub pid: u32,
+    #[serde(default)]
+    pub process_name: String,
     pub title: String,
     pub class_name: String,
     pub dpi: u32,
@@ -80,6 +94,10 @@ pub struct RawNode {
     pub name: Evidence<String>,
     pub automation_id: Evidence<String>,
     pub class_name: Evidence<String>,
+    #[serde(default = "absent_string_evidence")]
+    pub value: Evidence<String>,
+    #[serde(default = "absent_string_evidence")]
+    pub toggle_state: Evidence<String>,
     pub is_enabled: Evidence<bool>,
     pub is_offscreen: Evidence<bool>,
     pub is_focusable: Evidence<bool>,
@@ -97,6 +115,10 @@ pub struct FlatNode {
     pub name: Evidence<String>,
     pub automation_id: Evidence<String>,
     pub class_name: Evidence<String>,
+    #[serde(default = "absent_string_evidence")]
+    pub value: Evidence<String>,
+    #[serde(default = "absent_string_evidence")]
+    pub toggle_state: Evidence<String>,
     pub is_enabled: bool,
     pub is_offscreen: bool,
     pub is_focusable: bool,
@@ -106,7 +128,7 @@ pub struct FlatNode {
     pub fingerprint: ElementFingerprint,
 }
 
-/// Supported semantic and fallback actions in `v0.1`.
+/// Supported semantic and fallback actions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ActionKind {
@@ -117,8 +139,62 @@ pub enum ActionKind {
     Toggle,
 }
 
-/// Target selector passed to `observe` / `query`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Observation mode (`full` snapshot or semantic `diff` against cached baseline).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObserveMode {
+    #[default]
+    Full,
+    Diff,
+}
+
+/// Optional postcondition verified by `EffectWitness`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExpectCondition {
+    ValueEquals { expected: String },
+    ValueChanged,
+    ToggleState { expected: String },
+    NameContains { substring: String },
+    FocusGained,
+    ControlEnabled { expected: bool },
+    WindowTitleContains { substring: String },
+    AnyUiChange,
+}
+
+/// Confidence level of post-action `EffectWitness`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WitnessConfidence {
+    High,
+    Medium,
+    LowVisualOnly,
+    None,
+}
+
+/// Post-action observation evidence collected after `settle_ms` debounce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectWitness {
+    pub verified: bool,
+    pub confidence: WitnessConfidence,
+    #[serde(default)]
+    pub signals: Vec<String>,
+    pub settle_elapsed_ms: u64,
+}
+
+/// Bounded UIA / WinEvent record emitted by `WinEventHook` + UIA event cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiEventRecord {
+    pub seq: u64,
+    pub hwnd: u64,
+    pub kind: String,
+    #[serde(default)]
+    pub detail: String,
+    pub timestamp_ms: u64,
+}
+
+/// Target selector passed to `observe` / `query` / `wait_for`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowTarget {
     Hwnd(u64),
@@ -146,6 +222,26 @@ pub enum WorkerRequest {
         fingerprint: ElementFingerprint,
         action: ActionKind,
         allow_pointer_fallback: bool,
+        #[serde(default)]
+        settle_ms: Option<u64>,
+        #[serde(default)]
+        expect: Option<ExpectCondition>,
+        #[serde(default)]
+        force_pointer: bool,
+    },
+    WatchWindow {
+        hwnd: u64,
+    },
+    UnwatchWindow {
+        hwnd: u64,
+    },
+    WaitForEvents {
+        hwnd: u64,
+        since_seq: u64,
+        timeout_ms: u64,
+    },
+    CheckWindowGates {
+        hwnd: u64,
     },
 }
 
@@ -174,6 +270,26 @@ pub enum WorkerResponse {
         channel: String,
         verified_by_readback: bool,
         detail: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        witness: Option<EffectWitness>,
+    },
+    WatchUpdated {
+        watched_hwnds: Vec<u64>,
+    },
+    Events {
+        events: Vec<UiEventRecord>,
+        latest_seq: u64,
+        dirty: bool,
+        #[serde(default)]
+        last_location_change_ms: Option<u64>,
+        #[serde(default)]
+        aborted_by_takeover: bool,
+    },
+    WindowGatesChecked {
+        uipi_ok: bool,
+        desktop_name: String,
+        process_name: String,
+        detail: String,
     },
     Error(WpError),
 }
@@ -194,11 +310,15 @@ pub struct ObserveReceipt {
     pub escalate_ocr: bool,
     pub timed_out: bool,
     pub elapsed_ms: f64,
+    #[serde(default)]
+    pub mode_used: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_change_ratio: Option<f64>,
     pub compact_text: String,
 }
 
 /// Query filter parameters for `query`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryFilter {
     pub role: Option<String>,
     pub name_contains: Option<String>,
@@ -218,7 +338,7 @@ pub struct QueryReceipt {
 }
 
 /// Request payload for `act`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActRequest {
     pub ref_id: String,
     pub action: ActionKind,
@@ -226,6 +346,14 @@ pub struct ActRequest {
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub allow_pointer_fallback: bool,
+    #[serde(default)]
+    pub expect: Option<ExpectCondition>,
+    #[serde(default)]
+    pub settle_ms: Option<u64>,
+    #[serde(default)]
+    pub consent_token: Option<String>,
+    #[serde(default)]
+    pub force_pointer: bool,
 }
 
 /// Structured receipt returned by `act`.
@@ -236,8 +364,106 @@ pub struct ActionReceipt {
     pub epoch: u64,
     pub channel: String,
     pub detail: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<WpError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness: Option<EffectWitness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_compact: Option<String>,
+}
+
+/// Condition evaluated by `wait_for`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WaitCondition {
+    WindowOpen { target: WindowTarget },
+    WindowClosed { target: WindowTarget },
+    ControlAppear { filter: QueryFilter },
+    ControlDisappear {
+        #[serde(default)]
+        ref_id: Option<String>,
+        #[serde(default)]
+        filter: Option<QueryFilter>,
+    },
+    ControlEnabled { ref_id: String },
+    ValueChanged {
+        ref_id: String,
+        #[serde(default)]
+        expected: Option<String>,
+    },
+    UiIdle {
+        #[serde(default = "default_quiet_ms")]
+        quiet_ms: u64,
+    },
+}
+
+/// Request payload for `wait_for`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitForRequest {
+    #[serde(default)]
+    pub target: Option<WindowTarget>,
+    pub condition: WaitCondition,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Receipt returned by `wait_for`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaitForReceipt {
+    pub satisfied: bool,
+    pub elapsed_ms: u64,
+    pub condition: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_ref_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_latency_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<WpError>,
+}
+
+/// Single step in a sequential stop-on-error `batch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BatchStep {
+    Act(ActRequest),
+    WaitFor(WaitForRequest),
+}
+
+/// Request payload for `batch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchRequest {
+    pub steps: Vec<BatchStep>,
+    #[serde(default = "default_true")]
+    pub stop_on_error: bool,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub max_steps: Option<usize>,
+}
+
+/// Per-step result inside `BatchReceipt`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "step_kind", rename_all = "snake_case")]
+pub enum BatchStepResult {
+    Act(ActionReceipt),
+    WaitFor(WaitForReceipt),
+}
+
+/// Structured receipt returned by `batch`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchReceipt {
+    pub status: ActionStatus,
+    pub total_steps: usize,
+    pub completed_steps: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_step_index: Option<usize>,
+    pub step_results: Vec<BatchStepResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<WpError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_latency_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_compact: Option<String>,
 }
 
 /// Daemon / Pipe RPC envelope shared between `wp-cli` clients and `wp-daemon`.
@@ -251,6 +477,8 @@ pub enum DaemonRequest {
         max_bytes: Option<usize>,
         #[serde(default)]
         max_nodes: Option<usize>,
+        #[serde(default)]
+        mode: ObserveMode,
     },
     Query {
         #[serde(default)]
@@ -258,6 +486,8 @@ pub enum DaemonRequest {
         filter: QueryFilter,
     },
     Act(ActRequest),
+    Batch(BatchRequest),
+    WaitFor(WaitForRequest),
     SessionControl {
         action: SessionAction,
     },
@@ -281,6 +511,18 @@ pub struct SessionStatus {
     pub live_refs: usize,
     pub tombstoned_refs: usize,
     pub journal_entries: usize,
+    #[serde(default)]
+    pub takeover_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_reason: Option<String>,
+    #[serde(default)]
+    pub takeover_events_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_freeze_latency_ms: Option<f64>,
+    #[serde(default)]
+    pub watched_hwnds: usize,
+    #[serde(default)]
+    pub policy_profile: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,6 +532,8 @@ pub enum DaemonResponse {
     Observe(ObserveReceipt),
     Query(QueryReceipt),
     Act(ActionReceipt),
+    Batch(BatchReceipt),
+    WaitFor(WaitForReceipt),
     SessionStatus(SessionStatus),
     Error(WpError),
 }

@@ -29,6 +29,8 @@ fn raw_ctrl(
         name: Evidence::from_string(name.into()),
         automation_id: Evidence::from_string(aid.into()),
         class_name: Evidence::Known("TestClass".into()),
+        value: Evidence::Absent,
+        toggle_state: Evidence::Absent,
         is_enabled: Evidence::Known(true),
         is_offscreen: Evidence::Known(false),
         is_focusable: Evidence::Known(focusable),
@@ -520,6 +522,10 @@ fn sqlite_journal_replays_identical_request_as_idempotent_replay() {
         action: ActionKind::Click,
         idempotency_key: Some("op-1001".into()),
         allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
     };
     let hash = IdempotencyJournal::compute_request_hash(&req);
     assert!(matches!(journal.check("op-1001", &hash).unwrap(), JournalCheck::Proceed));
@@ -531,6 +537,8 @@ fn sqlite_journal_replays_identical_request_as_idempotent_replay() {
         channel: "uia_invoke".into(),
         detail: "invoked".into(),
         error: None,
+        witness: None,
+        delta_compact: None,
     };
     journal.record("op-1001", &hash, &receipt).unwrap();
 
@@ -551,12 +559,20 @@ fn sqlite_journal_rejects_same_key_with_different_request_hash() {
         action: ActionKind::Click,
         idempotency_key: Some("op-dup".into()),
         allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
     };
     let req2 = ActRequest {
         ref_id: "e6".into(),
         action: ActionKind::Click,
         idempotency_key: Some("op-dup".into()),
         allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
     };
     let h1 = IdempotencyJournal::compute_request_hash(&req1);
     let h2 = IdempotencyJournal::compute_request_hash(&req2);
@@ -569,6 +585,8 @@ fn sqlite_journal_rejects_same_key_with_different_request_hash() {
         channel: "uia_invoke".into(),
         detail: "ok".into(),
         error: None,
+        witness: None,
+        delta_compact: None,
     };
     journal.record("op-dup", &h1, &receipt).unwrap();
 
@@ -590,6 +608,10 @@ fn sqlite_journal_persists_across_reopen_in_wal_mode() {
         action: ActionKind::SetValue { text: "hello".into() },
         idempotency_key: Some("persist-key".into()),
         allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
     };
     let hash = IdempotencyJournal::compute_request_hash(&req);
 
@@ -602,6 +624,8 @@ fn sqlite_journal_persists_across_reopen_in_wal_mode() {
             channel: "uia_value".into(),
             detail: "set".into(),
             error: None,
+            witness: None,
+            delta_compact: None,
         };
         j1.record("persist-key", &hash, &receipt).unwrap();
         assert_eq!(j1.count(), 1);
@@ -623,6 +647,7 @@ fn sqlite_journal_persists_across_reopen_in_wal_mode() {
 
 #[test]
 fn worker_and_daemon_protocol_serde_roundtrip() {
+    use wp_core::protocol::ObserveMode;
     let wreq = WorkerRequest::ExecuteAction {
         hwnd: 0x1234,
         fingerprint: ElementFingerprint {
@@ -635,6 +660,9 @@ fn worker_and_daemon_protocol_serde_roundtrip() {
         },
         action: ActionKind::Click,
         allow_pointer_fallback: false,
+        settle_ms: Some(350),
+        expect: None,
+        force_pointer: false,
     };
     let json = serde_json::to_string(&wreq).unwrap();
     let back: WorkerRequest = serde_json::from_str(&json).unwrap();
@@ -644,6 +672,7 @@ fn worker_and_daemon_protocol_serde_roundtrip() {
         channel: "uia_invoke".into(),
         verified_by_readback: true,
         detail: "ok".into(),
+        witness: None,
     };
     let rjson = serde_json::to_string(&wres).unwrap();
     let rback: WorkerResponse = serde_json::from_str(&rjson).unwrap();
@@ -653,8 +682,573 @@ fn worker_and_daemon_protocol_serde_roundtrip() {
         target: WindowTarget::TitleContains("Trap Fixture".into()),
         max_bytes: Some(2048),
         max_nodes: Some(20),
+        mode: ObserveMode::Full,
     };
     let djson = serde_json::to_string(&dreq).unwrap();
     let dback: DaemonRequest = serde_json::from_str(&djson).unwrap();
     assert!(matches!(dback, DaemonRequest::Observe { .. }));
+}
+
+// --- Phase 2 (M1) Contract Tests ---
+
+#[test]
+fn phase2_error_dispositions_match_contract() {
+    assert_eq!(ErrorCode::ControlDisabled.default_disposition(), ErrorDisposition::InspectBeforeRetry);
+    assert_eq!(ErrorCode::ControlReadOnly.default_disposition(), ErrorDisposition::InspectBeforeRetry);
+    assert_eq!(ErrorCode::ZeroBounds.default_disposition(), ErrorDisposition::ReobserveRequired);
+    assert_eq!(ErrorCode::TargetMutated.default_disposition(), ErrorDisposition::ReobserveRequired);
+    assert_eq!(ErrorCode::TargetUnstable.default_disposition(), ErrorDisposition::ReobserveRequired);
+    assert_eq!(ErrorCode::PolicyDenied.default_disposition(), ErrorDisposition::NeedUserApproval);
+    assert_eq!(ErrorCode::ConsentRequired.default_disposition(), ErrorDisposition::NeedUserApproval);
+    assert_eq!(ErrorCode::PrivacyAppBlocked.default_disposition(), ErrorDisposition::NeedUserApproval);
+}
+
+#[test]
+fn config_loads_workspace_toml_and_rejects_malformed_toml() {
+    use wp_core::config::RuntimeConfig;
+    use wp_core::policy::PolicyProfile;
+
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cfg_dir = manifest_dir.join("../../config");
+    let cfg = RuntimeConfig::load_from_dir(&cfg_dir).unwrap();
+    assert_eq!(cfg.observe.max_bytes, 4096);
+    assert_eq!(cfg.diff.max_bytes, 1200);
+    assert_eq!(cfg.diff.max_nodes, 20);
+    assert_eq!(cfg.profile, PolicyProfile::Standard);
+    assert!(cfg.safety.require_consent_on_destructive);
+    assert!(!cfg.safety.allow_pointer_fallback_default);
+    assert_eq!(cfg.takeover.raw_input_window_ms, 250);
+    assert_eq!(cfg.takeover.raw_input_threshold_units, 40);
+    assert!(cfg.pii_deny_apps.iter().any(|p| p == "KeePass.exe"));
+    assert!(cfg.risk_blocked.process_names.iter().any(|p| p == "regedit.exe"));
+
+    let mut bad = RuntimeConfig::default();
+    let err = bad.parse_policy_toml("[policy]\nprofile = \"unknown_profile\"").unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
+
+    let err2 = bad.parse_budget_toml("[observe]\nmax_bytes = \"not_a_num\"").unwrap_err();
+    assert_eq!(err2.code, ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn redact_strips_bidi_and_scrubs_secrets_and_luhn_cards() {
+    use wp_core::redact::{
+        passes_luhn, redact_raw_node, redact_window_summary, scrub_secrets, strip_invisible_chars,
+    };
+    use wp_core::protocol::WindowSummary;
+
+    // Bidi / zero-width spoofing stripped
+    let spoofed = "Hello\u{202E}World\u{200B}!";
+    assert_eq!(strip_invisible_chars(spoofed), "HelloWorld!");
+
+    // Synthetic secrets scrubbed
+    let sk = "key sk-test1234567890abcdefghijklmnop here";
+    assert_eq!(scrub_secrets(sk), "key [REDACTED:SECRET] here");
+
+    let gh = "ghp_1234567890abcdefghijklmnopqrstuv";
+    assert_eq!(scrub_secrets(gh), "[REDACTED:SECRET]");
+
+    let pat = "github_pat_1234567890abcdefghijklmnopqrstuv";
+    assert_eq!(scrub_secrets(pat), "[REDACTED:SECRET]");
+
+    let aws = "AKIA1234567890ABCDEF";
+    assert_eq!(scrub_secrets(aws), "[REDACTED:SECRET]");
+
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart12345";
+    assert_eq!(scrub_secrets(jwt), "[REDACTED:SECRET]");
+
+    let bearer = "Auth: Bearer abcdef1234567890_token_xyz";
+    assert_eq!(scrub_secrets(bearer), "Auth: Bearer [REDACTED:SECRET]");
+
+    let inline = "url?api_key=mysecretvalue123&ok=1 password=hunter2pass";
+    let out = scrub_secrets(inline);
+    assert!(!out.contains("mysecretvalue123"));
+    assert!(!out.contains("hunter2pass"));
+    assert!(out.contains("api_key=[REDACTED:SECRET]"));
+    assert!(out.contains("password=[REDACTED:SECRET]"));
+
+    // Luhn cards scrubbed, non-Luhn / hex / geometry untouched
+    assert!(passes_luhn(&[4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]));
+    assert!(!passes_luhn(&[4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]));
+
+    let card_msg = "Card 4111-1111-1111-1111 and 4111 1111 1111 1111";
+    assert_eq!(scrub_secrets(card_msg), "Card [REDACTED:CARD] and [REDACTED:CARD]");
+
+    let safe_nums = "hwnd=0x4111111111111111 @10,20,4111x1111 rid=42,41111111111111111";
+    let safe_out = scrub_secrets(safe_nums);
+    assert!(safe_out.contains("0x4111111111111111"));
+    assert!(safe_out.contains("@10,20,4111x1111"));
+
+    // Layer 1 + Layer 3 on RawNode
+    let mut root = raw_ctrl("window", "Bearer abcdef1234567890_token_xyz", "", vec![1, 1], true, Rect::default());
+    let mut pwd = raw_ctrl("edit", "secretName", "txtPwd", vec![1, 2], true, Rect::default());
+    pwd.is_password = Evidence::Known(true);
+    pwd.value = Evidence::Known("SuperSecret_999!".into());
+    root.children.push(pwd);
+    redact_raw_node(&mut root);
+    assert_eq!(root.name.as_str(), "Bearer [REDACTED:SECRET]");
+    assert_eq!(root.children[0].name.as_str(), "[REDACTED:PASSWORD]");
+    assert_eq!(root.children[0].value.as_str(), "[REDACTED:PASSWORD]");
+
+    // Layer 2 WindowSummary
+    let mut ws = WindowSummary {
+        hwnd: 1,
+        pid: 2,
+        process_name: "KeePass.exe".into(),
+        title: "Vault - sk-test1234567890abcdefghijklmnop".into(),
+        class_name: "Window".into(),
+        dpi: 96,
+        awareness: "pmv2".into(),
+        rect: Rect::default(),
+    };
+    redact_window_summary(&mut ws, true);
+    assert_eq!(ws.title, "[REDACTED:SENSITIVE_APP]");
+}
+
+#[test]
+fn policy_enforces_4_tier_rules_and_consent_scope() {
+    use wp_core::config::RuntimeConfig;
+    use wp_core::policy::{PolicyDecision, PolicyEngine, PolicyProfile};
+
+    let mut reg = RefRegistry::new();
+    let mut root = raw_ctrl("window", "App", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
+    root.children.push(raw_ctrl("button", "Save", "btnSave", vec![1, 2], true, Rect { left: 10, top: 10, right: 90, bottom: 40 }));
+    root.children.push(raw_ctrl("button", "Delete", "btnDelete", vec![1, 3], true, Rect { left: 100, top: 10, right: 190, bottom: 40 }));
+    let nodes = fold_and_assign_refs(&root, &mut reg);
+    let save_ref = nodes[1].ref_id.clone();
+    let del_ref = nodes[2].ref_id.clone();
+    let (_, snap_id) = reg.commit_snapshot(0x500, nodes);
+    let save_bound = reg.resolve(&save_ref).unwrap().clone();
+    let del_bound = reg.resolve(&del_ref).unwrap().clone();
+
+    // 1. Standard profile
+    let std_cfg = RuntimeConfig::default();
+    let std_policy = PolicyEngine::from_config(&std_cfg);
+
+    // Privacy deny-list blocked across ALL profiles
+    for profile in [PolicyProfile::Readonly, PolicyProfile::Standard, PolicyProfile::VmSandbox] {
+        let mut c = RuntimeConfig::default();
+        c.profile = profile;
+        let pe = PolicyEngine::from_config(&c);
+        let d_read = pe.evaluate_read("KeePass.exe", "My Vault");
+        assert!(matches!(d_read, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PrivacyAppBlocked));
+        let d_act = pe.evaluate_act("1Password.exe", "1Password", &snap_id, &save_bound, &ActionKind::Click, None);
+        assert!(matches!(d_act, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PrivacyAppBlocked));
+    }
+
+    // Tier 3 blocked in Standard & Readonly, allowed in VmSandbox
+    let d_uac_std = std_policy.evaluate_read("CredentialUIBroker.exe", "Windows Security");
+    assert!(matches!(d_uac_std, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied));
+    let d_reg_std = std_policy.evaluate_act("notepad.exe", "注册表编辑器", &snap_id, &save_bound, &ActionKind::Click, None);
+    assert!(matches!(d_reg_std, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied));
+
+    let mut vm_cfg = RuntimeConfig::default();
+    vm_cfg.profile = PolicyProfile::VmSandbox;
+    let vm_policy = PolicyEngine::from_config(&vm_cfg);
+    assert!(vm_policy.evaluate_read("regedit.exe", "Registry Editor").is_allowed());
+    assert!(vm_policy.evaluate_act("app.exe", "App", &snap_id, &del_bound, &ActionKind::Click, None).is_allowed());
+
+    // Readonly denies Tier 1 & Tier 2
+    let mut ro_cfg = RuntimeConfig::default();
+    ro_cfg.profile = PolicyProfile::Readonly;
+    let ro_policy = PolicyEngine::from_config(&ro_cfg);
+    assert!(ro_policy.evaluate_read("app.exe", "App").is_allowed());
+    let d_ro = ro_policy.evaluate_act("app.exe", "App", &snap_id, &save_bound, &ActionKind::Click, None);
+    assert!(matches!(d_ro, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied));
+
+    // Standard: Tier 1 allowed without token; Tier 2 requires exact scope token
+    assert!(std_policy.evaluate_act("app.exe", "App", &snap_id, &save_bound, &ActionKind::Click, None).is_allowed());
+    let expected = format!("{snap_id}:{del_ref}:click");
+    let d_consent = std_policy.evaluate_act("app.exe", "App", &snap_id, &del_bound, &ActionKind::Click, None);
+    assert_eq!(
+        d_consent,
+        PolicyDecision::RequireConsent {
+            reason: format!("destructive action 'click' on ref '{del_ref}' ('Delete') requires explicit consent token"),
+            expected_scope: expected.clone(),
+        }
+    );
+    let err = d_consent.into_result().unwrap_err();
+    assert_eq!(err.code, ErrorCode::ConsentRequired);
+    assert_eq!(err.disposition, ErrorDisposition::NeedUserApproval);
+    assert_eq!(err.details.as_deref(), Some(format!("expected_consent_token={expected}").as_str()));
+
+    // Mismatched token rejected, exact token allowed
+    assert!(!std_policy.evaluate_act("app.exe", "App", &snap_id, &del_bound, &ActionKind::Click, Some("wrong")).is_allowed());
+    assert!(std_policy.evaluate_act("app.exe", "App", &snap_id, &del_bound, &ActionKind::Click, Some(&expected)).is_allowed());
+}
+
+#[test]
+fn takeover_sliding_window_kill_switch_and_modifier_tracker() {
+    use std::cell::Cell;
+    use wp_core::takeover::{
+        ModifierTracker, SlidingMouseWindow, TakeoverCore, TakeoverReason, MOD_LCTRL, VK_CANCEL,
+        VK_CONTROL, VK_MENU, VK_PAUSE,
+    };
+
+    // Micro-drift inside window below threshold does not trigger; aging out resets sum
+    let mut win = SlidingMouseWindow::new(250, 40);
+    assert!(!win.record_relative(100, 15, 10)); // 25 <= 40
+    assert!(!win.record_relative(400, 15, 10)); // 100ms aged out, sum=25 <= 40
+    assert!(win.record_relative(450, 10, 10));  // 25+20=45 > 40 -> trigger
+
+    // Absolute pointer deltas
+    let mut abs_win = SlidingMouseWindow::new(250, 40);
+    assert!(!abs_win.record_absolute(0, 100, 100));
+    assert!(!abs_win.record_absolute(10, 110, 110)); // +20
+    assert!(abs_win.record_absolute(20, 130, 120));  // +30 -> 50 > 40
+
+    // Injected Raw Input ignored; physical key/mouse triggers; VK_PAUSE & VK_CANCEL both trigger KillSwitch
+    let mut core = TakeoverCore::new(250, 40);
+    assert!(core.on_raw_mouse(false, false, 500, 500, 10).is_none());
+    assert!(core.on_raw_key(false, 0x41, false).is_none());
+    assert!(!core.is_frozen());
+
+    assert_eq!(core.on_raw_key(true, VK_CONTROL, false), Some(TakeoverReason::PhysicalKeyboard));
+    assert_eq!(core.on_raw_key(true, VK_MENU, false), Some(TakeoverReason::PhysicalKeyboard));
+    assert_eq!(core.on_raw_key(true, VK_PAUSE, false), Some(TakeoverReason::KillSwitch));
+    assert_eq!(core.reason, Some(TakeoverReason::KillSwitch));
+    core.resume();
+    assert!(!core.is_frozen());
+
+    // Ctrl+Alt+Pause translated by Windows to VK_CANCEL (0x03)
+    assert_eq!(core.on_raw_key(true, VK_CONTROL, false), Some(TakeoverReason::PhysicalKeyboard));
+    assert_eq!(core.on_raw_key(true, VK_MENU, false), Some(TakeoverReason::PhysicalKeyboard));
+    assert_eq!(core.on_raw_key(true, VK_CANCEL, false), Some(TakeoverReason::KillSwitch));
+    assert_eq!(core.reason, Some(TakeoverReason::KillSwitch));
+
+    // ModifierTracker + RAII ScopedModifier
+    let tracker = ModifierTracker::new();
+    let released = Cell::new(0u32);
+    {
+        let _guard = tracker.scoped_with_release(MOD_LCTRL, |bits| released.set(bits));
+        assert_eq!(tracker.held_mask(), MOD_LCTRL);
+    }
+    assert_eq!(tracker.held_mask(), 0);
+    assert_eq!(released.get(), MOD_LCTRL);
+
+    let disarmed_cb = Cell::new(false);
+    {
+        let g = tracker.scoped_with_release(MOD_LCTRL, |_| disarmed_cb.set(true));
+        g.disarm();
+    }
+    assert!(!disarmed_cb.get());
+    assert_eq!(tracker.held_mask(), 0);
+}
+
+#[test]
+fn identity_lru_3_hwnd_cache_and_invalidate_all() {
+    let mut reg = RefRegistry::new();
+    let mut refs = Vec::new();
+    for hwnd in [0x101u64, 0x102, 0x103, 0x104] {
+        let mut root = raw_ctrl("window", &format!("Win{hwnd:x}"), "", vec![hwnd as i32, 1], true, Rect { left: 0, top: 0, right: 400, bottom: 300 });
+        root.children.push(raw_ctrl("button", "OK", "btnOk", vec![hwnd as i32, 2], true, Rect { left: 10, top: 10, right: 90, bottom: 40 }));
+        let nodes = fold_and_assign_refs(&root, &mut reg);
+        refs.push(nodes[1].ref_id.clone());
+        reg.commit_snapshot(hwnd, nodes);
+    }
+
+    assert_eq!(reg.cached_hwnd_count(), 3);
+    assert!(reg.baseline_nodes(0x101).is_none());
+    assert!(reg.baseline_nodes(0x102).is_some());
+    assert!(reg.baseline_nodes(0x103).is_some());
+    assert!(reg.baseline_nodes(0x104).is_some());
+
+    // Evicted 0x101 ref is tombstoned; 0x102..0x104 remain live
+    assert_eq!(reg.resolve(&refs[0]).unwrap_err().code, ErrorCode::RefTombstoned);
+    assert!(reg.resolve(&refs[1]).is_ok());
+    assert!(reg.resolve(&refs[2]).is_ok());
+    assert!(reg.resolve(&refs[3]).is_ok());
+
+    reg.invalidate_all();
+    assert_eq!(reg.live_count(), 0);
+    assert_eq!(reg.cached_hwnd_count(), 0);
+    assert_eq!(reg.resolve(&refs[1]).unwrap_err().code, ErrorCode::RefTombstoned);
+}
+
+#[test]
+fn semantic_diff_preserves_refs_and_auto_resets_above_60_percent() {
+    use wp_core::config::DiffBudgetConfig;
+    use wp_core::diff::compute_and_commit_diff;
+
+    let mut reg = RefRegistry::new();
+    let diff_cfg = DiffBudgetConfig::default();
+    let obs_cfg = BudgetConfig::default();
+
+    let mut root1 = raw_ctrl("window", "Editor", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
+    for i in 0..5 {
+        root1.children.push(raw_ctrl(
+            "button",
+            &format!("Item {i}"),
+            &format!("btn{i}"),
+            vec![1, i + 10],
+            true,
+            Rect { left: 10, top: 20 + i * 40, right: 120, bottom: 50 + i * 40 },
+        ));
+    }
+
+    // First call with no baseline -> full_replaced
+    let (_, _, first) = compute_and_commit_diff(0x700, "win: Editor", &root1, &mut reg, &diff_cfg, &obs_cfg, &[]);
+    assert_eq!(first.mode_used, "full_replaced");
+    let orig_btn0_ref = first.committed_nodes[1].ref_id.clone();
+    let orig_btn1_ref = first.committed_nodes[2].ref_id.clone();
+
+    // Mutate only 1 out of 6 nodes (<60%): btn1 value/name changed -> diff mode preserves btn0 & btn1 ref_ids
+    let mut root2 = root1.clone();
+    root2.children[1].name = Evidence::Known("Item 1 Updated".into());
+    let (_, _, second) = compute_and_commit_diff(0x700, "win: Editor", &root2, &mut reg, &diff_cfg, &obs_cfg, &[]);
+    assert_eq!(second.mode_used, "diff");
+    assert_eq!(second.modified, 1);
+    assert_eq!(second.unchanged, 5);
+    assert!(second.bytes_used <= diff_cfg.max_bytes);
+    assert!(second.compact_text.contains("~ ["));
+    assert!(second.compact_text.contains("= 5 controls unchanged"));
+    assert_eq!(second.committed_nodes[1].ref_id, orig_btn0_ref);
+    assert_eq!(second.committed_nodes[2].ref_id, orig_btn1_ref);
+    assert!(reg.resolve(&orig_btn0_ref).is_ok());
+    assert!(reg.resolve(&orig_btn1_ref).is_ok());
+
+    // Mutate 5 out of 6 nodes (>60%) -> auto-reset to full_replaced & old refs tombstoned
+    let mut root3 = root2.clone();
+    for i in 0..5 {
+        root3.children[i as usize].runtime_id = Evidence::Known(vec![1, 900 + i]);
+        root3.children[i as usize].name = Evidence::Known(format!("Replaced {i}"));
+        root3.children[i as usize].automation_id = Evidence::Known(format!("newBtn{i}"));
+    }
+    let (_, _, third) = compute_and_commit_diff(0x700, "win: Editor", &root3, &mut reg, &diff_cfg, &obs_cfg, &[]);
+    assert_eq!(third.mode_used, "full_replaced");
+    assert!(third.change_ratio > 0.60);
+    assert_eq!(reg.resolve(&orig_btn0_ref).unwrap_err().code, ErrorCode::RefTombstoned);
+}
+
+#[test]
+fn pack_compact_line_emits_value_and_toggle_state_within_budget() {
+    let mut reg = RefRegistry::new();
+    let mut root = raw_ctrl("window", "Form", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
+    let mut edit = raw_ctrl("edit", "Email", "txtEmail", vec![1, 2], true, Rect { left: 10, top: 10, right: 200, bottom: 40 });
+    edit.value = Evidence::Known("user@example.com".into());
+    let mut chk = raw_ctrl("checkbox", "Accept", "chkAccept", vec![1, 3], true, Rect { left: 10, top: 50, right: 150, bottom: 80 });
+    chk.toggle_state = Evidence::Known("on".into());
+    root.children.push(edit);
+    root.children.push(chk);
+
+    let flat = fold_and_assign_refs(&root, &mut reg);
+    let packed = pack_compact("win: Form", &flat, &BudgetConfig::default());
+    assert!(packed.text.contains("val=\"user@example.com\""));
+    assert!(packed.text.contains("toggle=on"));
+}
+
+#[test]
+fn journal_batch_replay_and_act_vs_batch_collision() {
+    use wp_core::journal::BatchJournalCheck;
+    use wp_core::protocol::{BatchReceipt, BatchRequest, BatchStep, BatchStepResult};
+
+    let journal = IdempotencyJournal::open_in_memory().unwrap();
+    let act_req = ActRequest {
+        ref_id: "e1".into(),
+        action: ActionKind::Click,
+        idempotency_key: Some("shared-key".into()),
+        allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
+    };
+    let act_hash = IdempotencyJournal::compute_request_hash(&act_req);
+
+    let batch_req = BatchRequest {
+        steps: vec![BatchStep::Act(act_req.clone())],
+        stop_on_error: true,
+        idempotency_key: Some("shared-key".into()),
+        max_steps: Some(12),
+    };
+    let batch_hash = IdempotencyJournal::compute_batch_hash(&batch_req);
+    assert_ne!(act_hash, batch_hash);
+
+    // Record batch under "shared-key"
+    let breceipt = BatchReceipt {
+        status: ActionStatus::Verified,
+        total_steps: 1,
+        completed_steps: 1,
+        failed_step_index: None,
+        step_results: vec![BatchStepResult::Act(ActionReceipt {
+            status: ActionStatus::Verified,
+            ref_id: "e1".into(),
+            epoch: 1,
+            channel: "uia_invoke".into(),
+            detail: "ok".into(),
+            error: None,
+            witness: None,
+            delta_compact: None,
+        })],
+        error: None,
+        freeze_latency_ms: None,
+        delta_compact: None,
+    };
+    journal.record_batch("shared-key", &batch_hash, &breceipt).unwrap();
+
+    // Replaying batch succeeds
+    match journal.check_batch("shared-key", &batch_hash).unwrap() {
+        BatchJournalCheck::Replay(r) => assert_eq!(r.status, ActionStatus::IdempotentReplay),
+        BatchJournalCheck::Proceed => panic!("expected batch replay"),
+    }
+
+    // Checking act with same key collides with IdempotencyKeyConflict
+    let err = journal.check("shared-key", &act_hash).unwrap_err();
+    assert_eq!(err.code, ErrorCode::IdempotencyKeyConflict);
+}
+
+#[test]
+fn phase2_worker_and_daemon_protocol_roundtrip() {
+    use wp_core::protocol::{
+        EffectWitness, SessionStatus, UiEventRecord, WaitCondition, WaitForRequest, WitnessConfidence,
+    };
+
+    let watch = WorkerRequest::WatchWindow { hwnd: 0x999 };
+    let back_watch: WorkerRequest = serde_json::from_str(&serde_json::to_string(&watch).unwrap()).unwrap();
+    assert!(matches!(back_watch, WorkerRequest::WatchWindow { hwnd: 0x999 }));
+
+    let ev_resp = WorkerResponse::Events {
+        events: vec![UiEventRecord {
+            seq: 1,
+            hwnd: 0x999,
+            kind: "property_changed".into(),
+            detail: "Value".into(),
+            timestamp_ms: 123,
+        }],
+        latest_seq: 1,
+        dirty: true,
+        last_location_change_ms: Some(120),
+        aborted_by_takeover: false,
+    };
+    let back_ev: WorkerResponse = serde_json::from_str(&serde_json::to_string(&ev_resp).unwrap()).unwrap();
+    assert!(matches!(back_ev, WorkerResponse::Events { latest_seq: 1, .. }));
+
+    let wait_req = DaemonRequest::WaitFor(WaitForRequest {
+        target: Some(WindowTarget::Hwnd(0x999)),
+        condition: WaitCondition::UiIdle { quiet_ms: 200 },
+        timeout_ms: Some(1500),
+    });
+    let back_wait: DaemonRequest = serde_json::from_str(&serde_json::to_string(&wait_req).unwrap()).unwrap();
+    assert!(matches!(back_wait, DaemonRequest::WaitFor(_)));
+
+    let status = SessionStatus {
+        daemon_pid: 4242,
+        paused: false,
+        active_epoch: 3,
+        active_snapshot_id: Some("snap_3_999".into()),
+        live_refs: 5,
+        tombstoned_refs: 2,
+        journal_entries: 1,
+        takeover_active: false,
+        takeover_reason: None,
+        takeover_events_count: 0,
+        last_freeze_latency_ms: Some(12.5),
+        watched_hwnds: 1,
+        policy_profile: "standard".into(),
+    };
+    let back_st: SessionStatus = serde_json::from_str(&serde_json::to_string(&status).unwrap()).unwrap();
+    assert_eq!(back_st.policy_profile, "standard");
+
+    let witness = EffectWitness {
+        verified: true,
+        confidence: WitnessConfidence::High,
+        signals: vec!["value_readback".into()],
+        settle_elapsed_ms: 42,
+    };
+    let back_w: EffectWitness = serde_json::from_str(&serde_json::to_string(&witness).unwrap()).unwrap();
+    assert_eq!(back_w, witness);
+}
+
+#[test]
+fn semantic_diff_auto_resets_when_diff_budget_exceeded() {
+    use wp_core::config::DiffBudgetConfig;
+    use wp_core::diff::compute_and_commit_diff;
+
+    let mut reg = RefRegistry::new();
+    let tight_diff = DiffBudgetConfig {
+        max_bytes: 120,
+        max_nodes: 20,
+    };
+    let obs_cfg = BudgetConfig::default();
+
+    let mut root1 = raw_ctrl("window", "Editor", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
+    for i in 0..10 {
+        root1.children.push(raw_ctrl(
+            "button",
+            &format!("ButtonLabelNumber_{i}"),
+            &format!("btn_{i}"),
+            vec![1, i + 10],
+            true,
+            Rect { left: 10, top: 20 + i * 35, right: 200, bottom: 50 + i * 35 },
+        ));
+    }
+    let (_, _, first) = compute_and_commit_diff(0x800, "win: Editor", &root1, &mut reg, &tight_diff, &obs_cfg, &[]);
+    assert_eq!(first.mode_used, "full_replaced");
+
+    // Modify 3 out of 11 nodes (<60%), but formatted diff exceeds tight_diff.max_bytes (120B) -> full_replaced
+    let mut root2 = root1.clone();
+    for i in 0..3 {
+        root2.children[i].name = Evidence::Known(format!("UpdatedButtonLongName_{i}_Extra"));
+    }
+    let (_, _, second) = compute_and_commit_diff(0x800, "win: Editor", &root2, &mut reg, &tight_diff, &obs_cfg, &[]);
+    assert_eq!(second.mode_used, "full_replaced");
+    assert!(second.change_ratio <= 0.60);
+    assert!(second.bytes_used <= obs_cfg.max_bytes);
+}
+
+#[test]
+fn journal_request_hash_covers_phase2_fields_and_reverse_collision() {
+    use wp_core::journal::BatchJournalCheck;
+    use wp_core::protocol::{BatchRequest, BatchStep, ExpectCondition};
+
+    let base = ActRequest {
+        ref_id: "e1".into(),
+        action: ActionKind::Click,
+        idempotency_key: Some("k".into()),
+        allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
+    };
+    let mut with_expect = base.clone();
+    with_expect.expect = Some(ExpectCondition::FocusGained);
+    let mut with_settle = base.clone();
+    with_settle.settle_ms = Some(500);
+    let mut with_consent = base.clone();
+    with_consent.consent_token = Some("snap_1_100:e1:click".into());
+    let mut with_force = base.clone();
+    with_force.force_pointer = true;
+
+    let h_base = IdempotencyJournal::compute_request_hash(&base);
+    assert_ne!(h_base, IdempotencyJournal::compute_request_hash(&with_expect));
+    assert_ne!(h_base, IdempotencyJournal::compute_request_hash(&with_settle));
+    assert_ne!(h_base, IdempotencyJournal::compute_request_hash(&with_consent));
+    assert_ne!(h_base, IdempotencyJournal::compute_request_hash(&with_force));
+
+    // Record act first, then check_batch with same key -> IdempotencyKeyConflict
+    let journal = IdempotencyJournal::open_in_memory().unwrap();
+    let receipt = ActionReceipt {
+        status: ActionStatus::Verified,
+        ref_id: "e1".into(),
+        epoch: 1,
+        channel: "uia_invoke".into(),
+        detail: "ok".into(),
+        error: None,
+        witness: None,
+        delta_compact: None,
+    };
+    journal.record("k", &h_base, &receipt).unwrap();
+    let batch = BatchRequest {
+        steps: vec![BatchStep::Act(base)],
+        stop_on_error: true,
+        idempotency_key: Some("k".into()),
+        max_steps: None,
+    };
+    let bhash = IdempotencyJournal::compute_batch_hash(&batch);
+    let err = match journal.check_batch("k", &bhash) {
+        Err(e) => e,
+        Ok(BatchJournalCheck::Proceed | BatchJournalCheck::Replay(_)) => panic!("expected conflict"),
+    };
+    assert_eq!(err.code, ErrorCode::IdempotencyKeyConflict);
 }

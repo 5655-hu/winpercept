@@ -1,9 +1,13 @@
-//! Windows UIA3 `CacheRequest` walker, 5-point Per-Monitor DPI v2 hit-tester,
-//! and semantic-first (`InvokePattern` / `ValuePattern` / `TogglePattern`) executor.
+//! Windows UIA3 `CacheRequest` walker, window-scoped event cache (`events`),
+//! full G1–G6 safety gates (`gates`), and semantic-first + `EffectWitness` executor.
 
+pub mod events;
+pub mod gates;
+
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use windows::core::{Interface, BSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows::core::{IUnknown, Interface, VARIANT, BSTR};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
     SAFEARRAY,
@@ -15,45 +19,52 @@ use windows::Win32::System::Ole::{
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition,
     IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationTogglePattern,
-    IUIAutomationValuePattern, TreeScope_Children, TreeScope_Element, UIA_AppBarControlTypeId,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
-    UIA_CalendarControlTypeId, UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId,
-    UIA_ComboBoxControlTypeId, UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId,
-    UIA_CustomControlTypeId, UIA_DataGridControlTypeId, UIA_DataItemControlTypeId,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId,
-    UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
-    UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId,
-    UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    IUIAutomationValuePattern, ToggleState_Indeterminate, ToggleState_Off, ToggleState_On,
+    TreeScope_Children, TreeScope_Element, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
+    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
+    UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId, UIA_CustomControlTypeId,
+    UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
+    UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
+    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_ListControlTypeId,
+    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
     UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
     UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
-    UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId, UIA_TogglePatternId,
-    UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
-    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId,
+    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId,
+    UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId,
+    UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ToolBarControlTypeId,
+    UIA_ToolTipControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
+    UIA_ValuePatternId, UIA_ValueValuePropertyId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::HiDpi::{
     GetAwarenessFromDpiAwarenessContext, GetDpiForWindow, GetWindowDpiAwarenessContext,
-    LogicalToPhysicalPointForPerMonitorDPI, PhysicalToLogicalPointForPerMonitorDPI,
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     DPI_AWARENESS_PER_MONITOR_AWARE, DPI_AWARENESS_SYSTEM_AWARE, DPI_AWARENESS_UNAWARE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetSystemMetrics, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WindowFromPoint, GA_ROOT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::evidence::Evidence;
-use wp_core::identity::{fingerprint_score, is_destructive_label, ElementFingerprint};
-use wp_core::protocol::{ActionKind, RawNode, Rect, WindowSummary, WindowTarget};
+use wp_core::identity::{is_destructive_label, ElementFingerprint};
+use wp_core::protocol::{
+    ActionKind, EffectWitness, ExpectCondition, RawNode, Rect, WindowSummary, WindowTarget,
+    WitnessConfidence,
+};
+use wp_core::takeover::{ModifierTracker, MOD_LCTRL, VK_LCONTROL};
+
+pub use gates::hit_test_5pt;
 
 pub struct ComGuard;
 
@@ -84,6 +95,13 @@ pub fn init_com_mta() -> Result<ComGuard, WpError> {
 
 pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
     unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return Err(WpError::new(
+                ErrorCode::WindowNotFound,
+                format!("hwnd 0x{:X} is not a valid window", hwnd.0 as usize),
+            ));
+        }
+
         let len = GetWindowTextLengthW(hwnd);
         let mut title_buf = vec![0u16; (len.max(0) as usize) + 2];
         let copied = GetWindowTextW(hwnd, &mut title_buf);
@@ -95,6 +113,7 @@ pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
 
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let process_name = gates::resolve_process_name(pid);
 
         let mut r = RECT::default();
         GetWindowRect(hwnd, &mut r).map_err(|e| {
@@ -116,6 +135,7 @@ pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
         Ok(WindowSummary {
             hwnd: hwnd.0 as usize as u64,
             pid,
+            process_name,
             title,
             class_name,
             dpi,
@@ -181,7 +201,7 @@ pub fn resolve_window_target(target: &WindowTarget) -> Result<WindowSummary, WpE
     }
 }
 
-fn create_automation() -> Result<IUIAutomation, WpError> {
+pub(crate) fn create_automation() -> Result<IUIAutomation, WpError> {
     unsafe {
         CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(|e| {
             WpError::new(
@@ -192,7 +212,7 @@ fn create_automation() -> Result<IUIAutomation, WpError> {
     }
 }
 
-fn build_cache_request(
+pub(crate) fn build_cache_request(
     automation: &IUIAutomation,
 ) -> Result<(IUIAutomationCacheRequest, IUIAutomationCondition), WpError> {
     unsafe {
@@ -215,6 +235,8 @@ fn build_cache_request(
             UIA_IsKeyboardFocusablePropertyId,
             UIA_IsPasswordPropertyId,
             UIA_BoundingRectanglePropertyId,
+            UIA_ValueValuePropertyId,
+            UIA_ToggleToggleStatePropertyId,
         ] {
             cache_req.AddProperty(prop).map_err(|e| {
                 WpError::new(ErrorCode::InternalError, format!("AddProperty failed: {e:?}"))
@@ -230,12 +252,30 @@ fn build_cache_request(
     }
 }
 
+#[allow(dead_code)]
 pub fn walk_window(
     target: &WindowTarget,
     max_visited: usize,
     max_depth: usize,
     timeout_ms: u64,
 ) -> Result<(WindowSummary, RawNode, usize, bool, f64), WpError> {
+    let never = AtomicBool::new(false);
+    walk_window_with_cancel(target, max_visited, max_depth, timeout_ms, &never)
+}
+
+pub fn walk_window_with_cancel(
+    target: &WindowTarget,
+    max_visited: usize,
+    max_depth: usize,
+    timeout_ms: u64,
+    takeover_flag: &AtomicBool,
+) -> Result<(WindowSummary, RawNode, usize, bool, f64), WpError> {
+    if takeover_flag.load(Ordering::Acquire) {
+        return Err(WpError::new(
+            ErrorCode::UserTakeoverActive,
+            "walk aborted by user takeover",
+        ));
+    }
     let start = Instant::now();
     let window = resolve_window_target(target)?;
     let hwnd = HWND(window.hwnd as usize as *mut _);
@@ -267,7 +307,8 @@ pub fn walk_window(
         start,
         &mut visited,
         &mut timed_out,
-    );
+        takeover_flag,
+    )?;
 
     Ok((
         window,
@@ -291,20 +332,33 @@ fn build_subtree(
     start: Instant,
     visited: &mut usize,
     timed_out: &mut bool,
-) -> RawNode {
+    takeover_flag: &AtomicBool,
+) -> Result<RawNode, WpError> {
+    if takeover_flag.load(Ordering::Acquire) {
+        return Err(WpError::new(
+            ErrorCode::UserTakeoverActive,
+            "walk aborted by user takeover",
+        ));
+    }
     *visited += 1;
     let mut node = read_cached_node(elem);
 
     if depth >= max_depth || *visited >= max_visited {
-        return node;
+        return Ok(node);
     }
     if start.elapsed().as_millis() as u64 >= timeout_ms {
         *timed_out = true;
-        return node;
+        return Ok(node);
     }
 
     let children = fetch_children(automation, elem, ctrl_cond, cache_req, depth, timeout_ms, start);
     for child in children {
+        if takeover_flag.load(Ordering::Acquire) {
+            return Err(WpError::new(
+                ErrorCode::UserTakeoverActive,
+                "walk aborted by user takeover",
+            ));
+        }
         if *visited >= max_visited {
             break;
         }
@@ -324,12 +378,13 @@ fn build_subtree(
             start,
             visited,
             timed_out,
-        ));
+            takeover_flag,
+        )?);
     }
-    node
+    Ok(node)
 }
 
-fn fetch_children(
+pub(crate) fn fetch_children(
     automation: &IUIAutomation,
     elem: &IUIAutomationElement,
     ctrl_cond: &IUIAutomationCondition,
@@ -367,7 +422,7 @@ fn fetch_children(
     children
 }
 
-fn read_runtime_id(elem: &IUIAutomationElement) -> Evidence<Vec<i32>> {
+pub(crate) fn read_runtime_id(elem: &IUIAutomationElement) -> Evidence<Vec<i32>> {
     unsafe {
         match elem.GetRuntimeId() {
             Ok(psa) => {
@@ -402,7 +457,29 @@ unsafe fn read_i32_safearray(psa: *mut SAFEARRAY) -> Option<Vec<i32>> {
     Some(out)
 }
 
-fn read_cached_node(elem: &IUIAutomationElement) -> RawNode {
+fn read_value_variant(var: &VARIANT) -> Evidence<String> {
+    if var.is_empty() || IUnknown::try_from(var).is_ok() {
+        return Evidence::Absent;
+    }
+    match BSTR::try_from(var) {
+        Ok(b) => Evidence::from_string(b.to_string()),
+        Err(_) => Evidence::Absent,
+    }
+}
+
+fn read_toggle_variant(var: &VARIANT) -> Evidence<String> {
+    if var.is_empty() || IUnknown::try_from(var).is_ok() {
+        return Evidence::Absent;
+    }
+    match i32::try_from(var) {
+        Ok(v) if v == ToggleState_Off.0 => Evidence::Known("off".into()),
+        Ok(v) if v == ToggleState_On.0 => Evidence::Known("on".into()),
+        Ok(v) if v == ToggleState_Indeterminate.0 => Evidence::Known("indeterminate".into()),
+        _ => Evidence::Absent,
+    }
+}
+
+pub(crate) fn read_cached_node(elem: &IUIAutomationElement) -> RawNode {
     unsafe {
         let ct = elem.CachedControlType().unwrap_or(UIA_CustomControlTypeId);
         let name = match elem.CachedName() {
@@ -416,6 +493,14 @@ fn read_cached_node(elem: &IUIAutomationElement) -> RawNode {
         let class_name = match elem.CachedClassName() {
             Ok(b) => Evidence::from_string(b.to_string()),
             Err(e) => Evidence::unknown(format!("CachedClassName: {:?}", e.code())),
+        };
+        let value = match elem.GetCachedPropertyValueEx(UIA_ValueValuePropertyId, true) {
+            Ok(v) => read_value_variant(&v),
+            Err(e) => Evidence::unknown(format!("CachedValue: {:?}", e.code())),
+        };
+        let toggle_state = match elem.GetCachedPropertyValueEx(UIA_ToggleToggleStatePropertyId, true) {
+            Ok(v) => read_toggle_variant(&v),
+            Err(e) => Evidence::unknown(format!("CachedToggleState: {:?}", e.code())),
         };
         let is_enabled = match elem.CachedIsEnabled() {
             Ok(b) => Evidence::Known(b.as_bool()),
@@ -442,6 +527,8 @@ fn read_cached_node(elem: &IUIAutomationElement) -> RawNode {
             name,
             automation_id,
             class_name,
+            value,
+            toggle_state,
             is_enabled,
             is_offscreen,
             is_focusable,
@@ -458,7 +545,7 @@ fn read_cached_node(elem: &IUIAutomationElement) -> RawNode {
 }
 
 #[allow(non_upper_case_globals)]
-fn control_type_name(id: UIA_CONTROLTYPE_ID) -> &'static str {
+pub(crate) fn control_type_name(id: UIA_CONTROLTYPE_ID) -> &'static str {
     match id {
         UIA_ButtonControlTypeId => "button",
         UIA_CalendarControlTypeId => "calendar",
@@ -505,201 +592,18 @@ fn control_type_name(id: UIA_CONTROLTYPE_ID) -> &'static str {
     }
 }
 
-pub fn hit_test_5pt(
-    target_hwnd_raw: u64,
-    r: Rect,
-    expected_name: Option<&str>,
-) -> Result<(usize, usize, Option<String>, i32, i32), WpError> {
-    let target_hwnd = HWND(target_hwnd_raw as usize as *mut _);
-    let automation = create_automation()?;
-    let w = r.width().max(1);
-    let h = r.height().max(1);
-    let pts = [
-        POINT { x: r.left + w / 2, y: r.top + h / 2 },
-        POINT { x: r.left + w / 4, y: r.top + h / 4 },
-        POINT { x: r.left + (3 * w) / 4, y: r.top + h / 4 },
-        POINT { x: r.left + w / 4, y: r.top + (3 * h) / 4 },
-        POINT { x: r.left + (3 * w) / 4, y: r.top + (3 * h) / 4 },
-    ];
-
-    let mut hwnd_matches = 0usize;
-    let mut uia_matches = 0usize;
-    let mut occluder_title: Option<String> = None;
-    let mut max_drift_x = 0i32;
-    let mut max_drift_y = 0i32;
-
-    unsafe {
-        let target_root = GetAncestor(target_hwnd, GA_ROOT);
-        for &pt in &pts {
-            let hit_hwnd = WindowFromPoint(pt);
-            let hit_root = GetAncestor(hit_hwnd, GA_ROOT);
-            if hit_hwnd == target_hwnd || hit_root == target_root {
-                hwnd_matches += 1;
-            } else if occluder_title.is_none() {
-                if let Ok(occ) = inspect_hwnd(hit_root) {
-                    occluder_title = Some(occ.title);
-                }
-            }
-
-            if let Ok(el) = automation.ElementFromPoint(pt) {
-                let hit_rect = el.CurrentBoundingRectangle().unwrap_or_default();
-                let hit_name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-                let non_empty = hit_rect.right > hit_rect.left && hit_rect.bottom > hit_rect.top;
-                let inside = non_empty
-                    && hit_rect.left >= r.left - 2
-                    && hit_rect.top >= r.top - 2
-                    && hit_rect.right <= r.right + 2
-                    && hit_rect.bottom <= r.bottom + 2;
-                let name_ok = expected_name
-                    .map(|en| !en.is_empty() && hit_name == en)
-                    .unwrap_or(false);
-                if name_ok || inside {
-                    uia_matches += 1;
-                }
-            }
-
-            let mut logical = pt;
-            if PhysicalToLogicalPointForPerMonitorDPI(target_hwnd, &mut logical).as_bool() {
-                let mut back = logical;
-                if LogicalToPhysicalPointForPerMonitorDPI(target_hwnd, &mut back).as_bool() {
-                    max_drift_x = max_drift_x.max((back.x - pt.x).abs());
-                    max_drift_y = max_drift_y.max((back.y - pt.y).abs());
-                }
-            }
-        }
-    }
-
-    Ok((hwnd_matches, uia_matches, occluder_title, max_drift_x, max_drift_y))
-}
-
-struct LiveCandidate {
-    elem: IUIAutomationElement,
-    fp: ElementFingerprint,
-}
-
-fn collect_live_candidates(
-    automation: &IUIAutomation,
-    elem: &IUIAutomationElement,
-    ctrl_cond: &IUIAutomationCondition,
-    cache_req: &IUIAutomationCacheRequest,
-    depth: usize,
-    path: &str,
-    start: Instant,
-    out: &mut Vec<LiveCandidate>,
-) {
-    if depth > 14 || out.len() >= 1500 || start.elapsed().as_millis() >= 450 {
-        return;
-    }
-    let raw = read_cached_node(elem);
-    out.push(LiveCandidate {
-        elem: elem.clone(),
-        fp: ElementFingerprint {
-            runtime_id: raw.runtime_id,
-            automation_id: raw.automation_id,
-            role: raw.role,
-            name: raw.name,
-            path: path.to_string(),
-            rect: raw.rect,
-        },
-    });
-    let children = fetch_children(automation, elem, ctrl_cond, cache_req, depth, 450, start);
-    for (i, c) in children.into_iter().enumerate() {
-        let c_role = unsafe { c.CachedControlType().unwrap_or(UIA_CustomControlTypeId) };
-        let child_path = format!("{path}/{}[{i}]", control_type_name(c_role));
-        collect_live_candidates(automation, &c, ctrl_cond, cache_req, depth + 1, &child_path, start, out);
-    }
-}
-
-fn find_live_element(
-    hwnd_raw: u64,
-    target_fp: &ElementFingerprint,
-) -> Result<(IUIAutomationElement, Rect), WpError> {
-    let hwnd = HWND(hwnd_raw as usize as *mut _);
-    let automation = create_automation()?;
-    let (cache_req, ctrl_cond) = build_cache_request(&automation)?;
-    let root_elem = unsafe {
-        automation
-            .ElementFromHandleBuildCache(hwnd, &cache_req)
-            .map_err(|e| {
-                WpError::new(
-                    ErrorCode::WindowNotFound,
-                    format!("window 0x{hwnd_raw:X} is no longer accessible: {e:?}"),
-                )
-            })?
-    };
-
-    let mut candidates = Vec::new();
-    collect_live_candidates(
-        &automation,
-        &root_elem,
-        &ctrl_cond,
-        &cache_req,
-        0,
-        "0",
-        Instant::now(),
-        &mut candidates,
-    );
-
-    // Tier 1: exact RuntimeId match.
-    if let Some(target_rid) = target_fp.runtime_id.as_known() {
-        if !target_rid.is_empty() {
-            let exact: Vec<&LiveCandidate> = candidates
-                .iter()
-                .filter(|c| c.fp.runtime_id.as_known() == Some(target_rid))
-                .collect();
-            if exact.len() == 1 {
-                return Ok((exact[0].elem.clone(), exact[0].fp.rect));
-            }
-            if exact.len() > 1 {
-                return Err(WpError::new(
-                    ErrorCode::TargetAmbiguous,
-                    "multiple live elements shared the same RuntimeId",
-                ));
-            }
-        }
-    }
-
-    // Fail-closed: never silently re-bind destructive controls when RuntimeId changed.
-    if is_destructive_label(&target_fp.name, &target_fp.automation_id) {
+fn send_physical_click(
+    x: i32,
+    y: i32,
+    double: bool,
+    takeover_flag: &AtomicBool,
+) -> Result<(), WpError> {
+    if takeover_flag.load(Ordering::SeqCst) {
         return Err(WpError::new(
-            ErrorCode::DestructiveRebindForbidden,
-            format!(
-                "destructive control '{}' cannot silently re-bind without exact RuntimeId",
-                target_fp.name.as_str()
-            ),
+            ErrorCode::UserTakeoverActive,
+            "aborted before SendInput click: user takeover active",
         ));
     }
-
-    let mut scored: Vec<(u32, &LiveCandidate)> = candidates
-        .iter()
-        .filter_map(|c| {
-            let s = fingerprint_score(target_fp, &c.fp);
-            if s >= 75 {
-                Some((s, c))
-            } else {
-                None
-            }
-        })
-        .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
-
-    match scored.as_slice() {
-        [] => Err(WpError::new(
-            ErrorCode::RefNotFound,
-            "target control no longer exists in live window",
-        )),
-        [(_, c)] => Ok((c.elem.clone(), c.fp.rect)),
-        [(top, first), (second, _), ..] if *top >= *second + 15 => {
-            Ok((first.elem.clone(), first.fp.rect))
-        }
-        _ => Err(WpError::new(
-            ErrorCode::TargetAmbiguous,
-            format!("ambiguous live control match ({} close candidates)", scored.len()),
-        )),
-    }
-}
-
-fn send_physical_click(x: i32, y: i32, double: bool) -> Result<(), WpError> {
     unsafe {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -741,148 +645,664 @@ fn send_physical_click(x: i32, y: i32, double: bool) -> Result<(), WpError> {
         if sent != inputs.len() as u32 {
             return Err(WpError::new(
                 ErrorCode::UipiAccessDenied,
-                format!("SendInput injected {sent}/{} events (possible UIPI block)", inputs.len()),
+                format!(
+                    "SendInput injected {sent}/{} events (possible UIPI block)",
+                    inputs.len()
+                ),
             ));
         }
     }
     Ok(())
 }
 
+fn make_vk_input(vk: u16, key_up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: if key_up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn send_vk_key(vk: u16, key_up: bool) {
+    let inp = [make_vk_input(vk, key_up)];
+    unsafe {
+        let _ = SendInput(&inp, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn send_ctrl_a_and_unicode(
+    text: &str,
+    takeover_flag: &AtomicBool,
+    modifier_tracker: &ModifierTracker,
+) -> Result<(), WpError> {
+    if takeover_flag.load(Ordering::SeqCst) {
+        return Err(WpError::new(
+            ErrorCode::UserTakeoverActive,
+            "aborted before Ctrl+A SendInput: user takeover active",
+        ));
+    }
+
+    // Track Ctrl via ModifierTracker::scoped_with_release so M2B's ModifierGuard
+    // can also release stuck Ctrl on asynchronous takeover.
+    let mod_guard = modifier_tracker.scoped_with_release(MOD_LCTRL, |bits| {
+        if (bits & MOD_LCTRL) != 0 {
+            send_vk_key(VK_LCONTROL, true);
+        }
+    });
+
+    const VK_A: u16 = 0x41;
+    const VK_BACK: u16 = 0x08;
+    let ctrl_a = [
+        make_vk_input(VK_LCONTROL, false),
+        make_vk_input(VK_A, false),
+        make_vk_input(VK_A, true),
+        make_vk_input(VK_LCONTROL, true),
+    ];
+
+    let sent_ctrl_a = unsafe { SendInput(&ctrl_a, std::mem::size_of::<INPUT>() as i32) };
+    if sent_ctrl_a != ctrl_a.len() as u32 {
+        return Err(WpError::new(
+            ErrorCode::UipiAccessDenied,
+            format!(
+                "SendInput Ctrl+A injected {sent_ctrl_a}/{} events (possible UIPI block)",
+                ctrl_a.len()
+            ),
+        ));
+    }
+    mod_guard.disarm();
+
+    if takeover_flag.load(Ordering::SeqCst) {
+        return Err(WpError::new(
+            ErrorCode::UserTakeoverActive,
+            "aborted before Unicode text injection: user takeover active",
+        ));
+    }
+
+    if text.is_empty() {
+        let clear = [make_vk_input(VK_BACK, false), make_vk_input(VK_BACK, true)];
+        let sent = unsafe { SendInput(&clear, std::mem::size_of::<INPUT>() as i32) };
+        if sent != clear.len() as u32 {
+            return Err(WpError::new(
+                ErrorCode::UipiAccessDenied,
+                "SendInput Backspace failed (possible UIPI block)",
+            ));
+        }
+        return Ok(());
+    }
+
+    let units: Vec<u16> = text.encode_utf16().collect();
+    for chunk in units.chunks(32) {
+        if takeover_flag.load(Ordering::SeqCst) {
+            return Err(WpError::new(
+                ErrorCode::UserTakeoverActive,
+                "aborted mid-typing: user takeover active",
+            ));
+        }
+        let mut inputs = Vec::with_capacity(chunk.len() * 2);
+        for &code_unit in chunk {
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: code_unit,
+                        dwFlags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: code_unit,
+                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+        }
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent != inputs.len() as u32 {
+            return Err(WpError::new(
+                ErrorCode::UipiAccessDenied,
+                format!(
+                    "SendInput KEYEVENTF_UNICODE injected {sent}/{} events (possible UIPI block)",
+                    inputs.len()
+                ),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn has_invoke_pattern(elem: &IUIAutomationElement) -> bool {
+    unsafe {
+        elem.GetCurrentPattern(UIA_InvokePatternId)
+            .and_then(|u| u.cast::<IUIAutomationInvokePattern>())
+            .is_ok()
+    }
+}
+
+fn has_toggle_pattern(elem: &IUIAutomationElement) -> bool {
+    unsafe {
+        elem.GetCurrentPattern(UIA_TogglePatternId)
+            .and_then(|u| u.cast::<IUIAutomationTogglePattern>())
+            .is_ok()
+    }
+}
+
+fn has_value_pattern(elem: &IUIAutomationElement) -> bool {
+    unsafe {
+        elem.GetCurrentPattern(UIA_ValuePatternId)
+            .and_then(|u| u.cast::<IUIAutomationValuePattern>())
+            .is_ok()
+    }
+}
+
+fn read_window_title(hwnd_raw: u64) -> String {
+    let hwnd = HWND(hwnd_raw as usize as *mut _);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return String::new();
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        let mut buf = vec![0u16; (len.max(0) as usize) + 2];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..copied.max(0) as usize])
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct LiveElementState {
+    value: Option<String>,
+    toggle_state: Option<String>,
+    name: Option<String>,
+    is_enabled: Option<bool>,
+    has_focus: Option<bool>,
+    window_title: String,
+    accessible: bool,
+}
+
+fn read_live_state(elem: &IUIAutomationElement, hwnd_raw: u64) -> LiveElementState {
+    unsafe {
+        let mut accessible = false;
+
+        let value = if let Ok(unk) = elem.GetCurrentPattern(UIA_ValuePatternId) {
+            if let Ok(vp) = unk.cast::<IUIAutomationValuePattern>() {
+                if let Ok(b) = vp.CurrentValue() {
+                    accessible = true;
+                    Some(b.to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else if let Ok(v) = elem.GetCurrentPropertyValueEx(UIA_ValueValuePropertyId, true) {
+            match read_value_variant(&v) {
+                Evidence::Known(s) => {
+                    accessible = true;
+                    Some(s)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let toggle_state = if let Ok(unk) = elem.GetCurrentPattern(UIA_TogglePatternId) {
+            if let Ok(tp) = unk.cast::<IUIAutomationTogglePattern>() {
+                if let Ok(st) = tp.CurrentToggleState() {
+                    accessible = true;
+                    match st {
+                        s if s == ToggleState_Off => Some("off".into()),
+                        s if s == ToggleState_On => Some("on".into()),
+                        s if s == ToggleState_Indeterminate => Some("indeterminate".into()),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let name = elem
+            .CurrentName()
+            .ok()
+            .map(|b| {
+                accessible = true;
+                b.to_string()
+            });
+        let is_enabled = elem
+            .CurrentIsEnabled()
+            .ok()
+            .map(|b| {
+                accessible = true;
+                b.as_bool()
+            });
+        let has_focus = elem
+            .CurrentHasKeyboardFocus()
+            .ok()
+            .map(|b| {
+                accessible = true;
+                b.as_bool()
+            });
+        let window_title = read_window_title(hwnd_raw);
+
+        LiveElementState {
+            value,
+            toggle_state,
+            name,
+            is_enabled,
+            has_focus,
+            window_title,
+            accessible,
+        }
+    }
+}
+
+/// Output of `execute_action` including `EffectWitness` readback evidence.
+pub struct ActionExecResult {
+    pub channel: String,
+    pub verified_by_readback: bool,
+    pub detail: String,
+    pub witness: EffectWitness,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn execute_action(
     hwnd_raw: u64,
     fingerprint: &ElementFingerprint,
     action: &ActionKind,
     allow_pointer_fallback: bool,
-) -> Result<(String, bool, String), WpError> {
-    let (elem, live_rect) = find_live_element(hwnd_raw, fingerprint)?;
-
-    unsafe {
-        if let Ok(enabled) = elem.CurrentIsEnabled() {
-            if !enabled.as_bool() {
-                return Err(WpError::new(
-                    ErrorCode::ActionUnsupported,
-                    "target control is disabled",
-                ));
-            }
-        }
+    settle_ms: Option<u64>,
+    expect: Option<&ExpectCondition>,
+    force_pointer: bool,
+    watch_cache: &mut events::WatchCache,
+    takeover_flag: &AtomicBool,
+    modifier_tracker: &ModifierTracker,
+) -> Result<ActionExecResult, WpError> {
+    if takeover_flag.load(Ordering::SeqCst) {
+        return Err(WpError::new(
+            ErrorCode::UserTakeoverActive,
+            "aborted before execution: user takeover active",
+        ));
     }
 
-    match action {
-        ActionKind::Focus => unsafe {
-            elem.SetFocus().map_err(|e| {
-                WpError::new(ErrorCode::ActionUnsupported, format!("SetFocus failed: {e:?}"))
-            })?;
-            Ok(("uia_focus".into(), true, "SetFocus succeeded".into()))
-        },
+    let automation = create_automation()?;
+    let needs_g6_stability = watch_cache.needs_stability_check(hwnd_raw);
+    let _ = watch_cache.watch_window(hwnd_raw);
+
+    // G1: Identity & freshness (+ DestructiveRebindForbidden + TargetMutated)
+    let live = gates::find_live_element_g1(&automation, hwnd_raw, fingerprint)?;
+
+    // G3: Enabled & ReadOnly checks
+    gates::check_gate_g3(&live.elem, action)?;
+
+    let will_use_pointer = match action {
+        ActionKind::Focus => false,
         ActionKind::Click => {
-            // Semantic UIA InvokePattern FIRST (works without moving cursor).
-            if let Ok(unk) = unsafe { elem.GetCurrentPattern(UIA_InvokePatternId) } {
-                if let Ok(invoke) = unk.cast::<IUIAutomationInvokePattern>() {
-                    unsafe {
-                        invoke.Invoke().map_err(|e| {
-                            WpError::new(
-                                ErrorCode::ActionUnsupported,
-                                format!("InvokePattern::Invoke failed: {e:?}"),
-                            )
-                        })?;
-                    }
-                    return Ok((
-                        "uia_invoke".into(),
-                        false,
-                        "UIA InvokePattern invoked semantically".into(),
-                    ));
-                }
-            }
-            if !allow_pointer_fallback {
+            if force_pointer {
+                true
+            } else if has_invoke_pattern(&live.elem) {
+                false
+            } else if allow_pointer_fallback {
+                true
+            } else {
                 return Err(WpError::new(
                     ErrorCode::ActionUnsupported,
                     "control does not expose InvokePattern and allow_pointer_fallback=false",
                 ));
             }
-            // Mandatory 5-point occlusion guard before physical pointer click.
-            let (hwnd_m, uia_m, occ, _, _) =
-                hit_test_5pt(hwnd_raw, live_rect, fingerprint.name.as_known().map(|s| s.as_str()))?;
-            if hwnd_m < 5 || uia_m < 3 {
-                return Err(WpError::new(
-                    ErrorCode::TargetOccluded,
-                    format!(
-                        "pointer click refused: 5-pt hit-test failed (hwnd={hwnd_m}/5, uia={uia_m}/5, occluder={occ:?})"
-                    ),
-                ));
-            }
-            let (cx, cy) = live_rect.center();
-            send_physical_click(cx, cy, false)?;
-            Ok((
-                "send_input_click".into(),
-                false,
-                format!("pointer click sent at ({cx},{cy}) after 5-pt verification"),
-            ))
         }
         ActionKind::DoubleClick => {
-            if !allow_pointer_fallback {
+            if !allow_pointer_fallback && !force_pointer {
                 return Err(WpError::new(
                     ErrorCode::ActionUnsupported,
-                    "double_click requires allow_pointer_fallback=true",
+                    "double_click requires allow_pointer_fallback=true or force_pointer=true",
                 ));
             }
-            let (hwnd_m, uia_m, occ, _, _) =
-                hit_test_5pt(hwnd_raw, live_rect, fingerprint.name.as_known().map(|s| s.as_str()))?;
-            if hwnd_m < 5 || uia_m < 3 {
-                return Err(WpError::new(
-                    ErrorCode::TargetOccluded,
-                    format!(
-                        "double_click refused: 5-pt hit-test failed (hwnd={hwnd_m}/5, uia={uia_m}/5, occluder={occ:?})"
-                    ),
-                ));
-            }
-            let (cx, cy) = live_rect.center();
-            send_physical_click(cx, cy, true)?;
-            Ok((
-                "send_input_double_click".into(),
-                false,
-                format!("pointer double_click sent at ({cx},{cy})"),
-            ))
+            true
         }
         ActionKind::Toggle => {
-            let unk = unsafe { elem.GetCurrentPattern(UIA_TogglePatternId) }.map_err(|_| {
-                WpError::new(ErrorCode::ActionUnsupported, "control lacks TogglePattern")
-            })?;
-            let toggle = unk.cast::<IUIAutomationTogglePattern>().map_err(|_| {
-                WpError::new(ErrorCode::ActionUnsupported, "cast to TogglePattern failed")
-            })?;
-            let before = unsafe { toggle.CurrentToggleState().ok() };
+            if force_pointer {
+                true
+            } else if has_toggle_pattern(&live.elem) {
+                false
+            } else if allow_pointer_fallback {
+                true
+            } else {
+                return Err(WpError::new(
+                    ErrorCode::ActionUnsupported,
+                    "control lacks TogglePattern and allow_pointer_fallback=false",
+                ));
+            }
+        }
+        ActionKind::SetValue { .. } => {
+            if force_pointer || !has_value_pattern(&live.elem) {
+                if !allow_pointer_fallback && !force_pointer {
+                    return Err(WpError::new(
+                        ErrorCode::ActionUnsupported,
+                        "control lacks ValuePattern and allow_pointer_fallback=false",
+                    ));
+                }
+                if is_destructive_label(&fingerprint.name, &fingerprint.automation_id) {
+                    return Err(WpError::new(
+                        ErrorCode::DestructiveRebindForbidden,
+                        "pointer fallback SetValue is forbidden on destructive controls",
+                    ));
+                }
+                true
+            } else {
+                false
+            }
+        }
+    };
+
+    // G4: Bounds & Reachability (ScrollIntoView once + 80ms wait if offscreen)
+    let live_rect = gates::check_gate_g4(&live.elem, will_use_pointer, takeover_flag)?;
+
+    // Capture pre-action state & WatchCache cursor
+    let pre_state = read_live_state(&live.elem, hwnd_raw);
+    let events_cursor = watch_cache.latest_seq();
+
+    // Helper for physical pointer G5 + G6 verification
+    let run_pointer_gates = || -> Result<Rect, WpError> {
+        gates::check_gate_g5(&automation, hwnd_raw, fingerprint, live_rect)?;
+        gates::check_gate_g6(&live.elem, live_rect, needs_g6_stability, takeover_flag)
+    };
+
+    let (channel, mut detail) = match action {
+        ActionKind::Focus => {
             unsafe {
-                toggle.Toggle().map_err(|e| {
-                    WpError::new(ErrorCode::ActionUnsupported, format!("Toggle failed: {e:?}"))
+                live.elem.SetFocus().map_err(|e| {
+                    WpError::new(ErrorCode::ActionUnsupported, format!("SetFocus failed: {e:?}"))
                 })?;
             }
-            let after = unsafe { toggle.CurrentToggleState().ok() };
-            let verified = before.is_some() && after.is_some() && before != after;
-            Ok((
-                "uia_toggle".into(),
-                verified,
-                format!("TogglePattern state {before:?} -> {after:?}"),
-            ))
+            ("uia_focus".to_string(), "SetFocus succeeded".to_string())
+        }
+        ActionKind::Click => {
+            if !force_pointer && has_invoke_pattern(&live.elem) {
+                let unk = unsafe { live.elem.GetCurrentPattern(UIA_InvokePatternId) }.map_err(|e| {
+                    WpError::new(
+                        ErrorCode::ActionUnsupported,
+                        format!("GetCurrentPattern(Invoke) failed: {e:?}"),
+                    )
+                })?;
+                let invoke = unk.cast::<IUIAutomationInvokePattern>().map_err(|e| {
+                    WpError::new(
+                        ErrorCode::ActionUnsupported,
+                        format!("cast IUIAutomationInvokePattern failed: {e:?}"),
+                    )
+                })?;
+                unsafe {
+                    invoke.Invoke().map_err(|e| {
+                        WpError::new(
+                            ErrorCode::ActionUnsupported,
+                            format!("InvokePattern::Invoke failed: {e:?}"),
+                        )
+                    })?;
+                }
+                (
+                    "uia_invoke".to_string(),
+                    "UIA InvokePattern invoked semantically".to_string(),
+                )
+            } else {
+                let stable_rect = run_pointer_gates()?;
+                let (cx, cy) = stable_rect.center();
+                send_physical_click(cx, cy, false, takeover_flag)?;
+                (
+                    "send_input_click".to_string(),
+                    format!("pointer click sent at ({cx},{cy}) after G5/G6 verification"),
+                )
+            }
+        }
+        ActionKind::DoubleClick => {
+            let stable_rect = run_pointer_gates()?;
+            let (cx, cy) = stable_rect.center();
+            send_physical_click(cx, cy, true, takeover_flag)?;
+            (
+                "send_input_double_click".to_string(),
+                format!("pointer double_click sent at ({cx},{cy}) after G5/G6 verification"),
+            )
+        }
+        ActionKind::Toggle => {
+            if !force_pointer && has_toggle_pattern(&live.elem) {
+                let unk = unsafe { live.elem.GetCurrentPattern(UIA_TogglePatternId) }.map_err(|_| {
+                    WpError::new(ErrorCode::ActionUnsupported, "control lacks TogglePattern")
+                })?;
+                let toggle = unk.cast::<IUIAutomationTogglePattern>().map_err(|_| {
+                    WpError::new(ErrorCode::ActionUnsupported, "cast to TogglePattern failed")
+                })?;
+                unsafe {
+                    toggle.Toggle().map_err(|e| {
+                        WpError::new(ErrorCode::ActionUnsupported, format!("Toggle failed: {e:?}"))
+                    })?;
+                }
+                (
+                    "uia_toggle".to_string(),
+                    "UIA TogglePattern toggled semantically".to_string(),
+                )
+            } else {
+                let stable_rect = run_pointer_gates()?;
+                let (cx, cy) = stable_rect.center();
+                send_physical_click(cx, cy, false, takeover_flag)?;
+                (
+                    "send_input_toggle".to_string(),
+                    format!("pointer toggle click sent at ({cx},{cy}) after G5/G6 verification"),
+                )
+            }
         }
         ActionKind::SetValue { text } => {
-            let unk = unsafe { elem.GetCurrentPattern(UIA_ValuePatternId) }.map_err(|_| {
-                WpError::new(ErrorCode::ActionUnsupported, "control lacks ValuePattern")
-            })?;
-            let val = unk.cast::<IUIAutomationValuePattern>().map_err(|_| {
-                WpError::new(ErrorCode::ActionUnsupported, "cast to ValuePattern failed")
-            })?;
-            unsafe {
-                val.SetValue(&BSTR::from(text.as_str())).map_err(|e| {
-                    WpError::new(ErrorCode::ActionUnsupported, format!("SetValue failed: {e:?}"))
-                })?;
+            let mut semantic_done = false;
+            let mut semantic_ok = false;
+
+            if !force_pointer && has_value_pattern(&live.elem) {
+                if let Ok(unk) = unsafe { live.elem.GetCurrentPattern(UIA_ValuePatternId) } {
+                    if let Ok(val) = unk.cast::<IUIAutomationValuePattern>() {
+                        unsafe {
+                            val.SetValue(&BSTR::from(text.as_str())).map_err(|e| {
+                                WpError::new(
+                                    ErrorCode::ActionUnsupported,
+                                    format!("SetValue failed: {e:?}"),
+                                )
+                            })?;
+                        }
+                        let immediate_rb = unsafe { val.CurrentValue().map(|b| b.to_string()).ok() };
+                        semantic_done = true;
+                        semantic_ok = immediate_rb.as_deref() == Some(text.as_str());
+                    }
+                }
             }
-            let readback = unsafe { val.CurrentValue().map(|b| b.to_string()).ok() };
-            let verified = readback.as_deref() == Some(text.as_str());
-            Ok((
-                "uia_value".into(),
-                verified,
-                format!("ValuePattern::SetValue verified={verified}"),
-            ))
+
+            if semantic_done && (semantic_ok || !allow_pointer_fallback) {
+                (
+                    "uia_value".to_string(),
+                    format!("ValuePattern::SetValue immediate_readback_match={semantic_ok}"),
+                )
+            } else {
+                if !allow_pointer_fallback && !force_pointer {
+                    return Err(WpError::new(
+                        ErrorCode::ActionUnsupported,
+                        "SetValue could not be applied via ValuePattern and allow_pointer_fallback=false",
+                    ));
+                }
+                if is_destructive_label(&fingerprint.name, &fingerprint.automation_id) {
+                    return Err(WpError::new(
+                        ErrorCode::DestructiveRebindForbidden,
+                        "pointer fallback SetValue is forbidden on destructive controls",
+                    ));
+                }
+                let focus_ok = unsafe { live.elem.SetFocus().is_ok() }
+                    && unsafe {
+                        live.elem
+                            .CurrentHasKeyboardFocus()
+                            .map(|b| b.as_bool())
+                            .unwrap_or(false)
+                    };
+                if !focus_ok {
+                    let stable_rect = run_pointer_gates()?;
+                    let (cx, cy) = stable_rect.center();
+                    send_physical_click(cx, cy, false, takeover_flag)?;
+                }
+                send_ctrl_a_and_unicode(text, takeover_flag, modifier_tracker)?;
+                (
+                    "send_input_unicode".to_string(),
+                    "Ctrl+A + KEYEVENTF_UNICODE input sent".to_string(),
+                )
+            }
+        }
+    };
+
+    // Post-action WatchCache Condvar settle (clamped 40..=2000ms, quiet_debounce=40ms)
+    let clamped_settle = settle_ms.unwrap_or(350).clamp(40, 2000);
+    let settle = watch_cache.wait_for_settle(
+        hwnd_raw,
+        events_cursor,
+        40,
+        clamped_settle,
+        40,
+        takeover_flag,
+    );
+    if settle.aborted_by_takeover {
+        return Err(WpError::new(
+            ErrorCode::UserTakeoverActive,
+            "post-action settle aborted by user takeover",
+        ));
+    }
+
+    // Post-action state readback
+    let post_state = read_live_state(&live.elem, hwnd_raw);
+
+    let mut signals: Vec<String> = Vec::new();
+    let mut has_direct_readback_signal = false;
+
+    if post_state.value != pre_state.value && post_state.value.is_some() {
+        signals.push("value_changed".into());
+        has_direct_readback_signal = true;
+    }
+    if let ActionKind::SetValue { text } = action {
+        if post_state.value.as_deref() == Some(text.as_str()) {
+            signals.push("value_readback_match".into());
+            has_direct_readback_signal = true;
         }
     }
+    if post_state.toggle_state != pre_state.toggle_state && post_state.toggle_state.is_some() {
+        signals.push(format!(
+            "toggle_state:{}",
+            post_state.toggle_state.as_deref().unwrap_or("")
+        ));
+        has_direct_readback_signal = true;
+    }
+    if post_state.name != pre_state.name && post_state.name.is_some() {
+        signals.push("name_changed".into());
+        has_direct_readback_signal = true;
+    }
+    if post_state.is_enabled != pre_state.is_enabled {
+        signals.push("enabled_changed".into());
+        has_direct_readback_signal = true;
+    }
+    if post_state.has_focus == Some(true)
+        && (pre_state.has_focus != Some(true) || matches!(action, ActionKind::Focus))
+    {
+        signals.push("focus_gained".into());
+        has_direct_readback_signal = true;
+    }
+    if post_state.window_title != pre_state.window_title {
+        signals.push("window_title_changed".into());
+        has_direct_readback_signal = true;
+    }
+    if !settle.events.is_empty() {
+        signals.push(format!("uia_events:{}", settle.events.len()));
+    }
+    if !post_state.accessible && !settle.events.is_empty() {
+        signals.push("element_closed_or_navigated".into());
+    }
+
+    let (verified, confidence) = if let Some(cond) = expect {
+        let met = match cond {
+            ExpectCondition::ValueEquals { expected } => {
+                post_state.value.as_deref() == Some(expected.as_str())
+            }
+            ExpectCondition::ValueChanged => {
+                post_state.value != pre_state.value
+                    || settle
+                        .events
+                        .iter()
+                        .any(|e| e.kind == "property_changed" && e.detail == "Value")
+            }
+            ExpectCondition::ToggleState { expected } => post_state
+                .toggle_state
+                .as_deref()
+                .map(|s| s.eq_ignore_ascii_case(expected))
+                .unwrap_or(false),
+            ExpectCondition::NameContains { substring } => post_state
+                .name
+                .as_deref()
+                .map(|s| s.contains(substring.as_str()))
+                .unwrap_or(false),
+            ExpectCondition::FocusGained => post_state.has_focus == Some(true),
+            ExpectCondition::ControlEnabled { expected } => post_state.is_enabled == Some(*expected),
+            ExpectCondition::WindowTitleContains { substring } => {
+                post_state.window_title.contains(substring.as_str())
+            }
+            ExpectCondition::AnyUiChange => !signals.is_empty(),
+        };
+
+        if !met {
+            signals.push("expect_unmet".into());
+            detail.push_str(" (expect condition unmet)");
+            (false, WitnessConfidence::None)
+        } else {
+            (true, WitnessConfidence::High)
+        }
+    } else if !signals.is_empty() {
+        let conf = if has_direct_readback_signal {
+            WitnessConfidence::High
+        } else {
+            WitnessConfidence::Medium
+        };
+        (true, conf)
+    } else {
+        let conf = if channel.starts_with("send_input") {
+            WitnessConfidence::LowVisualOnly
+        } else {
+            WitnessConfidence::None
+        };
+        (false, conf)
+    };
+
+    let witness = EffectWitness {
+        verified,
+        confidence,
+        signals,
+        settle_elapsed_ms: settle.settle_elapsed_ms,
+    };
+
+    Ok(ActionExecResult {
+        channel,
+        verified_by_readback: verified,
+        detail,
+        witness,
+    })
 }

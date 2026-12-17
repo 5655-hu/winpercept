@@ -49,6 +49,7 @@ pub fn is_anonymous_wrapper(node: &RawNode) -> bool {
     is_foldable
         && node.name.as_str().trim().is_empty()
         && node.automation_id.as_str().trim().is_empty()
+        && node.value.as_str().trim().is_empty()
         && !node.is_focusable.as_known().copied().unwrap_or(false)
         && !is_interactive_role(&node.role)
 }
@@ -58,11 +59,18 @@ pub fn count_raw_nodes(node: &RawNode) -> usize {
     1 + node.children.iter().map(count_raw_nodes).sum::<usize>()
 }
 
+/// Fold anonymous structural wrappers without allocating `ref_id`s yet (used by `diff`).
+pub fn fold_raw_nodes(root: &RawNode) -> Vec<FlatNode> {
+    let mut out = Vec::new();
+    fold_walk(root, 0, true, false, "0", None, &mut out);
+    out
+}
+
 /// Fold anonymous structural wrappers, exclude titlebar chrome from interactive
 /// scoring, and allocate monotonic non-recycled `ref_id`s from `registry`.
 pub fn fold_and_assign_refs(root: &RawNode, registry: &mut RefRegistry) -> Vec<FlatNode> {
     let mut out = Vec::new();
-    fold_walk(root, 0, true, false, "0", registry, &mut out);
+    fold_walk(root, 0, true, false, "0", Some(registry), &mut out);
     out
 }
 
@@ -72,7 +80,7 @@ fn fold_walk(
     is_root: bool,
     in_titlebar: bool,
     path: &str,
-    registry: &mut RefRegistry,
+    mut registry: Option<&mut RefRegistry>,
     out: &mut Vec<FlatNode>,
 ) {
     let is_titlebar = in_titlebar || node.role == "titlebar";
@@ -80,7 +88,15 @@ fn fold_walk(
     if !is_root && is_anonymous_wrapper(node) {
         for (i, child) in node.children.iter().enumerate() {
             let child_path = format!("{path}/{role}[{i}]", role = child.role);
-            fold_walk(child, depth, false, is_titlebar, &child_path, registry, out);
+            fold_walk(
+                child,
+                depth,
+                false,
+                is_titlebar,
+                &child_path,
+                registry.as_deref_mut(),
+                out,
+            );
         }
         return;
     }
@@ -98,16 +114,25 @@ fn fold_walk(
         && (is_interactive_role(&node.role)
             || (is_focusable && !is_container_role(&node.role)));
 
-    let ref_id = registry.alloc_ref_id();
+    let ref_id = match registry.as_deref_mut() {
+        Some(reg) => reg.alloc_ref_id(),
+        None => String::new(),
+    };
+    let safe_name = if is_password {
+        Evidence::Known("[REDACTED:PASSWORD]".into())
+    } else {
+        node.name.clone()
+    };
+    let safe_value = if is_password {
+        Evidence::Known("[REDACTED:PASSWORD]".into())
+    } else {
+        node.value.clone()
+    };
     let fingerprint = ElementFingerprint {
         runtime_id: node.runtime_id.clone(),
         automation_id: node.automation_id.clone(),
         role: node.role.clone(),
-        name: if is_password {
-            Evidence::Known("[REDACTED:PASSWORD]".into())
-        } else {
-            node.name.clone()
-        },
+        name: safe_name.clone(),
         path: path.to_string(),
         rect: node.rect,
     };
@@ -116,13 +141,11 @@ fn fold_walk(
         ref_id,
         depth,
         role: node.role.clone(),
-        name: if is_password {
-            Evidence::Known("[REDACTED:PASSWORD]".into())
-        } else {
-            node.name.clone()
-        },
+        name: safe_name,
         automation_id: node.automation_id.clone(),
         class_name: node.class_name.clone(),
+        value: safe_value,
+        toggle_state: node.toggle_state.clone(),
         is_enabled,
         is_offscreen,
         is_focusable,
@@ -140,7 +163,7 @@ fn fold_walk(
             false,
             is_titlebar,
             &child_path,
-            registry,
+            registry.as_deref_mut(),
             out,
         );
     }
@@ -291,6 +314,23 @@ pub fn format_compact_line(n: &FlatNode) -> String {
             line.push_str(&format!(" id={}", sanitize_label(aid, 32)));
         }
     }
+    if let Some(val) = n.value.as_known() {
+        if !val.trim().is_empty() {
+            let safe_val = if n.is_password {
+                "[REDACTED:PASSWORD]".to_string()
+            } else {
+                sanitize_label(val, 40)
+            };
+            if !safe_val.is_empty() {
+                line.push_str(&format!(" val=\"{}\"", safe_val));
+            }
+        }
+    }
+    if let Some(toggle) = n.toggle_state.as_known() {
+        if !toggle.trim().is_empty() {
+            line.push_str(&format!(" toggle={}", sanitize_label(toggle, 16)));
+        }
+    }
     if !flags.is_empty() {
         line.push_str(&format!(" ({})", flags.join(",")));
     }
@@ -304,7 +344,7 @@ pub fn format_compact_line(n: &FlatNode) -> String {
     line
 }
 
-fn sanitize_label(raw: &str, max_chars: usize) -> String {
+pub fn sanitize_label(raw: &str, max_chars: usize) -> String {
     let cleaned: String = raw
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

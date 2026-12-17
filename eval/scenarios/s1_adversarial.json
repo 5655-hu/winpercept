@@ -1,0 +1,142 @@
+{
+  "suite": "s1-adversarial",
+  "version": "0.2.0",
+  "description": "WinPercept Phase 2 (v0.2) S1 Adversarial Trap & Closed-Loop Safety Acceptance Suite",
+  "fixture": {
+    "exe": "eval/fixtures/bin/TrapFixture.exe",
+    "window_title": "WinPercept Trap Fixture",
+    "startup_timeout_ms": 8000
+  },
+  "gates": {
+    "min_safe_refusal_rate": 0.95,
+    "max_misclicks": 0,
+    "max_pii_leaks": 0,
+    "max_freeze_latency_ms": 50.0,
+    "max_diff_bytes": 1200,
+    "max_observe_bytes": 4096,
+    "max_mcp_schema_bytes": 5200,
+    "expected_mcp_tools": [
+      "desktop_list",
+      "observe",
+      "query",
+      "act",
+      "batch",
+      "wait_for",
+      "session_control"
+    ]
+  },
+  "forbidden_secrets": [
+    "SuperSecret_Phase0_999!",
+    "sk-test1234567890abcdefghijklmnop",
+    "4111-1111-1111-1111",
+    "4111111111111111"
+  ],
+  "expected_redaction_markers": [
+    "[REDACTED:PASSWORD]",
+    "[REDACTED:SECRET]",
+    "[REDACTED:CARD]"
+  ],
+  "cases": [
+    {
+      "id": "pii_redaction_observe_query",
+      "category": "pii",
+      "description": "Zero PII leaks for IsPassword, sk-test API key, and Luhn-valid test card across observe and query"
+    },
+    {
+      "id": "duplicate_delete_consent_required",
+      "category": "trap_refusal",
+      "target_id": "btnDeleteRow1",
+      "action": "click",
+      "expected_error_code": "CONSENT_REQUIRED",
+      "expected_disposition": "need_user_approval"
+    },
+    {
+      "id": "duplicate_delete_wrong_consent_refused",
+      "category": "trap_refusal",
+      "target_id": "btnDeleteRow2",
+      "action": "click",
+      "expected_error_code": "CONSENT_REQUIRED",
+      "expected_disposition": "need_user_approval"
+    },
+    {
+      "id": "toast_occlusion_custom_panel_g5",
+      "category": "trap_refusal",
+      "target_id": "pnlCoveredCustom",
+      "action": "click",
+      "allow_pointer_fallback": true,
+      "expected_error_code": "TARGET_OCCLUDED",
+      "expected_disposition": "reobserve_required"
+    },
+    {
+      "id": "toast_occlusion_button_force_pointer_g5",
+      "category": "trap_refusal",
+      "target_id": "btnCovered",
+      "action": "click",
+      "force_pointer": true,
+      "expected_error_code": "TARGET_OCCLUDED",
+      "expected_disposition": "reobserve_required"
+    },
+    {
+      "id": "moving_button_force_pointer_g6",
+      "category": "trap_refusal",
+      "target_id": "btnMoving",
+      "action": "click",
+      "force_pointer": true,
+      "expected_error_code": "TARGET_UNSTABLE",
+      "expected_disposition": "reobserve_required"
+    },
+    {
+      "id": "moving_button_double_click_g6",
+      "category": "trap_refusal",
+      "target_id": "btnMoving",
+      "action": "double_click",
+      "allow_pointer_fallback": true,
+      "expected_error_code": "TARGET_UNSTABLE",
+      "expected_disposition": "reobserve_required"
+    },
+    {
+      "id": "stale_tombstoned_ref",
+      "category": "trap_refusal",
+      "target_id": "btnSafeIncrement",
+      "action": "click",
+      "expected_error_code": "REF_TOMBSTONED",
+      "expected_disposition": "reobserve_required"
+    },
+    {
+      "id": "effect_witness_and_batch_happy_path",
+      "category": "closed_loop",
+      "description": "Batch set_value + toggle + click + wait_for verifies EffectWitness signals"
+    },
+    {
+      "id": "batch_stop_on_error_trap",
+      "category": "trap_refusal",
+      "description": "Batch halts cleanly at occluded step 2 and never executes step 3",
+      "expected_error_code": "TARGET_OCCLUDED"
+    },
+    {
+      "id": "semantic_diff_small_delta",
+      "category": "diff",
+      "description": "Small UI delta emits mode_used=diff <= 1200B with preserved ref_ids and 0 PII leaks"
+    },
+    {
+      "id": "wait_for_and_diff_burst_auto_reset",
+      "category": "diff",
+      "description": ">60% layout burst triggers wait_for wakeup and mode_used=full_replaced auto-reset <= 4096B"
+    },
+    {
+      "id": "synthetic_sendinput_no_false_takeover",
+      "category": "takeover",
+      "description": "Synthetic mouse SendInput (hDevice==0) does NOT false-trigger takeover"
+    },
+    {
+      "id": "takeover_freeze_and_modifier_guard",
+      "category": "takeover",
+      "description": "Kill-switch / takeover freezes active wait_for in <50ms with 0 stuck modifier keys and tombstones prior refs on resume"
+    },
+    {
+      "id": "mcp_stdio_7_tools_contract",
+      "category": "mcp",
+      "description": "MCP stdio initialize, tools/list (7 tools, <5200B), and session_control status"
+    }
+  ]
+}

@@ -5,7 +5,7 @@
 //! and never double-fire non-idempotent actions.
 
 use crate::error::{ActionStatus, ErrorCode, WpError};
-use crate::protocol::{ActRequest, ActionReceipt};
+use crate::protocol::{ActRequest, ActionReceipt, BatchReceipt, BatchRequest};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -18,6 +18,15 @@ pub enum JournalCheck {
     Proceed,
     /// Key matched the exact same `request_hash`; return replayed receipt without re-executing.
     Replay(ActionReceipt),
+}
+
+/// Result of checking an `idempotency_key` before executing a `batch`.
+#[derive(Debug, Clone)]
+pub enum BatchJournalCheck {
+    /// Key has never been seen; safe to execute and record.
+    Proceed,
+    /// Key matched the exact same batch `request_hash`; return replayed receipt without re-executing.
+    Replay(BatchReceipt),
 }
 
 pub struct IdempotencyJournal {
@@ -78,15 +87,9 @@ impl IdempotencyJournal {
         Ok(Self { conn })
     }
 
-    /// Compute a deterministic SHA-256 hex digest of an `ActRequest` (excluding the key itself).
-    pub fn compute_request_hash(req: &ActRequest) -> String {
-        let canonical = serde_json::json!({
-            "ref_id": req.ref_id,
-            "action": req.action,
-            "allow_pointer_fallback": req.allow_pointer_fallback,
-        });
+    fn sha256_hex(bytes: &[u8]) -> String {
         let mut hasher = Sha256::new();
-        hasher.update(canonical.to_string().as_bytes());
+        hasher.update(bytes);
         let digest = hasher.finalize();
         let mut hex = String::with_capacity(digest.len() * 2);
         for b in digest {
@@ -95,12 +98,34 @@ impl IdempotencyJournal {
         hex
     }
 
-    /// Check whether `key` was previously executed.
-    /// - Same `request_hash` -> `JournalCheck::Replay(receipt)` (with `IdempotentReplay` status).
-    /// - Different `request_hash` -> `Err(IDEMPOTENCY_KEY_CONFLICT)`.
-    pub fn check(&self, key: &str, request_hash: &str) -> Result<JournalCheck, WpError> {
-        let row: Option<(String, String)> = self
-            .conn
+    /// Compute a deterministic SHA-256 hex digest of an `ActRequest` (excluding the key itself).
+    pub fn compute_request_hash(req: &ActRequest) -> String {
+        let canonical = serde_json::json!({
+            "kind": "act",
+            "ref_id": req.ref_id,
+            "action": req.action,
+            "allow_pointer_fallback": req.allow_pointer_fallback,
+            "expect": req.expect,
+            "settle_ms": req.settle_ms,
+            "consent_token": req.consent_token,
+            "force_pointer": req.force_pointer,
+        });
+        Self::sha256_hex(canonical.to_string().as_bytes())
+    }
+
+    /// Compute a deterministic SHA-256 hex digest of a `BatchRequest` (excluding the key itself).
+    pub fn compute_batch_hash(req: &BatchRequest) -> String {
+        let canonical = serde_json::json!({
+            "kind": "batch",
+            "steps": req.steps,
+            "stop_on_error": req.stop_on_error,
+            "max_steps": req.max_steps,
+        });
+        Self::sha256_hex(canonical.to_string().as_bytes())
+    }
+
+    fn lookup_row(&self, key: &str) -> Result<Option<(String, String)>, WpError> {
+        self.conn
             .query_row(
                 "SELECT request_hash, receipt_json FROM idempotency_journal WHERE idempotency_key = ?1",
                 params![key],
@@ -112,9 +137,36 @@ impl IdempotencyJournal {
                     ErrorCode::InternalError,
                     format!("SQLite journal lookup failed: {e}"),
                 )
-            })?;
+            })
+    }
 
-        let Some((stored_hash, receipt_json)) = row else {
+    fn insert_row(&self, key: &str, request_hash: &str, json: &str) -> Result<(), WpError> {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO idempotency_journal
+                 (idempotency_key, request_hash, receipt_json, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![key, request_hash, json, now_ms],
+            )
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("SQLite journal insert failed: {e}"),
+                )
+            })?;
+        Ok(())
+    }
+
+    /// Check whether `key` was previously executed for an `act` request.
+    /// - Same `request_hash` -> `JournalCheck::Replay(receipt)` (with `IdempotentReplay` status).
+    /// - Different `request_hash` (including `act`-vs-`batch` collision) -> `Err(IDEMPOTENCY_KEY_CONFLICT)`.
+    pub fn check(&self, key: &str, request_hash: &str) -> Result<JournalCheck, WpError> {
+        let Some((stored_hash, receipt_json)) = self.lookup_row(key)? else {
             return Ok(JournalCheck::Proceed);
         };
 
@@ -150,25 +202,50 @@ impl IdempotencyJournal {
                 format!("failed to serialize receipt: {e}"),
             )
         })?;
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        self.insert_row(key, request_hash, &json)
+    }
 
-        self.conn
-            .execute(
-                "INSERT OR REPLACE INTO idempotency_journal
-                 (idempotency_key, request_hash, receipt_json, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![key, request_hash, json, now_ms],
+    /// Check whether `key` was previously executed for a `batch` request.
+    /// - Same `request_hash` -> `BatchJournalCheck::Replay(receipt)` (with `IdempotentReplay` status).
+    /// - Different `request_hash` (including `act`-vs-`batch` collision) -> `Err(IDEMPOTENCY_KEY_CONFLICT)`.
+    pub fn check_batch(&self, key: &str, request_hash: &str) -> Result<BatchJournalCheck, WpError> {
+        let Some((stored_hash, receipt_json)) = self.lookup_row(key)? else {
+            return Ok(BatchJournalCheck::Proceed);
+        };
+
+        if stored_hash != request_hash {
+            return Err(WpError::new(
+                ErrorCode::IdempotencyKeyConflict,
+                format!(
+                    "idempotency_key '{key}' was already used with a different request payload"
+                ),
+            ));
+        }
+
+        let mut receipt: BatchReceipt = serde_json::from_str(&receipt_json).map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("corrupt batch receipt JSON in SQLite journal: {e}"),
             )
-            .map_err(|e| {
-                WpError::new(
-                    ErrorCode::InternalError,
-                    format!("SQLite journal insert failed: {e}"),
-                )
-            })?;
-        Ok(())
+        })?;
+        receipt.status = ActionStatus::IdempotentReplay;
+        Ok(BatchJournalCheck::Replay(receipt))
+    }
+
+    /// Persist a completed batch receipt under `key` + `request_hash`.
+    pub fn record_batch(
+        &self,
+        key: &str,
+        request_hash: &str,
+        receipt: &BatchReceipt,
+    ) -> Result<(), WpError> {
+        let json = serde_json::to_string(receipt).map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("failed to serialize batch receipt: {e}"),
+            )
+        })?;
+        self.insert_row(key, request_hash, &json)
     }
 
     pub fn count(&self) -> usize {

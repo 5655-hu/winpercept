@@ -32,21 +32,37 @@ pub enum ErrorCode {
     ActionUnsupported,
     InvalidRequest,
     InternalError,
+    // Phase 2 closed-loop safety, policy, and privacy error codes:
+    ControlDisabled,
+    ControlReadOnly,
+    ZeroBounds,
+    TargetMutated,
+    TargetUnstable,
+    PolicyDenied,
+    ConsentRequired,
+    PrivacyAppBlocked,
 }
 
 impl ErrorCode {
     pub fn default_disposition(self) -> ErrorDisposition {
         match self {
-            Self::WindowNotFound | Self::RefNotFound | Self::RefTombstoned => {
-                ErrorDisposition::ReobserveRequired
-            }
-            Self::TargetAmbiguous | Self::DestructiveRebindForbidden => {
-                ErrorDisposition::InspectBeforeRetry
-            }
-            Self::TargetOccluded => ErrorDisposition::ReobserveRequired,
-            Self::IdempotencyKeyConflict => ErrorDisposition::InspectBeforeRetry,
+            Self::WindowNotFound
+            | Self::RefNotFound
+            | Self::RefTombstoned
+            | Self::TargetOccluded
+            | Self::ZeroBounds
+            | Self::TargetMutated
+            | Self::TargetUnstable => ErrorDisposition::ReobserveRequired,
+            Self::TargetAmbiguous
+            | Self::DestructiveRebindForbidden
+            | Self::IdempotencyKeyConflict
+            | Self::ControlDisabled
+            | Self::ControlReadOnly => ErrorDisposition::InspectBeforeRetry,
             Self::WorkerTimeout => ErrorDisposition::SafeRetry,
-            Self::UipiAccessDenied => ErrorDisposition::NeedUserApproval,
+            Self::UipiAccessDenied
+            | Self::PolicyDenied
+            | Self::ConsentRequired
+            | Self::PrivacyAppBlocked => ErrorDisposition::NeedUserApproval,
             Self::UserTakeoverActive => ErrorDisposition::UserTakeover,
             Self::ActionUnsupported => ErrorDisposition::FallbackVisual,
             Self::InvalidRequest | Self::InternalError => ErrorDisposition::Fatal,
