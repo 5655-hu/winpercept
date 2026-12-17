@@ -18,3 +18,4 @@ pub mod policy;
 pub mod protocol;
 pub mod redact;
 pub mod takeover;
+pub mod visual;

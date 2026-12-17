@@ -1,0 +1,54 @@
+{
+  "suite": "s2-native",
+  "version": "0.3.0",
+  "description": "WinPercept Phase 3 (v0.3.0) S2 Win11 Native UIA3 + ch-sys Channel Suite",
+  "fixture": {
+    "exe": "eval/fixtures/bin/TrapFixture.exe",
+    "window_title": "WinPercept Trap Fixture",
+    "startup_timeout_ms": 8000
+  },
+  "sample_csv": "eval/fixtures/bench_500rows.csv",
+  "gates": {
+    "max_observe_bytes": 4096,
+    "max_diff_bytes": 1200,
+    "max_pii_leaks": 0
+  },
+  "forbidden_secrets": [
+    "SuperSecret_Phase0_999!",
+    "sk-test1234567890abcdefghijklmnop",
+    "4111-1111-1111-1111",
+    "4111111111111111"
+  ],
+  "cases": [
+    {
+      "id": "ch_sys_list_processes",
+      "category": "ch-sys",
+      "description": "List active OS processes via ch-sys without GUI automation"
+    },
+    {
+      "id": "ch_sys_file_stat_and_tail",
+      "category": "ch-sys",
+      "description": "Stat and read bounded UTF-8 tail of eval/fixtures/bench_500rows.csv"
+    },
+    {
+      "id": "ch_sys_clipboard_read",
+      "category": "ch-sys",
+      "description": "Read-only clipboard probe via ch-sys (never clobbers user clipboard)"
+    },
+    {
+      "id": "native_observe_full_and_diff",
+      "category": "native-uia",
+      "description": "Observe Win11 native controls in full and semantic diff modes within byte caps"
+    },
+    {
+      "id": "native_query_act_wait_for",
+      "category": "native-uia",
+      "description": "Query, set_value, toggle, click, and wait_for control_appear on native controls"
+    },
+    {
+      "id": "live_notepad_or_settings_probe",
+      "category": "live-optional",
+      "description": "Read-only observe probe of open Notepad or Settings window if present (skipped_unavailable otherwise)"
+    }
+  ]
+}

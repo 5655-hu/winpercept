@@ -205,6 +205,7 @@ impl TakeoverController {
             guard.trigger_instant = None;
         }
         self.frozen.store(false, Ordering::Release);
+        self.worker_wake.notify_all();
     }
 
     /// Snapshot current takeover state for `SessionStatus`.

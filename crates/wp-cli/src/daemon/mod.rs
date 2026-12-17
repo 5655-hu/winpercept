@@ -20,29 +20,42 @@ pub(crate) fn scrub_wp_error(mut err: wp_core::error::WpError) -> wp_core::error
 }
 
 use crate::daemon::takeover_win32::TakeoverController;
-use crate::worker::{InProcessMtaWorker, WorkerClient};
+use crate::worker::{InProcessMtaWorker, ProcessWorker, WorkerClient, WorkerWakeHandle};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wp_core::config::RuntimeConfig;
 use wp_core::diff::compute_and_commit_diff;
 use wp_core::error::{ActionStatus, ErrorCode, WpError};
+use wp_core::evidence::Evidence;
 use wp_core::identity::RefRegistry;
 use wp_core::journal::{IdempotencyJournal, JournalCheck};
 use wp_core::pack::{
     compute_uia_quality_score, count_raw_nodes, filter_nodes, fold_and_assign_refs,
-    fold_raw_nodes, format_compact_line, pack_compact,
+    fold_raw_nodes, format_compact_line, pack_compact, sanitize_label, truncate_utf8,
 };
-use wp_core::policy::PolicyEngine;
+use wp_core::policy::{PolicyEngine, PolicyProfile};
 use wp_core::protocol::{
-    ActRequest, ActionReceipt, DaemonRequest, DaemonResponse, FlatNode, ObserveMode,
-    ObserveReceipt, QueryReceipt, SessionAction, SessionStatus, WindowSummary, WindowTarget,
-    WorkerRequest, WorkerResponse,
+    ActRequest, ActionReceipt, CdpOp, ChannelRequest, DaemonRequest, DaemonResponse, ExcelOp,
+    FlatNode, InspectVisualReceipt, InspectVisualRequest, ObserveMode, ObserveReceipt,
+    QueryReceipt, Rect, SessionAction, SessionStatus, SysOp, VisualActRequest,
+    VisualActionRequest, VisualCaptureRequest, WindowSummary, WindowTarget, WorkerRequest,
+    WorkerResponse,
 };
 use wp_core::redact::{redact_raw_node, redact_window_summary, scrub_secrets};
 use wp_core::takeover::ModifierTracker;
+use wp_core::visual::{
+    collect_password_rects, VisualCaptureStore, VisualCircuitBreaker, VisualStage,
+};
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StatusSnapshot {
@@ -53,6 +66,8 @@ pub(crate) struct StatusSnapshot {
     pub journal_entries: usize,
     pub watched_hwnds: usize,
     pub policy_profile: String,
+    pub worker_pid: Option<u32>,
+    pub worker_restarts: u64,
 }
 
 /// Core stateful engine owned by `wp-daemon` (also usable directly for in-process testing).
@@ -68,6 +83,9 @@ pub struct DaemonEngine {
     invalidate_pending: Arc<AtomicBool>,
     window_meta: HashMap<u64, (String, String)>,
     watched_hwnds: Vec<u64>,
+    visual_store: VisualCaptureStore,
+    capture_win_rects: HashMap<String, Rect>,
+    visual_breaker: VisualCircuitBreaker,
 }
 
 impl DaemonEngine {
@@ -80,8 +98,21 @@ impl DaemonEngine {
         let policy = PolicyEngine::from_config(&config);
         let frozen = Arc::new(AtomicBool::new(false));
         let modifier_tracker = Arc::new(ModifierTracker::new());
-        let (worker, wake) =
-            InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&modifier_tracker));
+        let use_isolated = config.worker.isolated_worker
+            && std::env::var_os("WINPERCEPT_IN_PROCESS_WORKER").is_none();
+        let (worker, wake): (Box<dyn WorkerClient>, WorkerWakeHandle) = if use_isolated {
+            let (w, wk) = ProcessWorker::spawn_with_control(
+                Arc::clone(&frozen),
+                Arc::clone(&modifier_tracker),
+            )?;
+            (Box::new(w), wk)
+        } else {
+            let (w, wk) = InProcessMtaWorker::spawn_with_control(
+                Arc::clone(&frozen),
+                Arc::clone(&modifier_tracker),
+            );
+            (Box::new(w), wk)
+        };
         let takeover = Arc::new(TakeoverController::new(
             config.takeover.raw_input_window_ms,
             config.takeover.raw_input_threshold_units,
@@ -89,8 +120,14 @@ impl DaemonEngine {
             modifier_tracker,
             wake,
         ));
+        let visual_store = VisualCaptureStore::with_limits(
+            16,
+            config.visual.capture_ttl_ms,
+            config.visual.max_dhash_distance,
+        );
+        let visual_breaker = VisualCircuitBreaker::new(config.visual.max_consecutive_visual);
         Ok(Self {
-            worker: Box::new(worker),
+            worker,
             registry: RefRegistry::new(),
             journal,
             config,
@@ -101,6 +138,9 @@ impl DaemonEngine {
             invalidate_pending: Arc::new(AtomicBool::new(false)),
             window_meta: HashMap::new(),
             watched_hwnds: Vec::new(),
+            visual_store,
+            capture_win_rects: HashMap::new(),
+            visual_breaker,
         })
     }
 
@@ -112,6 +152,12 @@ impl DaemonEngine {
         takeover: Arc<TakeoverController>,
     ) -> Self {
         let policy = PolicyEngine::from_config(&config);
+        let visual_store = VisualCaptureStore::with_limits(
+            16,
+            config.visual.capture_ttl_ms,
+            config.visual.max_dhash_distance,
+        );
+        let visual_breaker = VisualCircuitBreaker::new(config.visual.max_consecutive_visual);
         Self {
             worker,
             registry: RefRegistry::new(),
@@ -124,6 +170,9 @@ impl DaemonEngine {
             invalidate_pending: Arc::new(AtomicBool::new(false)),
             window_meta: HashMap::new(),
             watched_hwnds: Vec::new(),
+            visual_store,
+            capture_win_rects: HashMap::new(),
+            visual_breaker,
         }
     }
 
@@ -170,6 +219,9 @@ impl DaemonEngine {
     pub(crate) fn apply_pending_invalidation(&mut self) {
         if self.invalidate_pending.swap(false, Ordering::AcqRel) {
             self.registry.invalidate_all();
+            self.visual_store.invalidate_all();
+            self.capture_win_rects.clear();
+            self.visual_breaker.reset_all();
         }
     }
 
@@ -182,6 +234,8 @@ impl DaemonEngine {
             journal_entries: self.journal.count(),
             watched_hwnds: self.watched_hwnds.len(),
             policy_profile: self.policy.profile().as_str().to_string(),
+            worker_pid: self.worker.worker_pid(),
+            worker_restarts: self.worker.restart_count(),
         }
     }
 
@@ -348,6 +402,51 @@ impl DaemonEngine {
             DaemonRequest::Batch(batch_req) => batch_wait::handle_batch(self, batch_req),
             DaemonRequest::WaitFor(wf_req) => batch_wait::handle_wait_for(self, wf_req),
             DaemonRequest::SessionControl { action } => self.handle_session_control(action),
+            DaemonRequest::ChannelOp(ch_req) => self.handle_channel_op(ch_req),
+            DaemonRequest::InspectVisual(vis_req) => self.handle_inspect_visual(vis_req),
+            DaemonRequest::VisualAct(va_req) => self.handle_visual_act(va_req),
+        }
+    }
+
+    fn is_mutating_channel_op(req: &ChannelRequest) -> bool {
+        matches!(
+            req,
+            ChannelRequest::Sys(SysOp::SetClipboardText { .. })
+                | ChannelRequest::Excel(ExcelOp::WriteCell { .. } | ExcelOp::WriteRange { .. })
+                | ChannelRequest::Cdp(CdpOp::ClickSelector { .. } | CdpOp::SetValueSelector { .. })
+        )
+    }
+
+    fn handle_channel_op(&mut self, req: ChannelRequest) -> DaemonResponse {
+        let mutating = Self::is_mutating_channel_op(&req);
+        if mutating && self.is_frozen_or_paused() {
+            let _ = self.takeover.measure_freeze_latency();
+            return DaemonResponse::Error(WpError::new(
+                ErrorCode::UserTakeoverActive,
+                "session is frozen/paused; resume via session_control before mutating channel operations",
+            ));
+        }
+
+        if mutating && self.policy.profile() == PolicyProfile::Readonly {
+            return DaemonResponse::Error(WpError::new(
+                ErrorCode::PolicyDenied,
+                "mutating channel operation denied under 'readonly' policy profile",
+            ));
+        }
+
+        match self
+            .worker
+            .execute(WorkerRequest::Channel { req }, Duration::from_secs(6))
+        {
+            WorkerResponse::Channel(mut resp) => {
+                resp.summary = scrub_secrets(&resp.summary);
+                DaemonResponse::ChannelOp(resp)
+            }
+            WorkerResponse::Error(e) => DaemonResponse::Error(scrub_wp_error(e)),
+            _ => DaemonResponse::Error(WpError::new(
+                ErrorCode::InternalError,
+                "unexpected worker response for Channel",
+            )),
         }
     }
 
@@ -578,6 +677,9 @@ impl DaemonEngine {
                 self.manual_paused.store(false, Ordering::Release);
                 self.invalidate_pending.store(false, Ordering::Release);
                 self.registry.invalidate_all();
+                self.visual_store.invalidate_all();
+                self.capture_win_rects.clear();
+                self.visual_breaker.reset_all();
             }
             SessionAction::Shutdown => {
                 self.shutdown_requested.store(true, Ordering::Release);
@@ -604,6 +706,8 @@ impl DaemonEngine {
             last_freeze_latency_ms,
             watched_hwnds: snap.watched_hwnds,
             policy_profile: snap.policy_profile,
+            worker_pid: snap.worker_pid,
+            worker_restarts: snap.worker_restarts,
         })
     }
 
@@ -772,6 +876,7 @@ impl DaemonEngine {
                 let status = if expect_unmet {
                     ActionStatus::Unknown
                 } else if verified_by_readback {
+                    self.visual_breaker.record_verified_effect(bound.hwnd);
                     ActionStatus::Verified
                 } else {
                     ActionStatus::AcceptedUnverified
@@ -818,5 +923,299 @@ impl DaemonEngine {
             }
         }
         receipt
+    }
+
+    fn handle_inspect_visual(&mut self, req: InspectVisualRequest) -> DaemonResponse {
+        self.apply_pending_invalidation();
+
+        let hwnd = match self.preflight_window_read(Some(&req.target)) {
+            Ok(h) => h,
+            Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+        };
+
+        let effective_stage = if req.stage.is_image_stage() && !req.caller_supports_vision {
+            VisualStage::V1Ocr
+        } else {
+            req.stage
+        };
+
+        if let Err(e) = self.visual_breaker.check_allowed(hwnd, effective_stage) {
+            return DaemonResponse::Error(scrub_wp_error(e));
+        }
+
+        // Fresh non-committing UIA walk for L1 password rects (falls back to empty on opaque windows).
+        let password_rects = match self.walk_and_redact(hwnd) {
+            Ok((_, nodes)) => collect_password_rects(&nodes),
+            Err(e)
+                if matches!(
+                    e.code,
+                    ErrorCode::PolicyDenied
+                        | ErrorCode::PrivacyAppBlocked
+                        | ErrorCode::UipiAccessDenied
+                        | ErrorCode::UserTakeoverActive
+                ) =>
+            {
+                return DaemonResponse::Error(scrub_wp_error(e));
+            }
+            Err(_) => Vec::new(),
+        };
+
+        let cap_req = WorkerRequest::CaptureVisual(VisualCaptureRequest {
+            hwnd,
+            stage: effective_stage,
+            roi: req.roi,
+            password_rects,
+            som_max_edge: self.config.visual.som_max_edge,
+            raw_max_edge: self.config.visual.raw_max_edge,
+            som_max_marks: self.config.visual.som_max_marks,
+            caller_supports_vision: req.caller_supports_vision,
+        });
+        let timeout = Duration::from_millis(self.config.observe.timeout_ms + 3000);
+        let data = match self.worker.execute(cap_req, timeout) {
+            WorkerResponse::VisualCaptured(d) => d,
+            WorkerResponse::Error(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+            _ => {
+                return DaemonResponse::Error(WpError::new(
+                    ErrorCode::InternalError,
+                    "unexpected worker response for CaptureVisual",
+                ))
+            }
+        };
+
+        self.visual_breaker.record_call(data.hwnd, data.stage);
+        let cap = self.visual_store.mint_capture(
+            data.hwnd,
+            data.stage,
+            data.roi_phys,
+            data.roi_dhash,
+            data.dpi,
+            now_ms(),
+            data.marks,
+        );
+        self.capture_win_rects
+            .retain(|cid, _| self.visual_store.contains_capture(cid));
+        if let Some(wr) = data.win_rect {
+            self.capture_win_rects.insert(cap.capture_id.clone(), wr);
+        }
+
+        let mut text = format!(
+            "visual cap={} hwnd=0x{:X} stage={} dpi={} roi={},{},{}x{} marks={}\n",
+            cap.capture_id,
+            cap.hwnd,
+            cap.stage.as_str(),
+            cap.dpi,
+            cap.roi_phys.left,
+            cap.roi_phys.top,
+            cap.roi_phys.width(),
+            cap.roi_phys.height(),
+            cap.marks.len()
+        );
+        for m in &cap.marks {
+            let src = m.source.as_deref().unwrap_or("ocr");
+            let label = sanitize_label(&m.text, 64);
+            text.push_str(&format!(
+                "[{}] {} \"{}\" @{},{},{}x{}\n",
+                m.id,
+                src,
+                label,
+                m.rect.left,
+                m.rect.top,
+                m.rect.width(),
+                m.rect.height()
+            ));
+        }
+        let max_bytes = req
+            .max_bytes
+            .unwrap_or(self.config.observe.max_bytes)
+            .min(32_768);
+        let compact_text = truncate_utf8(&text, max_bytes).to_string();
+        let bytes_used = compact_text.len();
+
+        DaemonResponse::InspectVisual(InspectVisualReceipt {
+            capture_id: cap.capture_id,
+            hwnd: cap.hwnd,
+            stage: cap.stage,
+            dpi: cap.dpi,
+            roi: cap.roi_phys,
+            marks: cap.marks,
+            compact_text,
+            image_b64: data.image_b64,
+            image_mime: data.image_mime,
+            bytes_used,
+            elapsed_ms: data.elapsed_ms,
+        })
+    }
+
+    fn handle_visual_act(&mut self, req: VisualActRequest) -> DaemonResponse {
+        self.apply_pending_invalidation();
+
+        if self.is_frozen_or_paused() {
+            let _ = self.takeover.measure_freeze_latency();
+            return DaemonResponse::Error(WpError::new(
+                ErrorCode::UserTakeoverActive,
+                "session is frozen/paused; resume via session_control before executing visual actions",
+            ));
+        }
+
+        let req_hash = IdempotencyJournal::compute_visual_act_hash(&req);
+        if let Some(ref key) = req.idempotency_key {
+            match self.journal.check(key, &req_hash) {
+                Ok(JournalCheck::Replay(receipt)) => return DaemonResponse::Act(receipt),
+                Ok(JournalCheck::Proceed) => {}
+                Err(e) => return DaemonResponse::Error(e),
+            }
+        }
+
+        let (hwnd, mark_rect, mark_dhash, mark_text) = match self.visual_store.resolve_mark(
+            &req.capture_id,
+            &req.mark_id,
+            None,
+            now_ms(),
+            None,
+        ) {
+            Ok((cap, mark)) => (cap.hwnd, mark.rect, mark.dhash, mark.text.clone()),
+            Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+        };
+
+        let ref_label = format!("{}:{}", req.capture_id, req.mark_id);
+        let epoch = self.registry.current_epoch();
+        let make_refused = |err: WpError| -> DaemonResponse {
+            let safe_err = scrub_wp_error(err);
+            DaemonResponse::Act(ActionReceipt {
+                status: ActionStatus::Refused,
+                ref_id: ref_label.clone(),
+                epoch,
+                channel: "none".into(),
+                detail: safe_err.message.clone(),
+                error: Some(safe_err),
+                witness: None,
+                delta_compact: None,
+            })
+        };
+
+        if let Err(e) = self.preflight_hwnd_read(hwnd) {
+            return make_refused(e);
+        }
+
+        if self.policy.profile() == PolicyProfile::Readonly {
+            return make_refused(WpError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "visual action '{}' on '{}' is denied under 'readonly' policy profile",
+                    PolicyEngine::action_tag(&req.action),
+                    ref_label
+                ),
+            ));
+        }
+
+        if self.policy.profile() == PolicyProfile::Standard
+            && self.policy.safety().require_consent_on_destructive
+            && self
+                .policy
+                .is_destructive(&Evidence::from_string(mark_text.clone()), &Evidence::Absent)
+        {
+            let expected_scope = format!(
+                "{}:{}:{}",
+                req.capture_id,
+                req.mark_id,
+                PolicyEngine::action_tag(&req.action)
+            );
+            if req.consent_token.as_deref() != Some(expected_scope.as_str()) {
+                return make_refused(
+                    WpError::new(
+                        ErrorCode::ConsentRequired,
+                        format!(
+                            "destructive visual action '{}' on '{}' ('{}') requires explicit consent token",
+                            PolicyEngine::action_tag(&req.action),
+                            ref_label,
+                            mark_text
+                        ),
+                    )
+                    .with_details(format!("expected_consent_token={expected_scope}")),
+                );
+            }
+        }
+
+        if let Err(e) = self.visual_store.consume_capture(&req.capture_id) {
+            return DaemonResponse::Error(scrub_wp_error(e));
+        }
+        let expected_win_rect = self.capture_win_rects.remove(&req.capture_id);
+
+        let settle_ms = req.settle_ms.unwrap_or(250).clamp(40, 2000);
+        let wreq = WorkerRequest::ExecuteVisualAction(VisualActionRequest {
+            hwnd,
+            rect: mark_rect,
+            expected_win_rect,
+            expected_dhash: mark_dhash,
+            max_dhash_distance: self.visual_store.max_dhash_distance(),
+            action: req.action.clone(),
+            settle_ms: Some(settle_ms),
+            expect: req.expect.clone(),
+        });
+
+        let receipt = match self
+            .worker
+            .execute(wreq, Duration::from_millis(settle_ms + 3000))
+        {
+            WorkerResponse::ActionExecuted {
+                channel,
+                verified_by_readback,
+                detail,
+                witness,
+            } => {
+                let expect_unmet = witness
+                    .as_ref()
+                    .map(|w| w.signals.iter().any(|s| s == "expect_unmet"))
+                    .unwrap_or(false);
+                let status = if expect_unmet {
+                    ActionStatus::Unknown
+                } else if verified_by_readback {
+                    self.visual_breaker.record_verified_effect(hwnd);
+                    ActionStatus::Verified
+                } else {
+                    ActionStatus::AcceptedUnverified
+                };
+                ActionReceipt {
+                    status,
+                    ref_id: ref_label,
+                    epoch,
+                    channel,
+                    detail: scrub_secrets(&detail),
+                    error: None,
+                    witness,
+                    delta_compact: None,
+                }
+            }
+            WorkerResponse::Error(err) => {
+                let safe_err = scrub_wp_error(err);
+                ActionReceipt {
+                    status: ActionStatus::Refused,
+                    ref_id: ref_label,
+                    epoch,
+                    channel: "none".into(),
+                    detail: safe_err.message.clone(),
+                    error: Some(safe_err),
+                    witness: None,
+                    delta_compact: None,
+                }
+            }
+            _ => ActionReceipt {
+                status: ActionStatus::Unknown,
+                ref_id: ref_label,
+                epoch,
+                channel: "none".into(),
+                detail: "unexpected worker response".into(),
+                error: None,
+                witness: None,
+                delta_compact: None,
+            },
+        };
+
+        if let Some(ref key) = req.idempotency_key {
+            if receipt.status != ActionStatus::Refused {
+                let _ = self.journal.record(key, &req_hash, &receipt);
+            }
+        }
+        DaemonResponse::Act(receipt)
     }
 }

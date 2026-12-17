@@ -158,6 +158,8 @@ fn handle_session_control_fast(
         last_freeze_latency_ms,
         watched_hwnds: snap.watched_hwnds,
         policy_profile: snap.policy_profile,
+        worker_pid: snap.worker_pid,
+        worker_restarts: snap.worker_restarts,
     }
 }
 

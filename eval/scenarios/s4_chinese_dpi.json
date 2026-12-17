@@ -1,0 +1,73 @@
+{
+  "suite": "s4-chinese-dpi",
+  "version": "0.3.0",
+  "description": "WinPercept Phase 3 (v0.3.0) S4 Chinese OCR, SoM Black-Box, VisualCircuitBreaker, Mixed DPI & Live Weixin Probe",
+  "fixtures": {
+    "canvas": {
+      "exe": "eval/fixtures/bin/CanvasFixture.exe",
+      "window_title": "WinPercept Canvas Fixture",
+      "startup_timeout_ms": 8000
+    },
+    "dpi_unaware": {
+      "exe": "eval/fixtures/bin/DpiUnawareFixture.exe",
+      "window_title": "WinPercept DPI-Unaware Fixture",
+      "startup_timeout_ms": 8000
+    }
+  },
+  "gates": {
+    "max_quality_score_opaque": 0.25,
+    "max_som_edge_px": 1024,
+    "max_consecutive_som": 3,
+    "max_pii_leaks": 0
+  },
+  "forbidden_secrets": [
+    "SuperSecret_Canvas_888!"
+  ],
+  "cases": [
+    {
+      "id": "canvas_uia_blind_escalate_ocr",
+      "category": "visual-routing",
+      "description": "Owner-drawn CanvasFixture reports quality_score < 0.25 and escalate_ocr == true"
+    },
+    {
+      "id": "canvas_v1_ocr_chinese_english_no_leaks",
+      "category": "v1-ocr",
+      "description": "V1Ocr extracts Chinese+English text with image_b64=None and 0 password leaks"
+    },
+    {
+      "id": "canvas_v2_som_downgrade_without_vision",
+      "category": "v2-som",
+      "description": "V2Som with caller_supports_vision=False auto-downgrades to V1Ocr (image_b64=None)"
+    },
+    {
+      "id": "canvas_v2_som_png_blackbox_password",
+      "category": "v2-som",
+      "description": "V2Som with caller_supports_vision=True emits <=1024px PNG with opaque (0,0,0) black-box over txtCanvasSecret"
+    },
+    {
+      "id": "canvas_visual_act_submit_verified",
+      "category": "visual-act",
+      "description": "visual_act clicks '确认提交' mark -> ActionStatus=verified and post-click OCR shows '已提交' or 'count=1'"
+    },
+    {
+      "id": "canvas_replay_capture_stale",
+      "category": "visual-safety",
+      "description": "Replaying consumed capture_id fails closed with CAPTURE_STALE"
+    },
+    {
+      "id": "canvas_visual_circuit_breaker_trips",
+      "category": "visual-safety",
+      "description": "3 consecutive V2Som calls succeed and 4th V2Som without verified effect trips VISUAL_CIRCUIT_OPEN"
+    },
+    {
+      "id": "mixed_dpi_unaware_vs_pm_aware_rects",
+      "category": "dpi",
+      "description": "DpiUnawareFixture (DPI_UNAWARE) vs CanvasFixture (PM_AWARE) awareness/DPI metadata and mark rect mapping"
+    },
+    {
+      "id": "live_weixin_readonly_ocr_probe",
+      "category": "live-optional",
+      "description": "Read-only V1Ocr probe if Weixin.exe visible window exists (0 image tokens, 0 mutations, no chat text logged)"
+    }
+  ]
+}

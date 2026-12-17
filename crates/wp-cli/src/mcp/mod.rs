@@ -1,5 +1,5 @@
-//! MCP stdio JSON-RPC 2.0 server exposing WinPercept's 7 Phase 2 tools:
-//! `desktop_list`, `observe`, `query`, `act`, `batch`, `wait_for`, and `session_control`.
+//! MCP stdio JSON-RPC 2.0 server exposing WinPercept's 8 Phase 3 tools:
+//! `desktop_list`, `observe`, `query`, `act`, `batch`, `wait_for`, `inspect_visual`, and `session_control`.
 //!
 //! Strictly writes protocol frames to `stdout` and diagnostics to `stderr`.
 
@@ -8,12 +8,13 @@ use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
 use wp_core::error::{ActionStatus, ErrorCode, WpError};
 use wp_core::protocol::{
-    ActRequest, ActionKind, BatchRequest, BatchStep, DaemonRequest, DaemonResponse,
-    ExpectCondition, ObserveMode, QueryFilter, SessionAction, WaitCondition, WaitForRequest,
-    WindowTarget,
+    ActRequest, ActionKind, BatchRequest, BatchStep, CdpOp, ChannelRequest, DaemonRequest,
+    DaemonResponse, ExcelOp, ExpectCondition, InspectVisualRequest, ObserveMode, QueryFilter, Rect,
+    SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowTarget,
 };
+use wp_core::visual::VisualStage;
 
-/// Return the compact MCP `tools/list` definition (7 orthogonal Phase 2 tools, < 5200B).
+/// Return the compact MCP `tools/list` definition (8 orthogonal Phase 3 tools, < 5200B).
 pub fn tool_definitions() -> Value {
     json!([
         {
@@ -27,7 +28,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "observe",
-            "description": "Observe a window via UIA3 into a budgeted text snapshot or semantic diff.",
+            "description": "Observe a window via UIA3 (or sys/excel_com/cdp channel) into a budgeted snapshot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -35,7 +36,9 @@ pub fn tool_definitions() -> Value {
                     "title_contains": { "type": "string", "description": "Window title or class substring." },
                     "max_bytes": { "type": "integer" },
                     "max_nodes": { "type": "integer" },
-                    "mode": { "type": "string", "enum": ["full", "diff"] }
+                    "mode": { "type": "string", "enum": ["full", "diff"] },
+                    "channel": { "type": "string", "enum": ["auto", "uia", "sys", "excel_com", "cdp"] },
+                    "channel_op": { "type": "object", "description": "Channel op payload when channel != uia." }
                 },
                 "additionalProperties": false
             }
@@ -58,12 +61,13 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "act",
-            "description": "Execute semantic-first action on ref_id with 7-gate checks, EffectWitness, and consent.",
+            "description": "Execute action on ref_id, capture/mark visual target, or sys/excel_com/cdp channel.",
             "inputSchema": {
                 "type": "object",
-                "required": ["ref_id", "action"],
                 "properties": {
                     "ref_id": { "type": "string" },
+                    "capture_id": { "type": "string" },
+                    "mark_id": { "type": "string" },
                     "action": { "type": "string", "enum": ["click", "double_click", "focus", "toggle", "set_value"] },
                     "text": { "type": "string", "description": "Required for set_value." },
                     "idempotency_key": { "type": "string" },
@@ -71,7 +75,9 @@ pub fn tool_definitions() -> Value {
                     "expect": { "type": "object", "description": "Postcondition {kind,...}." },
                     "settle_ms": { "type": "integer" },
                     "consent_token": { "type": "string" },
-                    "force_pointer": { "type": "boolean" }
+                    "force_pointer": { "type": "boolean" },
+                    "channel": { "type": "string", "enum": ["auto", "uia", "sys", "excel_com", "cdp"] },
+                    "channel_op": { "type": "object", "description": "Channel op payload when channel != uia." }
                 },
                 "additionalProperties": false
             }
@@ -106,6 +112,22 @@ pub fn tool_definitions() -> Value {
                     "title_contains": { "type": "string" },
                     "snapshot_id": { "type": "string" },
                     "timeout_ms": { "type": "integer" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "inspect_visual",
+            "description": "Visual OCR/SoM fallback for UIA-blind windows with password black-boxing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "hwnd": { "type": "integer" },
+                    "title_contains": { "type": "string" },
+                    "stage": { "type": "string", "enum": ["v1_ocr", "v2_som", "v4_raw"] },
+                    "roi": { "type": "object", "description": "{left,top,right,bottom}" },
+                    "caller_supports_vision": { "type": "boolean" },
+                    "max_bytes": { "type": "integer" }
                 },
                 "additionalProperties": false
             }
@@ -167,14 +189,7 @@ fn parse_optional_u64(args: &Value, key: &str) -> Result<Option<u64>, WpError> {
     }
 }
 
-/// Parse an `ActRequest` from MCP tool arguments or a batch step object.
-pub fn parse_act_request(args: &Value) -> Result<ActRequest, WpError> {
-    let ref_id = args
-        .get("ref_id")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "act requires 'ref_id'"))?
-        .to_string();
-
+fn parse_action_and_expect(args: &Value) -> Result<(ActionKind, Option<ExpectCondition>, Option<u64>), WpError> {
     let action_val = args
         .get("action")
         .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "act requires 'action'"))?;
@@ -224,6 +239,18 @@ pub fn parse_act_request(args: &Value) -> Result<ActRequest, WpError> {
     };
 
     let settle_ms = parse_optional_u64(args, "settle_ms")?;
+    Ok((action, expect, settle_ms))
+}
+
+/// Parse an `ActRequest` from MCP tool arguments or a batch step object.
+pub fn parse_act_request(args: &Value) -> Result<ActRequest, WpError> {
+    let ref_id = args
+        .get("ref_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "act requires 'ref_id'"))?
+        .to_string();
+
+    let (action, expect, settle_ms) = parse_action_and_expect(args)?;
 
     Ok(ActRequest {
         ref_id,
@@ -246,6 +273,49 @@ pub fn parse_act_request(args: &Value) -> Result<ActRequest, WpError> {
             .get("force_pointer")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
+    })
+}
+
+/// Parse a `VisualActRequest` from MCP tool arguments (`capture_id` + `mark_id`).
+pub fn parse_visual_act_request(args: &Value) -> Result<VisualActRequest, WpError> {
+    let capture_id = args
+        .get("capture_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                "visual act requires non-empty 'capture_id'",
+            )
+        })?
+        .to_string();
+    let mark_id = args
+        .get("mark_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                "visual act requires non-empty 'mark_id'",
+            )
+        })?
+        .to_string();
+
+    let (action, expect, settle_ms) = parse_action_and_expect(args)?;
+    Ok(VisualActRequest {
+        capture_id,
+        mark_id,
+        action,
+        idempotency_key: args
+            .get("idempotency_key")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        settle_ms,
+        expect,
+        consent_token: args
+            .get("consent_token")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
     })
 }
 
@@ -420,11 +490,42 @@ pub fn parse_batch_request(args: &Value) -> Result<BatchRequest, WpError> {
     })
 }
 
+fn parse_channel_tool_op(channel: &str, args: &Value) -> Result<ChannelRequest, WpError> {
+    let payload = args
+        .get("channel_op")
+        .ok_or_else(|| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("channel '{channel}' requires 'channel_op' object"),
+            )
+        })?;
+    match channel {
+        "sys" => serde_json::from_value::<SysOp>(payload.clone())
+            .map(ChannelRequest::Sys)
+            .map_err(|e| WpError::new(ErrorCode::InvalidRequest, format!("invalid sys channel_op: {e}"))),
+        "excel_com" | "excel" => serde_json::from_value::<ExcelOp>(payload.clone())
+            .map(ChannelRequest::Excel)
+            .map_err(|e| WpError::new(ErrorCode::InvalidRequest, format!("invalid excel_com channel_op: {e}"))),
+        "cdp" => serde_json::from_value::<CdpOp>(payload.clone())
+            .map(ChannelRequest::Cdp)
+            .map_err(|e| WpError::new(ErrorCode::InvalidRequest, format!("invalid cdp channel_op: {e}"))),
+        other => Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("unknown channel '{other}'"),
+        )),
+    }
+}
+
 /// Convert an MCP tool call into a `DaemonRequest`.
 pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpError> {
     match name {
         "desktop_list" => Ok(DaemonRequest::DesktopList),
         "observe" => {
+            if let Some(ch) = args.get("channel").and_then(|v| v.as_str()) {
+                if matches!(ch, "sys" | "excel_com" | "excel" | "cdp") {
+                    return parse_channel_tool_op(ch, args).map(DaemonRequest::ChannelOp);
+                }
+            }
             let target = parse_optional_target(args)?.ok_or_else(|| {
                 WpError::new(
                     ErrorCode::InvalidRequest,
@@ -482,7 +583,74 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
                 limit: parse_optional_usize(args, "limit")?,
             },
         }),
-        "act" => parse_act_request(args).map(DaemonRequest::Act),
+        "act" => {
+            if let Some(ch) = args.get("channel").and_then(|v| v.as_str()) {
+                if matches!(ch, "sys" | "excel_com" | "excel" | "cdp") {
+                    return parse_channel_tool_op(ch, args).map(DaemonRequest::ChannelOp);
+                }
+            }
+            let has_visual_ids = args.get("capture_id").is_some_and(|v| !v.is_null())
+                || args.get("mark_id").is_some_and(|v| !v.is_null());
+            if has_visual_ids {
+                parse_visual_act_request(args).map(DaemonRequest::VisualAct)
+            } else {
+                parse_act_request(args).map(DaemonRequest::Act)
+            }
+        }
+        "visual_act" => parse_visual_act_request(args).map(DaemonRequest::VisualAct),
+        "inspect_visual" => {
+            let target = parse_optional_target(args)?.ok_or_else(|| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    "inspect_visual requires either 'hwnd' or 'title_contains'",
+                )
+            })?;
+            let stage = match args.get("stage") {
+                None | Some(Value::Null) => VisualStage::V1Ocr,
+                Some(v) => match v.as_str() {
+                    Some("v1_ocr") => VisualStage::V1Ocr,
+                    Some("v2_som") => VisualStage::V2Som,
+                    Some("v4_raw") => VisualStage::V4Raw,
+                    Some(other) => {
+                        return Err(WpError::new(
+                            ErrorCode::InvalidRequest,
+                            format!("unknown inspect_visual stage '{other}'"),
+                        ))
+                    }
+                    None => {
+                        return Err(WpError::new(
+                            ErrorCode::InvalidRequest,
+                            "inspect_visual 'stage' must be 'v1_ocr', 'v2_som', or 'v4_raw'",
+                        ))
+                    }
+                },
+            };
+            let roi = match args.get("roi") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(serde_json::from_value::<Rect>(v.clone()).map_err(|e| {
+                    WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("invalid inspect_visual 'roi': {e}"),
+                    )
+                })?),
+            };
+            let caller_supports_vision = match args.get("caller_supports_vision") {
+                None | Some(Value::Null) => false,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    WpError::new(
+                        ErrorCode::InvalidRequest,
+                        "inspect_visual 'caller_supports_vision' must be a boolean",
+                    )
+                })?,
+            };
+            Ok(DaemonRequest::InspectVisual(InspectVisualRequest {
+                target,
+                stage,
+                roi,
+                caller_supports_vision,
+                max_bytes: parse_optional_usize(args, "max_bytes")?,
+            }))
+        }
         "batch" => parse_batch_request(args).map(DaemonRequest::Batch),
         "wait_for" => parse_wait_for_request(args).map(DaemonRequest::WaitFor),
         "session_control" => {
@@ -651,6 +819,28 @@ where
                         }
                     }))
                 }
+                Ok(DaemonResponse::InspectVisual(vis)) => {
+                    let text = serde_json::to_string(&vis).unwrap_or_default();
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": false
+                        }
+                    }))
+                }
+                Ok(DaemonResponse::ChannelOp(ch)) => {
+                    let text = serde_json::to_string(&ch).unwrap_or_default();
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": !ch.ok
+                        }
+                    }))
+                }
                 Err(e) => Some(tool_error_response(id, &e)),
             }
         }
@@ -721,7 +911,7 @@ mod tests {
         )
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
@@ -732,6 +922,7 @@ mod tests {
                 "act",
                 "batch",
                 "wait_for",
+                "inspect_visual",
                 "session_control"
             ]
         );
@@ -960,5 +1151,122 @@ mod tests {
         )
         .unwrap();
         assert_eq!(wf_rpc["result"]["isError"], true);
+    }
+
+    #[test]
+    fn mcp_routes_sys_excel_cdp_channel_ops() {
+        let sys_call = parse_tool_call(
+            "observe",
+            &json!({
+                "channel": "sys",
+                "channel_op": { "op": "list_processes" }
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            sys_call,
+            DaemonRequest::ChannelOp(ChannelRequest::Sys(SysOp::ListProcesses))
+        ));
+
+        let xl_call = parse_tool_call(
+            "act",
+            &json!({
+                "channel": "excel_com",
+                "channel_op": { "op": "write_cell", "cell": "A1", "value": "99" }
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            xl_call,
+            DaemonRequest::ChannelOp(ChannelRequest::Excel(ExcelOp::WriteCell { .. }))
+        ));
+
+        let cdp_call = parse_tool_call(
+            "observe",
+            &json!({
+                "channel": "cdp",
+                "channel_op": { "op": "list_targets", "port": 9222 }
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            cdp_call,
+            DaemonRequest::ChannelOp(ChannelRequest::Cdp(CdpOp::ListTargets { port: Some(9222) }))
+        ));
+    }
+
+    #[test]
+    fn mcp_parse_inspect_visual_and_visual_act() {
+        let vis = parse_tool_call(
+            "inspect_visual",
+            &json!({
+                "hwnd": 4096,
+                "stage": "v2_som",
+                "roi": { "left": 10, "top": 20, "right": 300, "bottom": 220 },
+                "caller_supports_vision": true,
+                "max_bytes": 2048
+            }),
+        )
+        .unwrap();
+        match vis {
+            DaemonRequest::InspectVisual(r) => {
+                assert_eq!(r.target, WindowTarget::Hwnd(4096));
+                assert_eq!(r.stage, VisualStage::V2Som);
+                assert_eq!(
+                    r.roi,
+                    Some(Rect {
+                        left: 10,
+                        top: 20,
+                        right: 300,
+                        bottom: 220
+                    })
+                );
+                assert!(r.caller_supports_vision);
+                assert_eq!(r.max_bytes, Some(2048));
+            }
+            other => panic!("unexpected req: {other:?}"),
+        }
+
+        let va = parse_tool_call(
+            "act",
+            &json!({
+                "capture_id": "cap_1_100",
+                "mark_id": "v2",
+                "action": "click",
+                "idempotency_key": "va-1",
+                "expect": { "kind": "any_ui_change" },
+                "consent_token": "cap_1_100:v2:click"
+            }),
+        )
+        .unwrap();
+        match va {
+            DaemonRequest::VisualAct(r) => {
+                assert_eq!(r.capture_id, "cap_1_100");
+                assert_eq!(r.mark_id, "v2");
+                assert_eq!(r.action, ActionKind::Click);
+                assert_eq!(r.idempotency_key.as_deref(), Some("va-1"));
+                assert_eq!(r.expect, Some(ExpectCondition::AnyUiChange));
+                assert_eq!(r.consent_token.as_deref(), Some("cap_1_100:v2:click"));
+            }
+            other => panic!("unexpected req: {other:?}"),
+        }
+
+        let va_alias = parse_tool_call(
+            "visual_act",
+            &json!({
+                "capture_id": "cap_2_100",
+                "mark_id": "v1",
+                "action": "set_value",
+                "text": "ok"
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            va_alias,
+            DaemonRequest::VisualAct(VisualActRequest {
+                action: ActionKind::SetValue { .. },
+                ..
+            })
+        ));
     }
 }

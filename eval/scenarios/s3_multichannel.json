@@ -1,0 +1,35 @@
+{
+  "suite": "s3-multichannel",
+  "version": "0.3.0",
+  "description": "WinPercept Phase 3 (v0.3.0) S3 Multi-Channel (Loopback CDP + Edge Probe + Excel COM) Suite",
+  "gates": {
+    "max_dom_observe_bytes": 4096
+  },
+  "cases": [
+    {
+      "id": "cdp_loopback_mock_targets_and_observe",
+      "category": "ch-cdp",
+      "description": "Deterministic loopback HTTP+WebSocket mock CDP server serves /json/list and Runtime.evaluate ObserveDom"
+    },
+    {
+      "id": "cdp_loopback_mock_set_value_and_click",
+      "category": "ch-cdp",
+      "description": "SetValueSelector and ClickSelector end-to-end through winpercept daemon against loopback mock CDP"
+    },
+    {
+      "id": "cdp_unavailable_typed_error",
+      "category": "ch-cdp",
+      "description": "Unused loopback CDP port fails closed with typed CDP_UNAVAILABLE"
+    },
+    {
+      "id": "cdp_live_edge_9222_probe",
+      "category": "live-optional",
+      "description": "Automatic read-only ListTargets + ObserveDom probe if Edge CDP is active on 127.0.0.1:9222"
+    },
+    {
+      "id": "excel_com_status_or_typed_unavailable",
+      "category": "ch-com",
+      "description": "Read-only GetWorkbookStatus (+ ReadRange if open workbook exists, or typed EXCEL_UNAVAILABLE contract)"
+    }
+  ]
+}

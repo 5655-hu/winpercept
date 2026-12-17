@@ -1,0 +1,38 @@
+//! Phase 3 multi-channel router (`ch-sys`, `ch-com` Excel STA, and `ch-cdp` Edge/Chrome).
+
+pub mod cdp;
+pub mod excel;
+pub mod sys;
+
+use std::time::Duration;
+use wp_core::error::WpError;
+use wp_core::protocol::{ChannelRequest, ChannelResponse};
+
+/// Per-worker router owning the dedicated Excel `STA` client and `CDP` Tokio runtime.
+pub struct ChannelRouter {
+    excel: excel::ExcelStaClient,
+    cdp: cdp::CdpClient,
+}
+
+impl Default for ChannelRouter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChannelRouter {
+    pub fn new() -> Self {
+        Self {
+            excel: excel::ExcelStaClient::new(),
+            cdp: cdp::CdpClient::new(),
+        }
+    }
+
+    pub fn execute(&self, req: ChannelRequest) -> Result<ChannelResponse, WpError> {
+        match req {
+            ChannelRequest::Sys(op) => sys::execute_sys(op),
+            ChannelRequest::Excel(op) => self.excel.execute(op, Duration::from_secs(4)),
+            ChannelRequest::Cdp(op) => self.cdp.execute(op),
+        }
+    }
+}

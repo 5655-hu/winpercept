@@ -224,6 +224,11 @@ impl PolicyEngine {
         PolicyDecision::Allow
     }
 
+    /// Evaluate visual capture (`inspect_visual`): enforces `[pii_deny_apps]` and Tier 3 blocks.
+    pub fn evaluate_visual(&self, process_name: &str, title: &str) -> PolicyDecision {
+        self.evaluate_read(process_name, title)
+    }
+
     /// Evaluate mutating `act` / `batch` step against 4-tier policy and consent scope.
     pub fn evaluate_act(
         &self,
