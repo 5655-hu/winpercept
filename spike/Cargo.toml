@@ -1,0 +1,27 @@
+[package]
+name = "winpercept-spike"
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Phase 0 feasibility spike probe for WinPercept (UIA3, DPI hit-test, WinRT OCR, Raw Input)"
+
+[dependencies]
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

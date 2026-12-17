@@ -1,0 +1,12 @@
+[package]
+name = "wp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust core logic for WinPercept: tri-state Evidence, 5-tier fingerprints, tombstoned refs, hard byte/node compiler, SQLite WAL idempotency journal, and Worker protocol."
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+sha2 = { workspace = true }

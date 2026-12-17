@@ -1,0 +1,15 @@
+/target/
+/spike/target/
+*.exe
+*.pdb
+*.dll
+*.log
+*.zip
+*.db
+*.db-wal
+*.db-shm
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+eval/failures/

@@ -1,0 +1,17 @@
+# WinPercept standard fail-closed safety policy
+
+[safety]
+allow_silent_rebind_on_destructive = false
+require_post_verify = true
+redact_passwords = true
+
+[takeover]
+raw_input_window_ms = 250
+raw_input_threshold_units = 40
+kill_switch = "Ctrl+Alt+Pause"
+
+[destructive_keywords]
+labels = ["delete", "remove", "pay", "purchase", "send", "transfer", "format", "删除", "支付", "付款", "转账", "发送", "清空"]
+
+[pii_deny_apps]
+process_names = ["KeePass.exe", "1Password.exe", "Bitwarden.exe"]
