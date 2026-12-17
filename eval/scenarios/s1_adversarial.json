@@ -22,6 +22,7 @@
       "act",
       "batch",
       "wait_for",
+      "inspect_visual",
       "session_control"
     ]
   },
@@ -134,9 +135,9 @@
       "description": "Kill-switch / takeover freezes active wait_for in <50ms with 0 stuck modifier keys and tombstones prior refs on resume"
     },
     {
-      "id": "mcp_stdio_7_tools_contract",
+      "id": "mcp_stdio_8_tools_contract",
       "category": "mcp",
-      "description": "MCP stdio initialize, tools/list (7 tools, <5200B), and session_control status"
+      "description": "MCP stdio initialize, tools/list (8 tools, <5200B), and session_control status"
     }
   ]
 }

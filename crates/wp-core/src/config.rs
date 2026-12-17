@@ -80,6 +80,46 @@ pub struct RiskBlockedConfig {
     pub title_keywords: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualConfig {
+    pub capture_ttl_ms: u64,
+    pub max_dhash_distance: u32,
+    pub max_consecutive_visual: u32,
+    pub som_max_edge: u32,
+    pub raw_max_edge: u32,
+    pub som_max_marks: usize,
+}
+
+impl Default for VisualConfig {
+    fn default() -> Self {
+        Self {
+            capture_ttl_ms: 5000,
+            max_dhash_distance: 4,
+            max_consecutive_visual: 3,
+            som_max_edge: 1024,
+            raw_max_edge: 1280,
+            som_max_marks: 25,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerConfig {
+    pub isolated_worker: bool,
+    pub max_restarts: u64,
+    pub ping_timeout_ms: u64,
+}
+
+impl Default for WorkerConfig {
+    fn default() -> Self {
+        Self {
+            isolated_worker: true,
+            max_restarts: 8,
+            ping_timeout_ms: 1500,
+        }
+    }
+}
+
 impl Default for RiskBlockedConfig {
     fn default() -> Self {
         Self {
@@ -106,6 +146,10 @@ pub struct RuntimeConfig {
     pub observe: BudgetConfig,
     pub diff: DiffBudgetConfig,
     pub daemon: DaemonConfig,
+    #[serde(default)]
+    pub visual: VisualConfig,
+    #[serde(default)]
+    pub worker: WorkerConfig,
     pub profile: PolicyProfile,
     pub safety: SafetyConfig,
     pub takeover: TakeoverConfig,
@@ -120,6 +164,8 @@ impl Default for RuntimeConfig {
             observe: BudgetConfig::default(),
             diff: DiffBudgetConfig::default(),
             daemon: DaemonConfig::default(),
+            visual: VisualConfig::default(),
+            worker: WorkerConfig::default(),
             profile: PolicyProfile::Standard,
             safety: SafetyConfig::default(),
             takeover: TakeoverConfig::default(),
@@ -174,6 +220,16 @@ impl TomlVal {
             _ => Err(WpError::new(
                 ErrorCode::InvalidRequest,
                 format!("config key '{key}' expected non-negative integer"),
+            )),
+        }
+    }
+
+    fn as_u32(&self, key: &str) -> Result<u32, WpError> {
+        match self {
+            Self::Int(n) if *n >= 0 && *n <= u32::MAX as i64 => Ok(*n as u32),
+            _ => Err(WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("config key '{key}' expected non-negative 32-bit integer"),
             )),
         }
     }
@@ -476,6 +532,19 @@ impl RuntimeConfig {
                 ("diff", "max_bytes") => self.diff.max_bytes = val.as_usize(&key)?,
                 ("diff", "max_nodes") => self.diff.max_nodes = val.as_usize(&key)?,
                 ("daemon", "idle_exit_secs") => self.daemon.idle_exit_secs = val.as_u64(&key)?,
+                ("visual", "capture_ttl_ms") => self.visual.capture_ttl_ms = val.as_u64(&key)?,
+                ("visual", "max_dhash_distance") => {
+                    self.visual.max_dhash_distance = val.as_u32(&key)?
+                }
+                ("visual", "max_consecutive_visual") => {
+                    self.visual.max_consecutive_visual = val.as_u32(&key)?
+                }
+                ("visual", "som_max_edge") => self.visual.som_max_edge = val.as_u32(&key)?,
+                ("visual", "raw_max_edge") => self.visual.raw_max_edge = val.as_u32(&key)?,
+                ("visual", "som_max_marks") => self.visual.som_max_marks = val.as_usize(&key)?,
+                ("worker", "isolated_worker") => self.worker.isolated_worker = val.as_bool(&key)?,
+                ("worker", "max_restarts") => self.worker.max_restarts = val.as_u64(&key)?,
+                ("worker", "ping_timeout_ms") => self.worker.ping_timeout_ms = val.as_u64(&key)?,
                 _ => {}
             }
         }

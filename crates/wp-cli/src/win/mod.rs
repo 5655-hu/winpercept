@@ -1,8 +1,11 @@
 //! Windows UIA3 `CacheRequest` walker, window-scoped event cache (`events`),
 //! full G1–G6 safety gates (`gates`), and semantic-first + `EffectWitness` executor.
 
+pub(crate) mod capture;
 pub mod events;
 pub mod gates;
+pub(crate) mod som;
+pub mod visual;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -592,7 +595,7 @@ pub(crate) fn control_type_name(id: UIA_CONTROLTYPE_ID) -> &'static str {
     }
 }
 
-fn send_physical_click(
+pub(crate) fn send_physical_click(
     x: i32,
     y: i32,
     double: bool,
@@ -681,7 +684,7 @@ fn send_vk_key(vk: u16, key_up: bool) {
     }
 }
 
-fn send_ctrl_a_and_unicode(
+pub(crate) fn send_ctrl_a_and_unicode(
     text: &str,
     takeover_flag: &AtomicBool,
     modifier_tracker: &ModifierTracker,
@@ -815,7 +818,7 @@ fn has_value_pattern(elem: &IUIAutomationElement) -> bool {
     }
 }
 
-fn read_window_title(hwnd_raw: u64) -> String {
+pub(crate) fn read_window_title(hwnd_raw: u64) -> String {
     let hwnd = HWND(hwnd_raw as usize as *mut _);
     unsafe {
         if !IsWindow(hwnd).as_bool() {

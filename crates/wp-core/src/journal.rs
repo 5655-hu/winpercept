@@ -5,7 +5,7 @@
 //! and never double-fire non-idempotent actions.
 
 use crate::error::{ActionStatus, ErrorCode, WpError};
-use crate::protocol::{ActRequest, ActionReceipt, BatchReceipt, BatchRequest};
+use crate::protocol::{ActRequest, ActionReceipt, BatchReceipt, BatchRequest, VisualActRequest};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -120,6 +120,21 @@ impl IdempotencyJournal {
             "steps": req.steps,
             "stop_on_error": req.stop_on_error,
             "max_steps": req.max_steps,
+        });
+        Self::sha256_hex(canonical.to_string().as_bytes())
+    }
+
+    /// Compute a deterministic SHA-256 hex digest of a `VisualActRequest`,
+    /// ignoring `idempotency_key` and `consent_token` so replays with the same
+    /// key and a different payload fail with `IdempotencyKeyConflict`.
+    pub fn compute_visual_act_hash(req: &VisualActRequest) -> String {
+        let canonical = serde_json::json!({
+            "kind": "visual_act",
+            "capture_id": req.capture_id,
+            "mark_id": req.mark_id,
+            "action": req.action,
+            "settle_ms": req.settle_ms,
+            "expect": req.expect,
         });
         Self::sha256_hex(canonical.to_string().as_bytes())
     }

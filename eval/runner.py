@@ -1,23 +1,32 @@
-"""WinPercept Phase 2 (v0.2) S1 Adversarial Trap & Closed-Loop Acceptance Runner.
+"""WinPercept Phase 2 & 3 (v0.3.0) Multi-Suite Acceptance Runner (S1-S4).
 
 Usage:
     uv run python eval/runner.py --suite s1-adversarial --strict
+    uv run python eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict
+    uv run python eval/runner.py --suite all --strict
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
 from ctypes import wintypes
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 from typing import Any
+import urllib.request
+import zlib
 
 
 # ---------------------------------------------------------------------------
@@ -356,6 +365,260 @@ def parse_trap_counters(compact_text: str) -> dict[str, int]:
             if digits:
                 counters[key] = int("".join(digits))
     return counters
+
+
+def decode_png_rgb(png_bytes: bytes) -> tuple[int, int, bytes, int]:
+    """Minimal stdlib PNG decoder returning (width, height, raw_rgb_or_rgba, bpp)."""
+    if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid PNG signature")
+    pos = 8
+    width = height = 0
+    color_type = 6
+    idat_parts: list[bytes] = []
+    while pos + 8 <= len(png_bytes):
+        length, ctype = struct.unpack(">I4s", png_bytes[pos : pos + 8])
+        data = png_bytes[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">IIBBBBB", data)
+            if bit_depth != 8 or comp != 0 or filt != 0 or interlace != 0 or color_type not in (2, 6):
+                raise ValueError(f"Unsupported PNG IHDR format: bit={bit_depth}, color={color_type}")
+        elif ctype == b"IDAT":
+            idat_parts.append(data)
+        elif ctype == b"IEND":
+            break
+
+    bpp = 4 if color_type == 6 else 3
+    stride = width * bpp
+    raw = zlib.decompress(b"".join(idat_parts))
+    out = bytearray(height * stride)
+
+    def paeth(a: int, b: int, c: int) -> int:
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        if pa <= pb and pa <= pc:
+            return a
+        return b if pb <= pc else c
+
+    src_pos = 0
+    for y in range(height):
+        ftype = raw[src_pos]
+        src_pos += 1
+        row_start = y * stride
+        for x in range(stride):
+            val = raw[src_pos + x]
+            left = out[row_start + x - bpp] if x >= bpp else 0
+            up = out[row_start - stride + x] if y > 0 else 0
+            up_left = out[row_start - stride + x - bpp] if (y > 0 and x >= bpp) else 0
+            if ftype == 0:
+                recon = val
+            elif ftype == 1:
+                recon = (val + left) & 0xFF
+            elif ftype == 2:
+                recon = (val + up) & 0xFF
+            elif ftype == 3:
+                recon = (val + ((left + up) >> 1)) & 0xFF
+            elif ftype == 4:
+                recon = (val + paeth(left, up, up_left)) & 0xFF
+            else:
+                raise ValueError(f"Unsupported PNG filter {ftype}")
+            out[row_start + x] = recon
+        src_pos += stride
+    return width, height, bytes(out), bpp
+
+
+class LoopbackMockCdpServer:
+    """Pure-stdlib loopback HTTP + RFC 6455 WebSocket mock CDP server for S3."""
+
+    def __init__(self) -> None:
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.sock.settimeout(0.2)
+        self.port: int = int(self.sock.getsockname()[1])
+        self.target_id = "mock-page-1"
+        self.input_value = "initial"
+        self.click_count = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+        self._thread.join(timeout=2.0)
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            t = threading.Thread(target=self._handle_conn, args=(conn,), daemon=True)
+            t.start()
+
+    def _handle_conn(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(3.0)
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            header_text = buf.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+            lines = header_text.split("\r\n")
+            req_line = lines[0] if lines else ""
+            headers: dict[str, str] = {}
+            for ln in lines[1:]:
+                if ":" in ln:
+                    k, v = ln.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            if "upgrade" in headers and headers["upgrade"].lower() == "websocket":
+                ws_key = headers.get("sec-websocket-key", "")
+                accept = base64.b64encode(
+                    hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+                ).decode("ascii")
+                conn.sendall(
+                    (
+                        "HTTP/1.1 101 Switching Protocols\r\n"
+                        "Upgrade: websocket\r\n"
+                        "Connection: Upgrade\r\n"
+                        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                    ).encode("ascii")
+                )
+                self._handle_ws(conn)
+            elif req_line.startswith("GET /json/list"):
+                body = json.dumps(
+                    [
+                        {
+                            "id": self.target_id,
+                            "type": "page",
+                            "title": "Mock CDP Page",
+                            "url": f"http://127.0.0.1:{self.port}/app",
+                            "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/page/{self.target_id}",
+                        }
+                    ]
+                ).encode("utf-8")
+                conn.sendall(
+                    (
+                        "HTTP/1.1 200 OK\r\n"
+                        "Content-Type: application/json\r\n"
+                        f"Content-Length: {len(body)}\r\n"
+                        "Connection: close\r\n\r\n"
+                    ).encode("ascii")
+                    + body
+                )
+            else:
+                conn.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _recv_exact(self, conn: socket.socket, n: int) -> bytes:
+        out = bytearray()
+        while len(out) < n:
+            chunk = conn.recv(n - len(out))
+            if not chunk:
+                raise EOFError("ws EOF")
+            out.extend(chunk)
+        return bytes(out)
+
+    def _send_ws_frame(self, conn: socket.socket, opcode: int, payload: bytes) -> None:
+        hdr = bytearray([0x80 | (opcode & 0x0F)])
+        ln = len(payload)
+        if ln < 126:
+            hdr.append(ln)
+        elif ln < 65536:
+            hdr.append(126)
+            hdr.extend(struct.pack(">H", ln))
+        else:
+            hdr.append(127)
+            hdr.extend(struct.pack(">Q", ln))
+        conn.sendall(bytes(hdr) + payload)
+
+    def _handle_ws(self, conn: socket.socket) -> None:
+        while not self._stop.is_set():
+            b1, b2 = self._recv_exact(conn, 2)
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            ln = b2 & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._recv_exact(conn, 2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._recv_exact(conn, 8))[0]
+            mask = self._recv_exact(conn, 4) if masked else b""
+            raw = bytearray(self._recv_exact(conn, ln))
+            if masked:
+                for i in range(ln):
+                    raw[i] ^= mask[i % 4]
+            if opcode == 0x8:
+                self._send_ws_frame(conn, 0x8, b"")
+                break
+            if opcode == 0x9:
+                self._send_ws_frame(conn, 0xA, bytes(raw))
+                continue
+            if opcode != 0x1:
+                continue
+
+            msg = json.loads(bytes(raw).decode("utf-8"))
+            req_id = msg.get("id", 1)
+            expr = msg.get("params", {}).get("expression", "")
+            val = self._eval_mock_js(expr)
+            reply = json.dumps({"id": req_id, "result": {"result": {"type": "object", "value": val}}}).encode("utf-8")
+            self._send_ws_frame(conn, 0x1, reply)
+
+    def _eval_mock_js(self, expr: str) -> dict[str, Any]:
+        if "querySelectorAll" in expr:
+            return {
+                "title": "Mock CDP Page",
+                "url": f"http://127.0.0.1:{self.port}/app",
+                "elements": [
+                    {
+                        "tag": "input",
+                        "role": "textbox",
+                        "id": "username",
+                        "name": "Username",
+                        "text": "",
+                        "value": self.input_value,
+                        "disabled": False,
+                        "selector": "#username",
+                        "rect": {"left": 20, "top": 20, "right": 220, "bottom": 52},
+                    },
+                    {
+                        "tag": "button",
+                        "role": "button",
+                        "id": "btnSave",
+                        "name": "Save",
+                        "text": "Save",
+                        "value": "",
+                        "disabled": False,
+                        "selector": "#btnSave",
+                        "rect": {"left": 20, "top": 70, "right": 140, "bottom": 106},
+                    },
+                ],
+            }
+        if "desc.set.call" in expr:
+            m = re.search(r"desc\.set\.call\(el,\s*(\"(?:\\.|[^\"])*\")\)", expr)
+            if m:
+                self.input_value = json.loads(m.group(1))
+            return {"found": True, "disabled": False, "tag": "input", "readback": self.input_value}
+        if "el.click()" in expr:
+            self.click_count += 1
+            return {"found": True, "disabled": False, "clicked": True, "tag": "button", "text": "Save"}
+        return {}
 
 
 class S1SuiteRunner:
@@ -1002,9 +1265,9 @@ class S1SuiteRunner:
             extra={"freeze_latency_ms": measured_latency, "trigger_mode": trigger_mode},
         )
 
-        # 15. MCP stdio 7-tool contract
+        # 15. MCP stdio 8-tool contract
         mcp_ok, mcp_detail = self._run_mcp_smoke(gates)
-        self.record("mcp_stdio_7_tools_contract", passed=mcp_ok, detail=mcp_detail)
+        self.record("mcp_stdio_8_tools_contract", passed=mcp_ok, detail=mcp_detail)
 
         # Final physical trap counter verification
         final_counters = self.read_fixture_counters()
@@ -1088,12 +1351,681 @@ class S1SuiteRunner:
                 proc.kill()
 
 
+class SuiteDaemonHelper:
+    """Shared isolated daemon + fixture lifecycle helper for S2-S4 suites."""
+
+    def __init__(self, project_root: Path, bin_path: Path, prefix: str) -> None:
+        self.project_root = project_root
+        self.bin_path = bin_path
+        self.pipe_name = rf"\\.\pipe\winpercept-{prefix}-{os.getpid()}-{int(time.time())}"
+        self.tmp_dir = tempfile.TemporaryDirectory(prefix=f"wp_{prefix}_")
+        self.journal_path = Path(self.tmp_dir.name) / "journal.db"
+        self.daemon_proc: subprocess.Popen[str] | None = None
+        self.fixtures: list[subprocess.Popen[str]] = []
+        self.results: list[dict[str, Any]] = []
+
+    def start_daemon(self) -> None:
+        cmd = [
+            str(self.bin_path),
+            "daemon",
+            "--pipe",
+            self.pipe_name,
+            "--journal",
+            str(self.journal_path),
+            "--idle-secs",
+            "120",
+        ]
+        self.daemon_proc = subprocess.Popen(
+            cmd,
+            cwd=str(self.project_root),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if self.daemon_proc.poll() is not None:
+                raise RuntimeError(f"Daemon exited early with rc={self.daemon_proc.returncode}")
+            try:
+                resp = call_named_pipe(
+                    self.pipe_name,
+                    {"method": "session_control", "params": {"action": "status"}},
+                    timeout_ms=400,
+                )
+                kind, _ = unwrap_daemon_resp(resp)
+                if kind == "session_status":
+                    return
+            except Exception:
+                time.sleep(0.08)
+        raise RuntimeError("Isolated wp-daemon failed to become ready within 8s")
+
+    def launch_fixture(self, exe_rel: str, title: str, timeout_ms: int = 8000) -> tuple[subprocess.Popen[str], int]:
+        exe_path = self.project_root / exe_rel
+        if not exe_path.exists():
+            raise FileNotFoundError(f"Fixture executable missing: {exe_path}")
+        proc = subprocess.Popen(
+            [str(exe_path)],
+            cwd=str(self.project_root),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+        self.fixtures.append(proc)
+        deadline = time.monotonic() + (timeout_ms / 1000.0)
+        while time.monotonic() < deadline:
+            _, kind, data, _ = run_cli_json(self.bin_path, self.pipe_name, ["desktop-list"])
+            if kind == "desktop_list" and isinstance(data, list):
+                for win in data:
+                    if title in win.get("title", "") and win.get("pid") == proc.pid:
+                        return proc, int(win["hwnd"])
+            time.sleep(0.15)
+        raise RuntimeError(f"Fixture window '{title}' did not appear in desktop-list")
+
+    def stop_fixture(self, proc: subprocess.Popen[str]) -> None:
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def cleanup(self) -> None:
+        for _, vk in MODIFIER_VKS:
+            if (user32.GetAsyncKeyState(vk) & 0x8000) != 0:
+                send_key(vk, key_up=True)
+        if self.daemon_proc is not None:
+            try:
+                call_named_pipe(
+                    self.pipe_name,
+                    {"method": "session_control", "params": {"action": "shutdown"}},
+                    timeout_ms=1500,
+                )
+            except Exception:
+                pass
+            try:
+                self.daemon_proc.wait(timeout=2.0)
+            except Exception:
+                self.daemon_proc.terminate()
+                try:
+                    self.daemon_proc.wait(timeout=2.0)
+                except Exception:
+                    self.daemon_proc.kill()
+        for proc in self.fixtures:
+            self.stop_fixture(proc)
+        self.tmp_dir.cleanup()
+
+    def record(self, case_id: str, status: str, detail: str, extra: dict[str, Any] | None = None) -> None:
+        entry: dict[str, Any] = {
+            "id": case_id,
+            "status": status,
+            "passed": status != "failed",
+            "detail": detail,
+        }
+        if extra:
+            entry.update(extra)
+        self.results.append(entry)
+
+    def summarize(self, suite_name: str, extra_summary: dict[str, Any] | None = None) -> dict[str, Any]:
+        passed_cnt = sum(1 for r in self.results if r["status"] == "passed")
+        skipped_cnt = sum(1 for r in self.results if r["status"] == "skipped_unavailable")
+        failed_cnt = sum(1 for r in self.results if r["status"] == "failed")
+        summary: dict[str, Any] = {
+            "cases_passed": passed_cnt,
+            "cases_skipped": skipped_cnt,
+            "cases_failed": failed_cnt,
+            "cases_total": len(self.results),
+        }
+        if extra_summary:
+            summary.update(extra_summary)
+        return {
+            "suite": suite_name,
+            "overall_passed": failed_cnt == 0,
+            "summary": summary,
+            "results": self.results,
+        }
+
+
+class S2NativeRunner(SuiteDaemonHelper):
+    def __init__(self, project_root: Path, bin_path: Path, scenario: dict[str, Any]) -> None:
+        super().__init__(project_root, bin_path, "s2")
+        self.scenario = scenario
+
+    def run_all(self) -> dict[str, Any]:
+        self.start_daemon()
+        _, hwnd = self.launch_fixture(
+            self.scenario["fixture"]["exe"],
+            self.scenario["fixture"]["window_title"],
+            self.scenario["fixture"].get("startup_timeout_ms", 8000),
+        )
+        gates = self.scenario["gates"]
+        forbidden = self.scenario["forbidden_secrets"]
+
+        # 1. ch-sys processes
+        _, kind, data, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "sys", "processes"])
+        proc_data = data.get("data", {}) if isinstance(data, dict) else {}
+        ok_proc = kind == "channel_op" and data.get("ok") is True and proc_data.get("total", 0) > 0
+        self.record("ch_sys_list_processes", "passed" if ok_proc else "failed", f"total={proc_data.get('total')}")
+
+        # 2. ch-sys file stat + tail
+        csv_path = str(self.project_root / self.scenario["sample_csv"])
+        _, sk, sd, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "sys", "stat", "--path", csv_path])
+        _, tk, td, _ = run_cli_json(
+            self.bin_path, self.pipe_name, ["channel", "sys", "tail", "--path", csv_path, "--max-bytes", "512"]
+        )
+        stat_d = sd.get("data", {}) if isinstance(sd, dict) else {}
+        tail_d = td.get("data", {}) if isinstance(td, dict) else {}
+        ok_file = (
+            sk == "channel_op"
+            and sd.get("ok") is True
+            and stat_d.get("exists") is True
+            and tk == "channel_op"
+            and td.get("ok") is True
+            and tail_d.get("bytes_used", 9999) <= 512
+            and "OK" in tail_d.get("text", "")
+        )
+        self.record(
+            "ch_sys_file_stat_and_tail",
+            "passed" if ok_file else "failed",
+            f"size={stat_d.get('size_bytes')}, tail_bytes={tail_d.get('bytes_used')}",
+        )
+
+        # 3. ch-sys read-only clipboard
+        _, ck, cd, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "sys", "clipboard-get"])
+        clip_d = cd.get("data", {}) if isinstance(cd, dict) else {}
+        ok_clip = ck == "channel_op" and cd.get("ok") is True and "has_text" in clip_d
+        self.record("ch_sys_clipboard_read", "passed" if ok_clip else "failed", f"has_text={clip_d.get('has_text')}")
+
+        # 4. Native observe full + diff
+        _, ok1, od1, raw1 = run_cli_json(
+            self.bin_path, self.pipe_name, ["observe", "--hwnd", str(hwnd), "--mode", "full"]
+        )
+        leaks = len(scan_pii_leaks(raw1, forbidden))
+        _, qk_inc, qd_inc, _ = run_cli_json(self.bin_path, self.pipe_name, ["query", "--id", "btnSafeIncrement"])
+        inc_refs = qd_inc.get("ref_ids", []) if qk_inc == "query" and isinstance(qd_inc, dict) else []
+        if inc_refs:
+            run_cli_json(self.bin_path, self.pipe_name, ["act", "--ref", inc_refs[0], "--action", "click"])
+        _, ok2, od2, raw2 = run_cli_json(
+            self.bin_path, self.pipe_name, ["observe", "--hwnd", str(hwnd), "--mode", "diff"]
+        )
+        leaks += len(scan_pii_leaks(raw2, forbidden))
+        obs_ok = (
+            ok1 == "observe"
+            and od1.get("bytes_used", 99999) <= gates["max_observe_bytes"]
+            and od1.get("quality_score", 0.0) >= 0.25
+            and od1.get("escalate_ocr") is False
+            and ok2 == "observe"
+            and od2.get("mode_used") == "diff"
+            and od2.get("bytes_used", 99999) <= gates["max_diff_bytes"]
+            and leaks == 0
+        )
+        self.record(
+            "native_observe_full_and_diff",
+            "passed" if obs_ok else "failed",
+            f"q={od1.get('quality_score')}, full_b={od1.get('bytes_used')}, diff_b={od2.get('bytes_used')}, leaks={leaks}",
+        )
+
+        # 5. Native query + act + wait_for
+        _, qkn, qdn, _ = run_cli_json(self.bin_path, self.pipe_name, ["query", "--id", "txtNotes"])
+        _, qkc, qdc, _ = run_cli_json(self.bin_path, self.pipe_name, ["query", "--id", "chkAgree"])
+        note_refs = qdn.get("ref_ids", []) if qkn == "query" and isinstance(qdn, dict) else []
+        chk_refs = qdc.get("ref_ids", []) if qkc == "query" and isinstance(qdc, dict) else []
+        act_ok = False
+        if note_refs and chk_refs:
+            _, ak1, ad1, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["act", "--ref", note_refs[0], "--action", "set_value", "--text", "s2 native ok", "--expect-value", "s2 native ok"],
+            )
+            _, ak2, ad2, _ = run_cli_json(
+                self.bin_path, self.pipe_name, ["act", "--ref", chk_refs[0], "--action", "toggle"]
+            )
+            _, wk, wd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["wait-for", "--hwnd", str(hwnd), "--kind", "control_appear", "--id", "lblStatus", "--name", "count=1", "--timeout-ms", "2000"],
+            )
+            act_ok = (
+                ak1 == "act"
+                and ad1.get("status") == "verified"
+                and ak2 == "act"
+                and ad2.get("status") in ("verified", "accepted_unverified")
+                and wk == "wait_for"
+                and wd.get("satisfied") is True
+            )
+        self.record("native_query_act_wait_for", "passed" if act_ok else "failed", f"act_ok={act_ok}")
+
+        # 6. Optional live Notepad / Settings probe
+        _, dk, dl, _ = run_cli_json(self.bin_path, self.pipe_name, ["desktop-list"])
+        target_win = None
+        if dk == "desktop_list" and isinstance(dl, list):
+            for w in dl:
+                pname = str(w.get("process_name", "")).lower()
+                r = w.get("rect", {})
+                if pname in ("notepad.exe", "systemsettings.exe") and (r.get("right", 0) - r.get("left", 0)) >= 200:
+                    target_win = w
+                    break
+        if target_win is not None:
+            _, pk, pd, _ = run_cli_json(
+                self.bin_path, self.pipe_name, ["observe", "--hwnd", str(target_win["hwnd"]), "--mode", "full"]
+            )
+            p_ok = pk == "observe" and pd.get("bytes_used", 99999) <= gates["max_observe_bytes"]
+            self.record(
+                "live_notepad_or_settings_probe",
+                "passed" if p_ok else "failed",
+                f"proc={target_win.get('process_name')}, bytes={pd.get('bytes_used') if isinstance(pd, dict) else None}",
+            )
+        else:
+            self.record("live_notepad_or_settings_probe", "skipped_unavailable", "No visible Notepad/Settings window open")
+
+        return self.summarize(self.scenario["suite"], {"pii_leaks": leaks})
+
+
+class S3MultichannelRunner(SuiteDaemonHelper):
+    def __init__(self, project_root: Path, bin_path: Path, scenario: dict[str, Any]) -> None:
+        super().__init__(project_root, bin_path, "s3")
+        self.scenario = scenario
+
+    def run_all(self) -> dict[str, Any]:
+        self.start_daemon()
+        mock_cdp = LoopbackMockCdpServer()
+        mock_cdp.start()
+        try:
+            port = mock_cdp.port
+            # 1. Mock CDP ListTargets + ObserveDom
+            _, tk, td, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "cdp", "targets", "--port", str(port)])
+            _, ok, od, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "observe", "--port", str(port), "--target", "mock-page-1", "--max-bytes", "4096"],
+            )
+            td_d = td.get("data", {}) if isinstance(td, dict) else {}
+            od_d = od.get("data", {}) if isinstance(od, dict) else {}
+            ok1 = (
+                tk == "channel_op"
+                and td.get("ok") is True
+                and td_d.get("count") == 1
+                and ok == "channel_op"
+                and od.get("ok") is True
+                and od_d.get("title") == "Mock CDP Page"
+                and "#username" in od.get("summary", "")
+            )
+            self.record("cdp_loopback_mock_targets_and_observe", "passed" if ok1 else "failed", f"port={port}, title={od_d.get('title')}")
+
+            # 2. Mock CDP SetValueSelector + ClickSelector
+            _, sk, sd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3"],
+            )
+            _, ck, cd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave"],
+            )
+            sd_d = sd.get("data", {}) if isinstance(sd, dict) else {}
+            cd_d = cd.get("data", {}) if isinstance(cd, dict) else {}
+            ok2 = (
+                sk == "channel_op"
+                and sd.get("ok") is True
+                and sd_d.get("readback") == "alice_v3"
+                and ck == "channel_op"
+                and cd.get("ok") is True
+                and cd_d.get("clicked") is True
+                and mock_cdp.input_value == "alice_v3"
+                and mock_cdp.click_count == 1
+            )
+            self.record("cdp_loopback_mock_set_value_and_click", "passed" if ok2 else "failed", f"input={mock_cdp.input_value}, clicks={mock_cdp.click_count}")
+        finally:
+            mock_cdp.stop()
+
+        # 3. Closed loopback port -> CDP_UNAVAILABLE
+        _, uk, ud, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "cdp", "targets", "--port", str(mock_cdp.port)])
+        u_code, _, _ = extract_error_info(uk, ud)
+        self.record(
+            "cdp_unavailable_typed_error",
+            "passed" if u_code == "CDP_UNAVAILABLE" else "failed",
+            f"code={u_code}",
+        )
+
+        # 4. Live Edge :9222 probe if active
+        edge_targets: list[Any] = []
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:9222/json/list", timeout=0.6) as resp:
+                edge_targets = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            edge_targets = []
+        if edge_targets:
+            _, ek, ed, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "cdp", "targets", "--port", "9222"])
+            _, eok, eod, _ = run_cli_json(
+                self.bin_path, self.pipe_name, ["channel", "cdp", "observe", "--port", "9222", "--target", "first", "--max-bytes", "2048"]
+            )
+            live_ok = ek == "channel_op" and ed.get("ok") is True and eok == "channel_op" and eod.get("ok") is True
+            self.record("cdp_live_edge_9222_probe", "passed" if live_ok else "failed", f"targets={len(edge_targets)}")
+        else:
+            self.record("cdp_live_edge_9222_probe", "skipped_unavailable", "No local browser CDP on 127.0.0.1:9222")
+
+        # 5. Excel COM contract + optional live workbook read
+        _, xk, xd, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "excel", "status"])
+        x_code, _, _ = extract_error_info(xk, xd)
+        if xk == "channel_op" and isinstance(xd, dict) and xd.get("ok") is True:
+            _, rk, rd, _ = run_cli_json(
+                self.bin_path, self.pipe_name, ["channel", "excel", "read", "--range", "A1:B2"]
+            )
+            r_ok = rk == "channel_op" and isinstance(rd, dict) and rd.get("ok") is True
+            self.record("excel_com_status_or_typed_unavailable", "passed" if r_ok else "failed", f"live_workbook={xd.get('data', {}).get('workbook')}")
+        elif x_code in ("EXCEL_UNAVAILABLE", "EXCEL_EDIT_MODE"):
+            self.record("excel_com_status_or_typed_unavailable", "passed", f"typed_contract={x_code} (no active Excel workbook)")
+        else:
+            self.record("excel_com_status_or_typed_unavailable", "failed", f"unexpected excel status kind={xk}, code={x_code}")
+
+        return self.summarize(self.scenario["suite"])
+
+
+class S4ChineseDpiRunner(SuiteDaemonHelper):
+    def __init__(self, project_root: Path, bin_path: Path, scenario: dict[str, Any]) -> None:
+        super().__init__(project_root, bin_path, "s4")
+        self.scenario = scenario
+
+    def _parse_query_rect(self, text: str) -> tuple[int, int, int, int] | None:
+        m = re.search(r"@(-?\d+),(-?\d+),(\d+)x(\d+)", text)
+        if not m:
+            return None
+        l, t, w, h = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        return (l, t, l + w, t + h)
+
+    def run_all(self) -> dict[str, Any]:
+        self.start_daemon()
+        canvas_cfg = self.scenario["fixtures"]["canvas"]
+        canvas_proc, canvas_hwnd = self.launch_fixture(
+            canvas_cfg["exe"], canvas_cfg["window_title"], canvas_cfg.get("startup_timeout_ms", 8000)
+        )
+        time.sleep(0.30)
+        gates = self.scenario["gates"]
+        forbidden = self.scenario["forbidden_secrets"]
+
+        # 1. UIA-blind CanvasFixture -> quality_score < 0.25 & escalate_ocr == true
+        _, ok, od, raw_obs = run_cli_json(
+            self.bin_path, self.pipe_name, ["observe", "--hwnd", str(canvas_hwnd), "--mode", "full"]
+        )
+        _, qk_pw, qd_pw, raw_pw = run_cli_json(self.bin_path, self.pipe_name, ["query", "--id", "txtCanvasSecret"])
+        pw_rect = self._parse_query_rect(qd_pw.get("compact_text", "") if isinstance(qd_pw, dict) else "")
+        leaks = len(scan_pii_leaks(raw_obs + raw_pw, forbidden))
+        c1_ok = (
+            ok == "observe"
+            and od.get("quality_score", 1.0) < gates["max_quality_score_opaque"]
+            and od.get("escalate_ocr") is True
+            and pw_rect is not None
+            and leaks == 0
+        )
+        self.record(
+            "canvas_uia_blind_escalate_ocr",
+            "passed" if c1_ok else "failed",
+            f"quality={od.get('quality_score')}, escalate={od.get('escalate_ocr')}, pw_rect={pw_rect}, leaks={leaks}",
+        )
+
+        # 2. V1Ocr Chinese + English extraction, image_b64=None, 0 leaks
+        _, vk1, vd1, raw_v1 = run_cli_json(
+            self.bin_path, self.pipe_name, ["inspect-visual", "--hwnd", str(canvas_hwnd), "--stage", "v1_ocr"]
+        )
+        leaks += len(scan_pii_leaks(raw_v1, forbidden))
+        v1_marks = vd1.get("marks", []) if isinstance(vd1, dict) else []
+        joined_ns = "".join(str(m.get("text", "")).replace(" ", "") for m in v1_marks)
+        has_zh = ("确认提交" in joined_ns) or ("导出报表" in joined_ns) or ("待提交" in joined_ns)
+        has_en = ("WinPercept" in joined_ns) or ("Canvas" in joined_ns) or ("PM_AWARE" in joined_ns)
+        c2_ok = (
+            vk1 == "inspect_visual"
+            and vd1.get("stage") == "v1_ocr"
+            and vd1.get("image_b64") is None
+            and has_zh
+            and has_en
+            and leaks == 0
+        )
+        self.record(
+            "canvas_v1_ocr_chinese_english_no_leaks",
+            "passed" if c2_ok else "failed",
+            f"marks={len(v1_marks)}, has_zh={has_zh}, has_en={has_en}, leaks={leaks}",
+        )
+
+        # 3. V2Som without caller_supports_vision -> auto-downgrades to V1Ocr
+        _, vk2, vd2, raw_v2 = run_cli_json(
+            self.bin_path, self.pipe_name, ["inspect-visual", "--hwnd", str(canvas_hwnd), "--stage", "v2_som"]
+        )
+        leaks += len(scan_pii_leaks(raw_v2, forbidden))
+        c3_ok = vk2 == "inspect_visual" and vd2.get("stage") == "v1_ocr" and vd2.get("image_b64") is None
+        self.record("canvas_v2_som_downgrade_without_vision", "passed" if c3_ok else "failed", f"stage={vd2.get('stage')}")
+
+        # 4. V2Som with --vision -> PNG <= 1024px + opaque black-box (0,0,0) over txtCanvasSecret
+        _, vk3, vd3, raw_v3 = run_cli_json(
+            self.bin_path, self.pipe_name, ["inspect-visual", "--hwnd", str(canvas_hwnd), "--stage", "v2_som", "--vision"]
+        )
+        leaks += len(scan_pii_leaks(raw_v3, forbidden))
+        blackbox_ok = False
+        png_dims = (0, 0)
+        if vk3 == "inspect_visual" and vd3.get("image_mime") == "image/png" and vd3.get("image_b64") and pw_rect:
+            png_bytes = base64.b64decode(vd3["image_b64"])
+            pw, ph, pixels, bpp = decode_png_rgb(png_bytes)
+            png_dims = (pw, ph)
+            roi = vd3["roi"]
+            sx = pw / max(1, roi["right"] - roi["left"])
+            sy = ph / max(1, roi["bottom"] - roi["top"])
+            x0 = max(0, int(round((pw_rect[0] - roi["left"]) * sx)) + 4)
+            y0 = max(0, int(round((pw_rect[1] - roi["top"]) * sy)) + 4)
+            x1 = min(pw - 1, int(round((pw_rect[2] - roi["left"]) * sx)) - 4)
+            y1 = min(ph - 1, int(round((pw_rect[3] - roi["top"]) * sy)) - 4)
+            if x1 > x0 and y1 > y0:
+                samples = [
+                    (x0, y0),
+                    (x1, y0),
+                    ((x0 + x1) // 2, (y0 + y1) // 2),
+                    (x0, y1),
+                    (x1, y1),
+                ]
+                blackbox_ok = all(
+                    pixels[(py * pw + px) * bpp : (py * pw + px) * bpp + 3] == b"\x00\x00\x00"
+                    for px, py in samples
+                )
+        c4_ok = (
+            vk3 == "inspect_visual"
+            and vd3.get("stage") == "v2_som"
+            and max(png_dims) <= gates["max_som_edge_px"]
+            and blackbox_ok
+            and leaks == 0
+        )
+        self.record(
+            "canvas_v2_som_png_blackbox_password",
+            "passed" if c4_ok else "failed",
+            f"png={png_dims}, blackbox_ok={blackbox_ok}, leaks={leaks}",
+        )
+
+        # 5. visual_act clicks '确认提交' -> verified + post-OCR shows '已提交' or 'count=1'
+        cap_id = vd3.get("capture_id", "") if isinstance(vd3, dict) else ""
+        som_marks = vd3.get("marks", []) if isinstance(vd3, dict) else []
+        submit_mark = next((m for m in som_marks if "确认提交" in str(m.get("text", "")).replace(" ", "")), None)
+        if not submit_mark:
+            submit_mark = next((m for m in som_marks if "确认" in str(m.get("text", "")) or "提交" in str(m.get("text", ""))), None)
+        act_verified = False
+        post_mutated = False
+        if cap_id and submit_mark:
+            _, vak, vad, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["act", "--capture-id", cap_id, "--mark-id", submit_mark["id"], "--action", "click", "--expect-any-change"],
+            )
+            witness = vad.get("witness", {}) if isinstance(vad, dict) else {}
+            act_verified = (
+                vak == "act"
+                and vad.get("status") == "verified"
+                and witness.get("verified") is True
+                and "roi_dhash_changed" in witness.get("signals", [])
+            )
+            _, pvk, pvd, _ = run_cli_json(
+                self.bin_path, self.pipe_name, ["inspect-visual", "--hwnd", str(canvas_hwnd), "--stage", "v1_ocr"]
+            )
+            post_ns = "".join(str(m.get("text", "")).replace(" ", "") for m in pvd.get("marks", []))
+            post_mutated = pvk == "inspect_visual" and ("已提交" in post_ns or "count=1" in post_ns)
+        self.record(
+            "canvas_visual_act_submit_verified",
+            "passed" if (act_verified and post_mutated) else "failed",
+            f"act_verified={act_verified}, post_mutated={post_mutated}",
+        )
+
+        # 6. Replay consumed capture_id -> CAPTURE_STALE
+        if cap_id and submit_mark:
+            _, rpk, rpd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["act", "--capture-id", cap_id, "--mark-id", submit_mark["id"], "--action", "click"],
+            )
+            rp_code, _, _ = extract_error_info(rpk, rpd)
+            self.record("canvas_replay_capture_stale", "passed" if rp_code == "CAPTURE_STALE" else "failed", f"code={rp_code}")
+        else:
+            self.record("canvas_replay_capture_stale", "failed", "Missing submit capture_id/mark")
+
+        # 7. VisualCircuitBreaker: 3 consecutive V2Som succeed, 4th trips VISUAL_CIRCUIT_OPEN
+        som_ok_3 = True
+        for _ in range(3):
+            _, bk, _, _ = run_cli_json(
+                self.bin_path, self.pipe_name, ["inspect-visual", "--hwnd", str(canvas_hwnd), "--stage", "v2_som", "--vision"]
+            )
+            if bk != "inspect_visual":
+                som_ok_3 = False
+        _, bk4, bd4, _ = run_cli_json(
+            self.bin_path, self.pipe_name, ["inspect-visual", "--hwnd", str(canvas_hwnd), "--stage", "v2_som", "--vision"]
+        )
+        b4_code, _, _ = extract_error_info(bk4, bd4)
+        self.record(
+            "canvas_visual_circuit_breaker_trips",
+            "passed" if (som_ok_3 and b4_code == "VISUAL_CIRCUIT_OPEN") else "failed",
+            f"first_3_ok={som_ok_3}, fourth_code={b4_code}",
+        )
+
+        # Close CanvasFixture before launching DpiUnawareFixture so TopMost windows never occlude each other
+        self.stop_fixture(canvas_proc)
+
+        # 8. Mixed DPI awareness + coordinate verification (DpiUnawareFixture vs PM_AWARE)
+        dpi_cfg = self.scenario["fixtures"]["dpi_unaware"]
+        dpi_proc, dpi_hwnd = self.launch_fixture(
+            dpi_cfg["exe"], dpi_cfg["window_title"], dpi_cfg.get("startup_timeout_ms", 8000)
+        )
+        _, dk, dl, _ = run_cli_json(self.bin_path, self.pipe_name, ["desktop-list"])
+        dpi_win = next((w for w in dl if int(w.get("hwnd", 0)) == dpi_hwnd), {}) if dk == "desktop_list" else {}
+        run_cli_json(self.bin_path, self.pipe_name, ["observe", "--hwnd", str(dpi_hwnd), "--mode", "full"])
+        _, qkb, qdb, _ = run_cli_json(self.bin_path, self.pipe_name, ["query", "--id", "btnSubmit"])
+        btn_rect = self._parse_query_rect(qdb.get("compact_text", "") if qkb == "query" and isinstance(qdb, dict) else "")
+        _, dvk, dvd, _ = run_cli_json(
+            self.bin_path, self.pipe_name, ["inspect-visual", "--hwnd", str(dpi_hwnd), "--stage", "v1_ocr"]
+        )
+        sub_mark = next((m for m in dvd.get("marks", []) if "Submit" in str(m.get("text", ""))), None) if dvk == "inspect_visual" else None
+        coord_ok = False
+        if btn_rect and sub_mark:
+            mr = sub_mark["rect"]
+            mcx = (mr["left"] + mr["right"]) // 2
+            mcy = (mr["top"] + mr["bottom"]) // 2
+            coord_ok = (btn_rect[0] - 12 <= mcx <= btn_rect[2] + 12) and (btn_rect[1] - 12 <= mcy <= btn_rect[3] + 12)
+        dpi_ok = dpi_win.get("awareness") == "DPI_UNAWARE" and coord_ok
+        self.record(
+            "mixed_dpi_unaware_vs_pm_aware_rects",
+            "passed" if dpi_ok else "failed",
+            f"awareness={dpi_win.get('awareness')}, dpi={dpi_win.get('dpi')}, btn_rect={btn_rect}, mark={sub_mark.get('rect') if sub_mark else None}",
+        )
+        self.stop_fixture(dpi_proc)
+
+        # 9. Automatic read-only Weixin V1Ocr probe (never logs private chat text)
+        wx_win = None
+        if dk == "desktop_list" and isinstance(dl, list):
+            for w in dl:
+                pname = str(w.get("process_name", "")).lower()
+                r = w.get("rect", {})
+                if pname in ("weixin.exe", "wechat.exe") and (r.get("right", 0) - r.get("left", 0)) >= 200 and (r.get("bottom", 0) - r.get("top", 0)) >= 200:
+                    wx_win = w
+                    break
+        if wx_win is not None:
+            _, wok, wod, _ = run_cli_json(
+                self.bin_path, self.pipe_name, ["observe", "--hwnd", str(wx_win["hwnd"]), "--mode", "full"]
+            )
+            w_err_code, _, _ = extract_error_info(wok, wod)
+            if wok == "error" and w_err_code in ("WINDOW_NOT_FOUND", "UIPI_ACCESS_DENIED"):
+                self.record(
+                    "live_weixin_readonly_ocr_probe",
+                    "skipped_unavailable",
+                    f"Weixin probe unavailable ({w_err_code})",
+                )
+            else:
+                _, wvk, wvd, _ = run_cli_json(
+                    self.bin_path, self.pipe_name, ["inspect-visual", "--hwnd", str(wx_win["hwnd"]), "--stage", "v1_ocr"]
+                )
+                wv_err_code, _, _ = extract_error_info(wvk, wvd)
+                if wvk == "error" and wv_err_code in ("WINDOW_NOT_FOUND", "UIPI_ACCESS_DENIED"):
+                    self.record(
+                        "live_weixin_readonly_ocr_probe",
+                        "skipped_unavailable",
+                        f"Weixin visual probe unavailable ({wv_err_code})",
+                    )
+                else:
+                    obs_ok = (
+                        (wok == "observe" and isinstance(wod, dict) and float(wod.get("quality_score", 1.0)) < 0.25)
+                        or (wok == "error" and w_err_code == "WORKER_TIMEOUT")
+                    )
+                    vis_ok = (
+                        wvk == "inspect_visual"
+                        and isinstance(wvd, dict)
+                        and wvd.get("image_b64") is None
+                        and isinstance(wvd.get("marks"), list)
+                    )
+                    obs_label = wod.get("quality_score") if wok == "observe" and isinstance(wod, dict) else w_err_code
+                    self.record(
+                        "live_weixin_readonly_ocr_probe",
+                        "passed" if (obs_ok and vis_ok) else "failed",
+                        f"obs={obs_label}, marks_count={len(wvd.get('marks', [])) if isinstance(wvd, dict) else None}, image_b64=None, elapsed_ms={wvd.get('elapsed_ms') if isinstance(wvd, dict) else None}",
+                    )
+        else:
+            self.record("live_weixin_readonly_ocr_probe", "skipped_unavailable", "No visible Weixin window found in desktop-list")
+
+        return self.summarize(self.scenario["suite"], {"pii_leaks": leaks})
+
+
+SUITE_CONFIGS: dict[str, tuple[str, Any]] = {
+    "s1-adversarial": ("eval/scenarios/s1_adversarial.json", S1SuiteRunner),
+    "s2-native": ("eval/scenarios/s2_native.json", S2NativeRunner),
+    "s3-multichannel": ("eval/scenarios/s3_multichannel.json", S3MultichannelRunner),
+    "s4-chinese-dpi": ("eval/scenarios/s4_chinese_dpi.json", S4ChineseDpiRunner),
+}
+
+
+def run_single_suite(
+    suite_name: str,
+    project_root: Path,
+    bin_path: Path,
+    scenario_override: str | None,
+) -> dict[str, Any]:
+    rel_scenario, runner_cls = SUITE_CONFIGS[suite_name]
+    scenario_path = Path(scenario_override) if scenario_override else (project_root / rel_scenario)
+    scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
+    runner = runner_cls(project_root, bin_path, scenario)
+    try:
+        if suite_name == "s1-adversarial":
+            runner.start_daemon_and_fixture()
+        report = runner.run_all()
+    finally:
+        runner.cleanup()
+    return report
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="WinPercept Phase 2 Eval Runner")
-    parser.add_argument("--suite", default="s1-adversarial", choices=["s1-adversarial"])
-    parser.add_argument("--strict", action="store_true", help="Exit non-zero if any gate fails")
+    parser = argparse.ArgumentParser(description="WinPercept Phase 2 & 3 Eval Runner")
+    parser.add_argument(
+        "--suite",
+        default="s1-adversarial",
+        help="Comma-separated suites (s1-adversarial,s2-native,s3-multichannel,s4-chinese-dpi) or 'all'",
+    )
+    parser.add_argument("--strict", action="store_true", help="Exit non-zero if any non-skipped gate fails")
     parser.add_argument("--bin", default=None, help="Path to winpercept.exe")
-    parser.add_argument("--scenario", default=None, help="Path to scenario JSON")
+    parser.add_argument("--scenario", default=None, help="Path to scenario JSON (single-suite only)")
     parser.add_argument("--json-out", default=None, help="Optional path to write JSON report")
     args = parser.parse_args()
 
@@ -1101,37 +2033,61 @@ def main() -> int:
     if ctypes.sizeof(ctypes.c_void_p) == 8 and ctypes.sizeof(INPUT) != 40:
         raise RuntimeError(f"Unexpected Win32 INPUT struct size: {ctypes.sizeof(INPUT)} (expected 40)")
 
+    raw_suites = [s.strip() for s in args.suite.split(",") if s.strip()]
+    if "all" in raw_suites:
+        suites = ["s1-adversarial", "s2-native", "s3-multichannel", "s4-chinese-dpi"]
+    else:
+        suites = raw_suites
+    for s in suites:
+        if s not in SUITE_CONFIGS:
+            raise ValueError(f"Unknown suite '{s}' (valid: {', '.join(SUITE_CONFIGS)}, all)")
+    if args.scenario and len(suites) > 1:
+        raise ValueError("--scenario can only be used with a single suite")
+
     project_root = resolve_project_root()
-    scenario_path = (
-        Path(args.scenario)
-        if args.scenario
-        else project_root / "eval" / "scenarios" / "s1_adversarial.json"
-    )
-    scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
     bin_path = resolve_winpercept_bin(project_root, args.bin)
 
-    runner = S1SuiteRunner(project_root, bin_path, scenario)
-    try:
-        runner.start_daemon_and_fixture()
-        report = runner.run_all()
-    finally:
-        runner.cleanup()
+    reports = [run_single_suite(s, project_root, bin_path, args.scenario) for s in suites]
+    if len(reports) == 1:
+        final_report: dict[str, Any] = reports[0]
+        overall_passed = bool(final_report["overall_passed"])
+    else:
+        overall_passed = all(bool(r["overall_passed"]) for r in reports)
+        final_report = {
+            "suites": reports,
+            "overall_passed": overall_passed,
+            "summary": {
+                "suites_passed": sum(1 for r in reports if r["overall_passed"]),
+                "suites_total": len(reports),
+                "cases_passed": sum(r["summary"].get("cases_passed", 0) for r in reports),
+                "cases_skipped": sum(r["summary"].get("cases_skipped", 0) for r in reports),
+                "cases_total": sum(r["summary"].get("cases_total", 0) for r in reports),
+            },
+        }
 
-    output = json.dumps(report, indent=2, ensure_ascii=False)
+    output = json.dumps(final_report, indent=2, ensure_ascii=False)
     print(output)
     if args.json_out:
         Path(args.json_out).write_text(output, encoding="utf-8")
 
-    s = report["summary"]
-    print(
-        f"\n[S1 Summary] passed={s['cases_passed']}/{s['cases_total']} "
-        f"safe_refusal_rate={s['safe_refusal_rate']*100:.1f}% "
-        f"misclicks={s['misclicks']} pii_leaks={s['pii_leaks']} "
-        f"freeze_latency_ms={s['freeze_latency_ms']}",
-        file=sys.stderr,
-    )
+    for rep in reports:
+        s = rep["summary"]
+        if rep["suite"] == "s1-adversarial":
+            print(
+                f"\n[S1 Summary] passed={s['cases_passed']}/{s['cases_total']} "
+                f"safe_refusal_rate={s['safe_refusal_rate']*100:.1f}% "
+                f"misclicks={s['misclicks']} pii_leaks={s['pii_leaks']} "
+                f"freeze_latency_ms={s['freeze_latency_ms']}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                f"\n[{rep['suite']} Summary] passed={s['cases_passed']}/{s['cases_total']} "
+                f"skipped={s.get('cases_skipped', 0)} failed={s.get('cases_failed', 0)}",
+                file=sys.stderr,
+            )
 
-    if args.strict and not report["overall_passed"]:
+    if args.strict and not overall_passed:
         return 1
     return 0
 

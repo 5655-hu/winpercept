@@ -7,6 +7,7 @@
 use crate::error::{ActionStatus, WpError};
 use crate::evidence::Evidence;
 use crate::identity::ElementFingerprint;
+use crate::visual::{VisualMark, VisualStage};
 use serde::{Deserialize, Serialize};
 
 fn absent_string_evidence() -> Evidence<String> {
@@ -193,12 +194,230 @@ pub struct UiEventRecord {
     pub timestamp_ms: u64,
 }
 
-/// Target selector passed to `observe` / `query` / `wait_for`.
+/// Target selector passed to `observe` / `query` / `wait_for` / `inspect_visual`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowTarget {
     Hwnd(u64),
     TitleContains(String),
+}
+
+/// Phase 3 routing channel identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    #[default]
+    Auto,
+    Uia,
+    Sys,
+    ExcelCom,
+    Cdp,
+    Visual,
+}
+
+/// `ch-sys` local non-GUI operations (processes, files, clipboard).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SysOp {
+    ListProcesses,
+    FileStat {
+        path: String,
+    },
+    ReadFileTail {
+        path: String,
+        #[serde(default)]
+        max_bytes: Option<usize>,
+    },
+    GetClipboardText,
+    SetClipboardText {
+        text: String,
+    },
+}
+
+/// `ch-com` Excel COM adapter operations executed on a dedicated `STA` thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ExcelOp {
+    GetWorkbookStatus,
+    ReadRange {
+        #[serde(default)]
+        sheet: Option<String>,
+        range: String,
+    },
+    WriteCell {
+        #[serde(default)]
+        sheet: Option<String>,
+        cell: String,
+        value: String,
+    },
+    WriteRange {
+        #[serde(default)]
+        sheet: Option<String>,
+        range: String,
+        values: Vec<Vec<String>>,
+    },
+}
+
+/// `ch-cdp` Chromium/Edge DevTools Protocol operations over WebSocket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum CdpOp {
+    ListTargets {
+        #[serde(default)]
+        port: Option<u16>,
+    },
+    ObserveDom {
+        #[serde(default)]
+        port: Option<u16>,
+        target_id: String,
+        #[serde(default)]
+        max_bytes: Option<usize>,
+    },
+    ClickSelector {
+        #[serde(default)]
+        port: Option<u16>,
+        target_id: String,
+        selector: String,
+    },
+    SetValueSelector {
+        #[serde(default)]
+        port: Option<u16>,
+        target_id: String,
+        selector: String,
+        value: String,
+    },
+}
+
+/// Unified Phase 3 channel operation envelope (`ch-sys` / `Excel COM` / `CDP`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "channel", content = "op", rename_all = "snake_case")]
+pub enum ChannelRequest {
+    Sys(SysOp),
+    Excel(ExcelOp),
+    Cdp(CdpOp),
+}
+
+/// Structured channel execution receipt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelResponse {
+    pub channel: ChannelKind,
+    pub ok: bool,
+    pub summary: String,
+    pub data: serde_json::Value,
+    pub elapsed_ms: f64,
+}
+
+/// Request payload for `inspect_visual`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectVisualRequest {
+    pub target: WindowTarget,
+    #[serde(default)]
+    pub stage: VisualStage,
+    #[serde(default)]
+    pub roi: Option<Rect>,
+    #[serde(default)]
+    pub caller_supports_vision: bool,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+/// Receipt returned by `inspect_visual`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectVisualReceipt {
+    pub capture_id: String,
+    pub hwnd: u64,
+    pub stage: VisualStage,
+    pub dpi: u32,
+    pub roi: Rect,
+    pub marks: Vec<VisualMark>,
+    pub compact_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_mime: Option<String>,
+    pub bytes_used: usize,
+    pub elapsed_ms: f64,
+}
+
+/// Visual-mark action request bound to a one-use `capture_id` and `mark_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualActRequest {
+    pub capture_id: String,
+    pub mark_id: String,
+    pub action: ActionKind,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub settle_ms: Option<u64>,
+    #[serde(default)]
+    pub expect: Option<ExpectCondition>,
+    #[serde(default)]
+    pub consent_token: Option<String>,
+}
+
+/// Worker-level visual capture request (receives pre-computed password rects from daemon).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualCaptureRequest {
+    pub hwnd: u64,
+    pub stage: VisualStage,
+    #[serde(default)]
+    pub roi: Option<Rect>,
+    #[serde(default)]
+    pub password_rects: Vec<Rect>,
+    pub som_max_edge: u32,
+    pub raw_max_edge: u32,
+    pub som_max_marks: usize,
+    pub caller_supports_vision: bool,
+}
+
+/// Raw capture output returned from the `--worker-mode` process before `capture_id` minting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualCaptureData {
+    pub hwnd: u64,
+    pub stage: VisualStage,
+    pub dpi: u32,
+    pub roi_phys: Rect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub win_rect: Option<Rect>,
+    pub roi_dhash: u64,
+    pub marks: Vec<VisualMark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_mime: Option<String>,
+    pub elapsed_ms: f64,
+}
+
+/// Worker-level action dispatched on a `VisualMark` after `dHash` staleness verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualActionRequest {
+    pub hwnd: u64,
+    pub rect: Rect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_win_rect: Option<Rect>,
+    pub expected_dhash: u64,
+    pub max_dhash_distance: u32,
+    pub action: ActionKind,
+    #[serde(default)]
+    pub settle_ms: Option<u64>,
+    #[serde(default)]
+    pub expect: Option<ExpectCondition>,
+}
+
+/// Framing envelope sent over `stdin` to the `--worker-mode` child process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "frame", rename_all = "snake_case")]
+pub enum WorkerFrame {
+    Request { id: u64, req: WorkerRequest },
+    SetTakeover { frozen: bool },
+    Shutdown,
+}
+
+/// Framing envelope emitted over `stdout` by the `--worker-mode` child process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerReplyFrame {
+    pub id: u64,
+    pub resp: WorkerResponse,
 }
 
 /// Serializable request sent from daemon/core to the UIA/COM/OCR worker.
@@ -243,6 +462,10 @@ pub enum WorkerRequest {
     CheckWindowGates {
         hwnd: u64,
     },
+    Ping,
+    CaptureVisual(VisualCaptureRequest),
+    ExecuteVisualAction(VisualActionRequest),
+    Channel { req: ChannelRequest },
 }
 
 /// Serializable response returned by the worker.
@@ -291,6 +514,11 @@ pub enum WorkerResponse {
         process_name: String,
         detail: String,
     },
+    Pong {
+        pid: u32,
+    },
+    VisualCaptured(VisualCaptureData),
+    Channel(ChannelResponse),
     Error(WpError),
 }
 
@@ -491,6 +719,9 @@ pub enum DaemonRequest {
     SessionControl {
         action: SessionAction,
     },
+    InspectVisual(InspectVisualRequest),
+    VisualAct(VisualActRequest),
+    ChannelOp(ChannelRequest),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -523,6 +754,10 @@ pub struct SessionStatus {
     pub watched_hwnds: usize,
     #[serde(default)]
     pub policy_profile: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_pid: Option<u32>,
+    #[serde(default)]
+    pub worker_restarts: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -535,5 +770,7 @@ pub enum DaemonResponse {
     Batch(BatchReceipt),
     WaitFor(WaitForReceipt),
     SessionStatus(SessionStatus),
+    InspectVisual(InspectVisualReceipt),
+    ChannelOp(ChannelResponse),
     Error(WpError),
 }

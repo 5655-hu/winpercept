@@ -12,6 +12,7 @@
 //! - `mcp`             : Run MCP stdio JSON-RPC 2.0 server
 //! - `doctor`          : Print runtime environment & daemon health
 
+mod channels;
 mod daemon;
 mod mcp;
 mod win;
@@ -23,9 +24,11 @@ use std::io::Read;
 use std::path::PathBuf;
 use wp_core::error::ActionStatus;
 use wp_core::protocol::{
-    ActRequest, ActionKind, DaemonRequest, DaemonResponse, ExpectCondition, ObserveMode,
-    QueryFilter, SessionAction, WaitCondition, WaitForRequest, WindowTarget,
+    ActRequest, ActionKind, CdpOp, ChannelRequest, DaemonRequest, DaemonResponse, ExcelOp,
+    ExpectCondition, InspectVisualRequest, ObserveMode, QueryFilter, Rect, SessionAction, SysOp,
+    VisualActRequest, WaitCondition, WaitForRequest, WindowTarget,
 };
+use wp_core::visual::VisualStage;
 
 fn print_help() {
     println!(
@@ -36,9 +39,11 @@ USAGE:
   winpercept desktop-list [--json]
   winpercept observe (--title <SUBSTR> | --hwnd <HEX|DEC>) [--mode <full|diff>] [--max-bytes N] [--max-nodes N] [--json]
   winpercept query [--role R] [--name S] [--id AID] [--interactive] [--snapshot-id ID] [--limit N] [--json]
-  winpercept act --ref <eN> --action <click|double_click|focus|toggle|set_value> [--text T] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--json]
+  winpercept inspect-visual (--hwnd <HEX|DEC> | --title <SUBSTR>) [--stage <v1_ocr|v2_som|v4_raw>] [--roi L,T,R,B] [--vision] [--max-bytes N] [--json]
+  winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID>) --action <click|double_click|focus|toggle|set_value> [--text T] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
+  winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--sheet S] [--range R] [--cell C] [--value V] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
   winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N]
   winpercept mcp [--pipe NAME]
@@ -87,6 +92,121 @@ fn parse_usize_flag(args: &[String], name: &str) -> Result<Option<usize>, String
     }
 }
 
+fn parse_u16_flag(args: &[String], name: &str) -> Result<Option<u16>, String> {
+    match flag_val(args, name) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<u16>()
+            .map(Some)
+            .map_err(|e| format!("invalid u16 for {name} '{raw}': {e}")),
+    }
+}
+
+fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
+    let ch = rest
+        .first()
+        .map(|s| s.as_str())
+        .ok_or_else(|| "channel requires <sys|excel|cdp>".to_string())?;
+    let op = rest
+        .get(1)
+        .map(|s| s.as_str())
+        .ok_or_else(|| format!("channel {ch} requires an operation name"))?;
+    let flags = &rest[2..];
+
+    let req = match ch {
+        "sys" => match op {
+            "processes" => ChannelRequest::Sys(SysOp::ListProcesses),
+            "stat" => {
+                let path = flag_val(flags, "--path")
+                    .ok_or_else(|| "channel sys stat requires --path <PATH>".to_string())?;
+                ChannelRequest::Sys(SysOp::FileStat {
+                    path: path.to_string(),
+                })
+            }
+            "tail" => {
+                let path = flag_val(flags, "--path")
+                    .ok_or_else(|| "channel sys tail requires --path <PATH>".to_string())?;
+                ChannelRequest::Sys(SysOp::ReadFileTail {
+                    path: path.to_string(),
+                    max_bytes: parse_usize_flag(flags, "--max-bytes")?,
+                })
+            }
+            "clipboard-get" => ChannelRequest::Sys(SysOp::GetClipboardText),
+            "clipboard-set" => {
+                let text = flag_val(flags, "--text")
+                    .ok_or_else(|| "channel sys clipboard-set requires --text <T>".to_string())?;
+                ChannelRequest::Sys(SysOp::SetClipboardText {
+                    text: text.to_string(),
+                })
+            }
+            other => return Err(format!("unknown channel sys op '{other}'")),
+        },
+        "excel" | "excel_com" => match op {
+            "status" => ChannelRequest::Excel(ExcelOp::GetWorkbookStatus),
+            "read" => {
+                let range = flag_val(flags, "--range")
+                    .ok_or_else(|| "channel excel read requires --range <A1:C10>".to_string())?;
+                ChannelRequest::Excel(ExcelOp::ReadRange {
+                    sheet: flag_val(flags, "--sheet").map(|s| s.to_string()),
+                    range: range.to_string(),
+                })
+            }
+            "write-cell" => {
+                let cell = flag_val(flags, "--cell")
+                    .ok_or_else(|| "channel excel write-cell requires --cell <A1>".to_string())?;
+                let value = flag_val(flags, "--value")
+                    .ok_or_else(|| "channel excel write-cell requires --value <V>".to_string())?;
+                ChannelRequest::Excel(ExcelOp::WriteCell {
+                    sheet: flag_val(flags, "--sheet").map(|s| s.to_string()),
+                    cell: cell.to_string(),
+                    value: value.to_string(),
+                })
+            }
+            other => return Err(format!("unknown channel excel op '{other}'")),
+        },
+        "cdp" => match op {
+            "targets" => ChannelRequest::Cdp(CdpOp::ListTargets {
+                port: parse_u16_flag(flags, "--port")?,
+            }),
+            "observe" => {
+                let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
+                ChannelRequest::Cdp(CdpOp::ObserveDom {
+                    port: parse_u16_flag(flags, "--port")?,
+                    target_id,
+                    max_bytes: parse_usize_flag(flags, "--max-bytes")?,
+                })
+            }
+            "click" => {
+                let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
+                let selector = flag_val(flags, "--selector")
+                    .ok_or_else(|| "channel cdp click requires --selector <CSS>".to_string())?;
+                ChannelRequest::Cdp(CdpOp::ClickSelector {
+                    port: parse_u16_flag(flags, "--port")?,
+                    target_id,
+                    selector: selector.to_string(),
+                })
+            }
+            "set-value" => {
+                let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
+                let selector = flag_val(flags, "--selector").ok_or_else(|| {
+                    "channel cdp set-value requires --selector <CSS>".to_string()
+                })?;
+                let value = flag_val(flags, "--value")
+                    .ok_or_else(|| "channel cdp set-value requires --value <V>".to_string())?;
+                ChannelRequest::Cdp(CdpOp::SetValueSelector {
+                    port: parse_u16_flag(flags, "--port")?,
+                    target_id,
+                    selector: selector.to_string(),
+                    value: value.to_string(),
+                })
+            }
+            other => return Err(format!("unknown channel cdp op '{other}'")),
+        },
+        other => return Err(format!("unknown channel '{other}' (expected sys|excel|cdp)")),
+    };
+    Ok(DaemonRequest::ChannelOp(req))
+}
+
 fn parse_optional_window_target(args: &[String]) -> Result<Option<WindowTarget>, String> {
     if let Some(h) = flag_val(args, "--hwnd") {
         Ok(Some(WindowTarget::Hwnd(parse_hwnd(h)?)))
@@ -94,6 +214,73 @@ fn parse_optional_window_target(args: &[String]) -> Result<Option<WindowTarget>,
         Ok(Some(WindowTarget::TitleContains(t.to_string())))
     } else {
         Ok(None)
+    }
+}
+
+fn parse_roi_flag(args: &[String]) -> Result<Option<Rect>, String> {
+    let Some(raw) = flag_val(args, "--roi") else {
+        return Ok(None);
+    };
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.len() != 4 {
+        return Err(format!("invalid --roi '{raw}' (expected L,T,R,B)"));
+    }
+    let left = parts[0]
+        .trim()
+        .parse::<i32>()
+        .map_err(|e| format!("invalid --roi left '{}': {e}", parts[0]))?;
+    let top = parts[1]
+        .trim()
+        .parse::<i32>()
+        .map_err(|e| format!("invalid --roi top '{}': {e}", parts[1]))?;
+    let right = parts[2]
+        .trim()
+        .parse::<i32>()
+        .map_err(|e| format!("invalid --roi right '{}': {e}", parts[2]))?;
+    let bottom = parts[3]
+        .trim()
+        .parse::<i32>()
+        .map_err(|e| format!("invalid --roi bottom '{}': {e}", parts[3]))?;
+    if right <= left || bottom <= top {
+        return Err(format!(
+            "invalid --roi '{raw}' (right must exceed left and bottom must exceed top)"
+        ));
+    }
+    Ok(Some(Rect {
+        left,
+        top,
+        right,
+        bottom,
+    }))
+}
+
+fn parse_cli_action_kind(rest: &[String]) -> Result<ActionKind, String> {
+    let act_name = flag_val(rest, "--action").ok_or_else(|| {
+        "act requires --action <click|double_click|focus|toggle|set_value>".to_string()
+    })?;
+    match act_name {
+        "click" => Ok(ActionKind::Click),
+        "double_click" => Ok(ActionKind::DoubleClick),
+        "focus" => Ok(ActionKind::Focus),
+        "toggle" => Ok(ActionKind::Toggle),
+        "set_value" => {
+            let t = flag_val(rest, "--text")
+                .ok_or_else(|| "--action set_value requires --text <VALUE>".to_string())?;
+            Ok(ActionKind::SetValue {
+                text: t.to_string(),
+            })
+        }
+        other => Err(format!("unknown --action '{other}'")),
+    }
+}
+
+fn parse_cli_expect(rest: &[String]) -> Option<ExpectCondition> {
+    if has_flag(rest, "--expect-any-change") {
+        Some(ExpectCondition::AnyUiChange)
+    } else {
+        flag_val(rest, "--expect-value").map(|v| ExpectCondition::ValueEquals {
+            expected: v.to_string(),
+        })
     }
 }
 
@@ -268,39 +455,84 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                 limit: parse_usize_flag(rest, "--limit")?,
             },
         }),
-        "act" => {
-            let ref_id = flag_val(rest, "--ref")
-                .ok_or_else(|| "act requires --ref <eN>".to_string())?;
-            let act_name = flag_val(rest, "--action").ok_or_else(|| {
-                "act requires --action <click|double_click|focus|toggle|set_value>".to_string()
+        "inspect-visual" => {
+            let target = parse_optional_window_target(rest)?.ok_or_else(|| {
+                "inspect-visual requires --hwnd <HEX|DEC> or --title <SUBSTR>".to_string()
             })?;
-            let action = match act_name {
-                "click" => ActionKind::Click,
-                "double_click" => ActionKind::DoubleClick,
-                "focus" => ActionKind::Focus,
-                "toggle" => ActionKind::Toggle,
-                "set_value" => {
-                    let t = flag_val(rest, "--text")
-                        .ok_or_else(|| "--action set_value requires --text <VALUE>".to_string())?;
-                    ActionKind::SetValue {
-                        text: t.to_string(),
-                    }
+            let stage = match flag_val(rest, "--stage") {
+                None | Some("v1_ocr") => VisualStage::V1Ocr,
+                Some("v2_som") => VisualStage::V2Som,
+                Some("v4_raw") => VisualStage::V4Raw,
+                Some(other) => {
+                    return Err(format!(
+                        "unknown --stage '{other}' (expected v1_ocr|v2_som|v4_raw)"
+                    ))
                 }
-                other => return Err(format!("unknown --action '{other}'")),
             };
+            let roi = parse_roi_flag(rest)?;
+            let caller_supports_vision =
+                has_flag(rest, "--vision") || has_flag(rest, "--caller-supports-vision");
+            Ok(DaemonRequest::InspectVisual(InspectVisualRequest {
+                target,
+                stage,
+                roi,
+                caller_supports_vision,
+                max_bytes: parse_usize_flag(rest, "--max-bytes")?,
+            }))
+        }
+        "act" => {
+            let action = parse_cli_action_kind(rest)?;
             let settle_ms = parse_u64_flag(rest, "--settle-ms")?;
-            let expect = flag_val(rest, "--expect-value").map(|v| ExpectCondition::ValueEquals {
-                expected: v.to_string(),
-            });
-            Ok(DaemonRequest::Act(ActRequest {
-                ref_id: ref_id.to_string(),
+            let expect = parse_cli_expect(rest);
+            let cap_opt = flag_val(rest, "--capture-id");
+            let mark_opt = flag_val(rest, "--mark-id");
+            if cap_opt.is_some() || mark_opt.is_some() {
+                let capture_id = cap_opt
+                    .ok_or_else(|| "act --mark-id requires --capture-id <CAP_ID>".to_string())?
+                    .to_string();
+                let mark_id = mark_opt
+                    .ok_or_else(|| "act --capture-id requires --mark-id <MARK_ID>".to_string())?
+                    .to_string();
+                Ok(DaemonRequest::VisualAct(VisualActRequest {
+                    capture_id,
+                    mark_id,
+                    action,
+                    idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
+                    settle_ms,
+                    expect,
+                    consent_token: flag_val(rest, "--consent-token").map(|s| s.to_string()),
+                }))
+            } else {
+                let ref_id = flag_val(rest, "--ref")
+                    .ok_or_else(|| "act requires --ref <eN> or (--capture-id & --mark-id)".to_string())?;
+                Ok(DaemonRequest::Act(ActRequest {
+                    ref_id: ref_id.to_string(),
+                    action,
+                    idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
+                    allow_pointer_fallback: has_flag(rest, "--allow-pointer-fallback"),
+                    expect,
+                    settle_ms,
+                    consent_token: flag_val(rest, "--consent-token").map(|s| s.to_string()),
+                    force_pointer: has_flag(rest, "--force-pointer"),
+                }))
+            }
+        }
+        "visual-act" => {
+            let capture_id = flag_val(rest, "--capture-id")
+                .ok_or_else(|| "visual-act requires --capture-id <CAP_ID>".to_string())?
+                .to_string();
+            let mark_id = flag_val(rest, "--mark-id")
+                .ok_or_else(|| "visual-act requires --mark-id <MARK_ID>".to_string())?
+                .to_string();
+            let action = parse_cli_action_kind(rest)?;
+            Ok(DaemonRequest::VisualAct(VisualActRequest {
+                capture_id,
+                mark_id,
                 action,
                 idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
-                allow_pointer_fallback: has_flag(rest, "--allow-pointer-fallback"),
-                expect,
-                settle_ms,
+                settle_ms: parse_u64_flag(rest, "--settle-ms")?,
+                expect: parse_cli_expect(rest),
                 consent_token: flag_val(rest, "--consent-token").map(|s| s.to_string()),
-                force_pointer: has_flag(rest, "--force-pointer"),
             }))
         }
         "batch" => {
@@ -319,6 +551,7 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             parse_batch_json_str(&raw, rest)
         }
         "wait-for" => parse_wait_for_args(rest),
+        "channel" => parse_channel_args(rest),
         "session-control" => {
             let act_str = rest.first().map(|s| s.as_str()).unwrap_or("status");
             let action = match act_str {
@@ -457,8 +690,10 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
         }
         DaemonResponse::SessionStatus(st) => {
             println!(
-                "daemon_pid={} paused={} epoch={} snap={:?} live_refs={} tombstoned={} journal={} takeover={} reason={:?} watched={} profile={}",
+                "daemon_pid={} worker_pid={:?} worker_restarts={} paused={} epoch={} snap={:?} live_refs={} tombstoned={} journal={} takeover={} reason={:?} watched={} profile={}",
                 st.daemon_pid,
+                st.worker_pid,
+                st.worker_restarts,
                 st.paused,
                 st.active_epoch,
                 st.active_snapshot_id,
@@ -472,6 +707,20 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
             );
             0
         }
+        DaemonResponse::InspectVisual(v) => {
+            println!("{}", v.compact_text);
+            0
+        }
+        DaemonResponse::ChannelOp(c) => {
+            println!("{}", c.summary);
+            if !c.data.is_null() {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&c.data).unwrap_or_default()
+                );
+            }
+            if c.ok { 0 } else { 1 }
+        }
         DaemonResponse::Error(e) => {
             eprintln!("[error] {e}");
             1
@@ -483,6 +732,14 @@ fn main() {
     win::init_process_dpi();
 
     let args: Vec<String> = env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--worker-mode") {
+        if let Err(e) = worker::run_worker_stdio() {
+            eprintln!("[wp-worker-mode] fatal: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if args.len() <= 1 || has_flag(&args, "--help") || has_flag(&args, "-h") {
         print_help();
         return;
@@ -531,7 +788,16 @@ fn main() {
                 }
             }
         }
-        "desktop-list" | "observe" | "query" | "act" | "batch" | "wait-for" | "session-control" => {
+        "desktop-list"
+        | "observe"
+        | "query"
+        | "inspect-visual"
+        | "act"
+        | "visual-act"
+        | "batch"
+        | "wait-for"
+        | "channel"
+        | "session-control" => {
             let req = match parse_rpc_subcommand(sub, rest) {
                 Ok(r) => r,
                 Err(msg) => {
@@ -709,5 +975,121 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[test]
+    fn cli_channel_subcommand_parsing() {
+        let sys_req = parse_rpc_subcommand(
+            "channel",
+            &vec_args(&["sys", "tail", "--path", "app.log", "--max-bytes", "512"]),
+        )
+        .unwrap();
+        assert!(matches!(
+            sys_req,
+            DaemonRequest::ChannelOp(ChannelRequest::Sys(SysOp::ReadFileTail { .. }))
+        ));
+
+        let xl_req = parse_rpc_subcommand(
+            "channel",
+            &vec_args(&["excel", "write-cell", "--sheet", "S1", "--cell", "B2", "--value", "42"]),
+        )
+        .unwrap();
+        assert!(matches!(
+            xl_req,
+            DaemonRequest::ChannelOp(ChannelRequest::Excel(ExcelOp::WriteCell { .. }))
+        ));
+
+        let cdp_req = parse_rpc_subcommand(
+            "channel",
+            &vec_args(&["cdp", "click", "--port", "9222", "--target", "first", "--selector", "#btn"]),
+        )
+        .unwrap();
+        assert!(matches!(
+            cdp_req,
+            DaemonRequest::ChannelOp(ChannelRequest::Cdp(CdpOp::ClickSelector { .. }))
+        ));
+    }
+
+    #[test]
+    fn cli_inspect_visual_and_visual_act_parsing() {
+        let vis = parse_rpc_subcommand(
+            "inspect-visual",
+            &vec_args(&[
+                "--hwnd",
+                "0x100",
+                "--stage",
+                "v2_som",
+                "--roi",
+                "10,20,310,220",
+                "--vision",
+                "--max-bytes",
+                "1500",
+            ]),
+        )
+        .unwrap();
+        match vis {
+            DaemonRequest::InspectVisual(r) => {
+                assert_eq!(r.target, WindowTarget::Hwnd(0x100));
+                assert_eq!(r.stage, VisualStage::V2Som);
+                assert_eq!(
+                    r.roi,
+                    Some(Rect {
+                        left: 10,
+                        top: 20,
+                        right: 310,
+                        bottom: 220
+                    })
+                );
+                assert!(r.caller_supports_vision);
+                assert_eq!(r.max_bytes, Some(1500));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let va = parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--capture-id",
+                "cap_1_100",
+                "--mark-id",
+                "v3",
+                "--action",
+                "click",
+                "--expect-any-change",
+                "--consent-token",
+                "cap_1_100:v3:click",
+            ]),
+        )
+        .unwrap();
+        match va {
+            DaemonRequest::VisualAct(r) => {
+                assert_eq!(r.capture_id, "cap_1_100");
+                assert_eq!(r.mark_id, "v3");
+                assert_eq!(r.action, ActionKind::Click);
+                assert_eq!(r.expect, Some(ExpectCondition::AnyUiChange));
+                assert_eq!(r.consent_token.as_deref(), Some("cap_1_100:v3:click"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let va2 = parse_rpc_subcommand(
+            "visual-act",
+            &vec_args(&[
+                "--capture-id",
+                "cap_2_100",
+                "--mark-id",
+                "v1",
+                "--action",
+                "toggle",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            va2,
+            DaemonRequest::VisualAct(VisualActRequest {
+                action: ActionKind::Toggle,
+                ..
+            })
+        ));
     }
 }

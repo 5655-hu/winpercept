@@ -5,18 +5,28 @@ use std::sync::Mutex;
 use wp_core::evidence::Evidence;
 use wp_core::policy::PolicyProfile;
 use wp_core::protocol::{
-    ActionKind, BatchRequest, BatchStep, EffectWitness, ExpectCondition, QueryFilter, RawNode,
-    Rect, WaitCondition, WaitForRequest, WitnessConfidence,
+    ActionKind, BatchRequest, BatchStep, ChannelKind, ChannelResponse, EffectWitness,
+    ExpectCondition, InspectVisualRequest, QueryFilter, RawNode, Rect, VisualActRequest,
+    VisualActionRequest, VisualCaptureData, VisualCaptureRequest, WaitCondition, WaitForRequest,
+    WitnessConfidence,
 };
+use wp_core::visual::{VisualMark, VisualStage};
 
 struct MockState {
     windows: Vec<WindowSummary>,
     tree: RawNode,
     execute_calls: AtomicUsize,
     walk_calls: AtomicUsize,
+    capture_calls: AtomicUsize,
+    visual_exec_calls: AtomicUsize,
     fail_second_click: bool,
     fail_with_secret_error: bool,
     expect_unmet: bool,
+    fail_walk_opaque: bool,
+    visual_expect_unmet: bool,
+    last_capture_req: Option<VisualCaptureRequest>,
+    last_visual_action_req: Option<VisualActionRequest>,
+    visual_marks_override: Option<Vec<VisualMark>>,
 }
 
 struct MockWorker {
@@ -26,7 +36,7 @@ struct MockWorker {
 
 impl WorkerClient for MockWorker {
     fn execute(&self, req: WorkerRequest, _timeout: Duration) -> WorkerResponse {
-        let st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap();
         match req {
             WorkerRequest::ListWindows => WorkerResponse::Windows {
                 windows: st.windows.clone(),
@@ -53,6 +63,12 @@ impl WorkerClient for MockWorker {
             },
             WorkerRequest::WalkWindow { target, .. } => {
                 st.walk_calls.fetch_add(1, Ordering::SeqCst);
+                if st.fail_walk_opaque {
+                    return WorkerResponse::Error(WpError::new(
+                        ErrorCode::WindowNotFound,
+                        "opaque window UIA unavailable",
+                    ));
+                }
                 let win = match target {
                     WindowTarget::Hwnd(h) => st.windows.iter().find(|w| w.hwnd == h).cloned(),
                     WindowTarget::TitleContains(s) => st
@@ -137,6 +153,112 @@ impl WorkerClient for MockWorker {
                 max_drift_x: 0,
                 max_drift_y: 0,
             },
+            WorkerRequest::Ping => WorkerResponse::Pong {
+                pid: std::process::id(),
+            },
+            WorkerRequest::CaptureVisual(cap_req) => {
+                st.capture_calls.fetch_add(1, Ordering::SeqCst);
+                st.last_capture_req = Some(cap_req.clone());
+                let marks = st.visual_marks_override.clone().unwrap_or_else(|| {
+                    vec![
+                        VisualMark {
+                            id: "v1".into(),
+                            text: "Submit sk-test1234567890abcdefghijklmnop".into(),
+                            rect: Rect {
+                                left: 40,
+                                top: 80,
+                                right: 160,
+                                bottom: 120,
+                            },
+                            dhash: 0xAA01,
+                            source: Some("ocr".into()),
+                            confidence: Some(0.9),
+                        },
+                        VisualMark {
+                            id: "v2".into(),
+                            text: "Delete".into(),
+                            rect: Rect {
+                                left: 180,
+                                top: 80,
+                                right: 280,
+                                bottom: 120,
+                            },
+                            dhash: 0xBB02,
+                            source: Some("ocr".into()),
+                            confidence: Some(0.9),
+                        },
+                    ]
+                });
+                let (image_b64, image_mime) = if cap_req.stage.is_image_stage() {
+                    (Some("iVBORw0KGgo=".into()), Some("image/png".into()))
+                } else {
+                    (None, None)
+                };
+                WorkerResponse::VisualCaptured(VisualCaptureData {
+                    hwnd: cap_req.hwnd,
+                    stage: cap_req.stage,
+                    dpi: 96,
+                    roi_phys: cap_req.roi.unwrap_or(Rect {
+                        left: 0,
+                        top: 0,
+                        right: 800,
+                        bottom: 600,
+                    }),
+                    win_rect: Some(Rect {
+                        left: 0,
+                        top: 0,
+                        right: 800,
+                        bottom: 600,
+                    }),
+                    roi_dhash: 0x1234_5678_9ABC_DEF0,
+                    marks,
+                    image_b64,
+                    image_mime,
+                    elapsed_ms: 4.2,
+                })
+            }
+            WorkerRequest::ExecuteVisualAction(va_req) => {
+                st.visual_exec_calls.fetch_add(1, Ordering::SeqCst);
+                st.last_visual_action_req = Some(va_req);
+                if st.visual_expect_unmet {
+                    return WorkerResponse::ActionExecuted {
+                        channel: "visual_pointer".into(),
+                        verified_by_readback: false,
+                        detail: "expect_unmet".into(),
+                        witness: Some(EffectWitness {
+                            verified: false,
+                            confidence: WitnessConfidence::None,
+                            signals: vec!["expect_unmet".into()],
+                            settle_elapsed_ms: 50,
+                        }),
+                    };
+                }
+                WorkerResponse::ActionExecuted {
+                    channel: "visual_pointer".into(),
+                    verified_by_readback: true,
+                    detail: "visual click ok".into(),
+                    witness: Some(EffectWitness {
+                        verified: true,
+                        confidence: WitnessConfidence::LowVisualOnly,
+                        signals: vec!["roi_dhash_changed".into()],
+                        settle_elapsed_ms: 48,
+                    }),
+                }
+            }
+            WorkerRequest::Channel { req: ch_req } => {
+                let channel = match &ch_req {
+                    ChannelRequest::Sys(_) => ChannelKind::Sys,
+                    ChannelRequest::Excel(_) => ChannelKind::ExcelCom,
+                    ChannelRequest::Cdp(_) => ChannelKind::Cdp,
+                };
+                WorkerResponse::Channel(ChannelResponse {
+                    channel,
+                    ok: true,
+                    summary: "mock channel ok sk-test1234567890abcdefghijklmnop".into(),
+                    data: serde_json::json!({ "ok": true }),
+                    elapsed_ms: 1.5,
+                })
+            }
         }
     }
 }
@@ -206,9 +328,16 @@ fn sample_state() -> Arc<Mutex<MockState>> {
         tree: root,
         execute_calls: AtomicUsize::new(0),
         walk_calls: AtomicUsize::new(0),
+        capture_calls: AtomicUsize::new(0),
+        visual_exec_calls: AtomicUsize::new(0),
         fail_second_click: false,
         fail_with_secret_error: false,
         expect_unmet: false,
+        fail_walk_opaque: false,
+        visual_expect_unmet: false,
+        last_capture_req: None,
+        last_visual_action_req: None,
+        visual_marks_override: None,
     }))
 }
 
@@ -538,4 +667,387 @@ fn daemon_wait_for_control_appear_sleeps_on_condvar_without_75ms_walk_spam() {
     };
     assert!(!wf.satisfied);
     assert_eq!(st.lock().unwrap().walk_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn daemon_inspect_visual_downgrade_password_rects_and_budget() {
+    let st = sample_state();
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+
+    // V2Som with caller_supports_vision=false must downgrade to V1Ocr, keep RefRegistry clean,
+    // collect fresh L1 password rects, scrub secrets in marks, and honor max_bytes.
+    let DaemonResponse::InspectVisual(vis) = eng.handle(DaemonRequest::InspectVisual(
+        InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x100),
+            stage: VisualStage::V2Som,
+            roi: None,
+            caller_supports_vision: false,
+            max_bytes: Some(90),
+        },
+    )) else {
+        panic!("expected InspectVisual");
+    };
+    assert_eq!(vis.stage, VisualStage::V1Ocr);
+    assert!(vis.image_b64.is_none());
+    assert!(vis.image_mime.is_none());
+    assert_eq!(eng.registry().live_count(), 0);
+    assert!(vis.bytes_used <= 90);
+    assert_eq!(vis.compact_text.len(), vis.bytes_used);
+    assert!(!vis.marks[0].text.contains("sk-test"));
+    assert!(vis.marks[0].text.contains("[REDACTED:SECRET]"));
+    assert_eq!(
+        st.lock().unwrap().last_capture_req.as_ref().unwrap().password_rects.len(),
+        1
+    );
+
+    // Opaque window where UIA walk fails still falls back cleanly with empty password_rects.
+    st.lock().unwrap().fail_walk_opaque = true;
+    let DaemonResponse::InspectVisual(vis2) = eng.handle(DaemonRequest::InspectVisual(
+        InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x100),
+            stage: VisualStage::V1Ocr,
+            roi: None,
+            caller_supports_vision: false,
+            max_bytes: None,
+        },
+    )) else {
+        panic!("expected InspectVisual");
+    };
+    assert_eq!(vis2.stage, VisualStage::V1Ocr);
+    assert!(
+        st.lock()
+            .unwrap()
+            .last_capture_req
+            .as_ref()
+            .unwrap()
+            .password_rects
+            .is_empty()
+    );
+}
+
+#[test]
+fn daemon_visual_circuit_breaker_trips_and_resets_on_verified_act_and_resume() {
+    let st = sample_state();
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+
+    let mut last_cap = String::new();
+    for _ in 0..3 {
+        let DaemonResponse::InspectVisual(v) = eng.handle(DaemonRequest::InspectVisual(
+            InspectVisualRequest {
+                target: WindowTarget::Hwnd(0x100),
+                stage: VisualStage::V2Som,
+                roi: None,
+                caller_supports_vision: true,
+                max_bytes: None,
+            },
+        )) else {
+            panic!("expected V2Som");
+        };
+        assert_eq!(v.stage, VisualStage::V2Som);
+        assert!(v.image_b64.is_some());
+        last_cap = v.capture_id;
+    }
+
+    // 4th consecutive image call trips VisualCircuitOpen BEFORE invoking CaptureVisual.
+    let DaemonResponse::Error(err) = eng.handle(DaemonRequest::InspectVisual(
+        InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x100),
+            stage: VisualStage::V2Som,
+            roi: None,
+            caller_supports_vision: true,
+            max_bytes: None,
+        },
+    )) else {
+        panic!("expected VisualCircuitOpen");
+    };
+    assert_eq!(err.code, ErrorCode::VisualCircuitOpen);
+    assert_eq!(st.lock().unwrap().capture_calls.load(Ordering::SeqCst), 3);
+
+    // Verified visual_act resets the breaker so V2Som succeeds again.
+    let DaemonResponse::Act(act_ok) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: last_cap,
+        mark_id: "v1".into(),
+        action: ActionKind::Click,
+        idempotency_key: None,
+        settle_ms: None,
+        expect: Some(ExpectCondition::AnyUiChange),
+        consent_token: None,
+    })) else {
+        panic!("expected Act");
+    };
+    assert_eq!(act_ok.status, ActionStatus::Verified);
+
+    let DaemonResponse::InspectVisual(v4) = eng.handle(DaemonRequest::InspectVisual(
+        InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x100),
+            stage: VisualStage::V2Som,
+            roi: None,
+            caller_supports_vision: true,
+            max_bytes: None,
+        },
+    )) else {
+        panic!("expected V2Som after breaker reset");
+    };
+
+    // Resume invalidates active visual capture_id and resets breaker.
+    let DaemonResponse::SessionStatus(_) = eng.handle(DaemonRequest::SessionControl {
+        action: SessionAction::Resume,
+    }) else {
+        panic!("expected SessionStatus");
+    };
+    let DaemonResponse::Error(stale) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: v4.capture_id,
+        mark_id: "v1".into(),
+        action: ActionKind::Click,
+        idempotency_key: None,
+        settle_ms: None,
+        expect: None,
+        consent_token: None,
+    })) else {
+        panic!("expected CaptureStale after Resume");
+    };
+    assert_eq!(stale.code, ErrorCode::CaptureStale);
+}
+
+#[test]
+fn daemon_visual_act_one_use_consent_and_idempotency() {
+    let st = sample_state();
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+
+    let DaemonResponse::InspectVisual(vis) = eng.handle(DaemonRequest::InspectVisual(
+        InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x100),
+            stage: VisualStage::V2Som,
+            roi: None,
+            caller_supports_vision: true,
+            max_bytes: None,
+        },
+    )) else {
+        panic!("expected InspectVisual");
+    };
+
+    // Destructive mark ("Delete") requires consent_token BEFORE consuming capture_id.
+    let DaemonResponse::Act(refused) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: vis.capture_id.clone(),
+        mark_id: "v2".into(),
+        action: ActionKind::Click,
+        idempotency_key: Some("va-key-1".into()),
+        settle_ms: None,
+        expect: None,
+        consent_token: None,
+    })) else {
+        panic!("expected Act refusal");
+    };
+    assert_eq!(refused.status, ActionStatus::Refused);
+    let cerr = refused.error.as_ref().unwrap();
+    assert_eq!(cerr.code, ErrorCode::ConsentRequired);
+    let expected_tok = format!("{}:v2:click", vis.capture_id);
+    assert_eq!(
+        cerr.details.as_deref(),
+        Some(format!("expected_consent_token={expected_tok}").as_str())
+    );
+    assert_eq!(st.lock().unwrap().visual_exec_calls.load(Ordering::SeqCst), 0);
+
+    // Same capture_id still usable with valid consent_token!
+    let DaemonResponse::Act(ok) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: vis.capture_id.clone(),
+        mark_id: "v2".into(),
+        action: ActionKind::Click,
+        idempotency_key: Some("va-key-1".into()),
+        settle_ms: None,
+        expect: None,
+        consent_token: Some(expected_tok),
+    })) else {
+        panic!("expected Act verified");
+    };
+    assert_eq!(ok.status, ActionStatus::Verified);
+    assert_eq!(
+        st.lock()
+            .unwrap()
+            .last_visual_action_req
+            .as_ref()
+            .unwrap()
+            .expected_win_rect,
+        Some(Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600
+        })
+    );
+
+    // One-use capture_id replay without idempotency_key fails with CaptureStale.
+    let DaemonResponse::Error(stale) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: vis.capture_id.clone(),
+        mark_id: "v1".into(),
+        action: ActionKind::Click,
+        idempotency_key: None,
+        settle_ms: None,
+        expect: None,
+        consent_token: None,
+    })) else {
+        panic!("expected CaptureStale");
+    };
+    assert_eq!(stale.code, ErrorCode::CaptureStale);
+
+    // Idempotency replay returns cached receipt without executing worker again.
+    let DaemonResponse::Act(replay) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: vis.capture_id.clone(),
+        mark_id: "v2".into(),
+        action: ActionKind::Click,
+        idempotency_key: Some("va-key-1".into()),
+        settle_ms: None,
+        expect: None,
+        consent_token: None,
+    })) else {
+        panic!("expected IdempotentReplay");
+    };
+    assert_eq!(replay.status, ActionStatus::IdempotentReplay);
+    assert_eq!(st.lock().unwrap().visual_exec_calls.load(Ordering::SeqCst), 1);
+
+    // Idempotency key conflict with different payload returns IdempotencyKeyConflict.
+    let DaemonResponse::Error(conflict) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: vis.capture_id,
+        mark_id: "v1".into(),
+        action: ActionKind::Click,
+        idempotency_key: Some("va-key-1".into()),
+        settle_ms: None,
+        expect: None,
+        consent_token: None,
+    })) else {
+        panic!("expected IdempotencyKeyConflict");
+    };
+    assert_eq!(conflict.code, ErrorCode::IdempotencyKeyConflict);
+}
+
+#[test]
+fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
+    let st = sample_state();
+    let (mut eng_ro, _) = make_engine(Arc::clone(&st), PolicyProfile::Readonly);
+
+    // Read-only sys op allowed under Readonly and summary secrets are scrubbed.
+    let DaemonResponse::ChannelOp(ok_ro) =
+        eng_ro.handle(DaemonRequest::ChannelOp(ChannelRequest::Sys(
+            SysOp::ListProcesses,
+        )))
+    else {
+        panic!("expected ChannelOp");
+    };
+    assert!(ok_ro.ok);
+    assert!(!ok_ro.summary.contains("sk-test1234567890abcdefghijklmnop"));
+    assert!(ok_ro.summary.contains("[REDACTED:SECRET]"));
+
+    // Mutating channel op denied under Readonly.
+    let DaemonResponse::Error(ro_err) =
+        eng_ro.handle(DaemonRequest::ChannelOp(ChannelRequest::Sys(
+            SysOp::SetClipboardText {
+                text: "hello".into(),
+            },
+        )))
+    else {
+        panic!("expected PolicyDenied");
+    };
+    assert_eq!(ro_err.code, ErrorCode::PolicyDenied);
+
+    // Mutating channel op blocked during takeover freeze, allowed after Resume.
+    let (mut eng, tk) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+    tk.trigger_kill_switch();
+    let DaemonResponse::Error(tk_err) =
+        eng.handle(DaemonRequest::ChannelOp(ChannelRequest::Cdp(
+            CdpOp::ClickSelector {
+                port: Some(9222),
+                target_id: "first".into(),
+                selector: "#submit".into(),
+            },
+        )))
+    else {
+        panic!("expected UserTakeoverActive");
+    };
+    assert_eq!(tk_err.code, ErrorCode::UserTakeoverActive);
+
+    let _ = eng.handle(DaemonRequest::SessionControl {
+        action: SessionAction::Resume,
+    });
+    let DaemonResponse::ChannelOp(cdp_ok) =
+        eng.handle(DaemonRequest::ChannelOp(ChannelRequest::Cdp(
+            CdpOp::ClickSelector {
+                port: Some(9222),
+                target_id: "first".into(),
+                selector: "#submit".into(),
+            },
+        )))
+    else {
+        panic!("expected ChannelOp after Resume");
+    };
+    assert!(cdp_ok.ok);
+    assert_eq!(cdp_ok.channel, ChannelKind::Cdp);
+}
+
+#[test]
+fn daemon_inspect_visual_propagates_policy_and_privacy_errors_on_uncached_hwnd() {
+    let st = sample_state();
+    {
+        let mut g = st.lock().unwrap();
+        g.windows.push(WindowSummary {
+            hwnd: 0x300,
+            pid: 30,
+            process_name: "notepad.exe".into(),
+            title: "Registry Editor".into(),
+            class_name: "Win".into(),
+            dpi: 96,
+            awareness: "PM_AWARE".into(),
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 600,
+                bottom: 400,
+            },
+        });
+        g.windows.push(WindowSummary {
+            hwnd: 0x400,
+            pid: 40,
+            process_name: "".into(),
+            title: "KeePass".into(),
+            class_name: "Win".into(),
+            dpi: 96,
+            awareness: "PM_AWARE".into(),
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 600,
+                bottom: 400,
+            },
+        });
+    }
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+
+    // Uncached hwnd with benign process_name but Tier-3 title must fail closed with PolicyDenied.
+    let DaemonResponse::Error(pol_err) = eng.handle(DaemonRequest::InspectVisual(
+        InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x300),
+            stage: VisualStage::V2Som,
+            roi: None,
+            caller_supports_vision: true,
+            max_bytes: None,
+        },
+    )) else {
+        panic!("expected PolicyDenied for uncached Registry Editor title");
+    };
+    assert_eq!(pol_err.code, ErrorCode::PolicyDenied);
+    assert_eq!(st.lock().unwrap().capture_calls.load(Ordering::SeqCst), 0);
+
+    // Uncached hwnd with empty process_name but privacy-app title must fail closed with PrivacyAppBlocked.
+    let DaemonResponse::Error(priv_err) = eng.handle(DaemonRequest::InspectVisual(
+        InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x400),
+            stage: VisualStage::V1Ocr,
+            roi: None,
+            caller_supports_vision: false,
+            max_bytes: None,
+        },
+    )) else {
+        panic!("expected PrivacyAppBlocked for uncached KeePass title");
+    };
+    assert_eq!(priv_err.code, ErrorCode::PrivacyAppBlocked);
+    assert_eq!(st.lock().unwrap().capture_calls.load(Ordering::SeqCst), 0);
 }

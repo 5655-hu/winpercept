@@ -41,6 +41,13 @@ pub enum ErrorCode {
     PolicyDenied,
     ConsentRequired,
     PrivacyAppBlocked,
+    // Phase 3 multi-channel, visual fallback, and killable worker error codes:
+    ExcelEditMode,
+    ExcelUnavailable,
+    CdpUnavailable,
+    VisualCircuitOpen,
+    CaptureStale,
+    WorkerCrashed,
 }
 
 impl ErrorCode {
@@ -57,14 +64,18 @@ impl ErrorCode {
             | Self::DestructiveRebindForbidden
             | Self::IdempotencyKeyConflict
             | Self::ControlDisabled
-            | Self::ControlReadOnly => ErrorDisposition::InspectBeforeRetry,
-            Self::WorkerTimeout => ErrorDisposition::SafeRetry,
+            | Self::ControlReadOnly
+            | Self::ExcelEditMode
+            | Self::ExcelUnavailable
+            | Self::CdpUnavailable => ErrorDisposition::InspectBeforeRetry,
+            Self::WorkerTimeout | Self::WorkerCrashed => ErrorDisposition::SafeRetry,
             Self::UipiAccessDenied
             | Self::PolicyDenied
             | Self::ConsentRequired
-            | Self::PrivacyAppBlocked => ErrorDisposition::NeedUserApproval,
+            | Self::PrivacyAppBlocked
+            | Self::VisualCircuitOpen => ErrorDisposition::NeedUserApproval,
             Self::UserTakeoverActive => ErrorDisposition::UserTakeover,
-            Self::ActionUnsupported => ErrorDisposition::FallbackVisual,
+            Self::ActionUnsupported | Self::CaptureStale => ErrorDisposition::FallbackVisual,
             Self::InvalidRequest | Self::InternalError => ErrorDisposition::Fatal,
         }
     }

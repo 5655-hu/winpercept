@@ -1145,6 +1145,8 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         last_freeze_latency_ms: Some(12.5),
         watched_hwnds: 1,
         policy_profile: "standard".into(),
+        worker_pid: Some(4343),
+        worker_restarts: 1,
     };
     let back_st: SessionStatus = serde_json::from_str(&serde_json::to_string(&status).unwrap()).unwrap();
     assert_eq!(back_st.policy_profile, "standard");
@@ -1251,4 +1253,665 @@ fn journal_request_hash_covers_phase2_fields_and_reverse_collision() {
         Ok(BatchJournalCheck::Proceed | BatchJournalCheck::Replay(_)) => panic!("expected conflict"),
     };
     assert_eq!(err.code, ErrorCode::IdempotencyKeyConflict);
+}
+
+// --- Phase 3 Contract Tests ---
+
+#[test]
+fn phase3_error_dispositions_and_protocol_frames_roundtrip() {
+    use wp_core::protocol::{
+        CdpOp, ChannelKind, ChannelRequest, ChannelResponse, ExcelOp, InspectVisualReceipt,
+        InspectVisualRequest, SysOp, WorkerFrame, WorkerReplyFrame,
+    };
+    use wp_core::visual::{VisualMark, VisualStage};
+
+    assert_eq!(
+        ErrorCode::ExcelEditMode.default_disposition(),
+        ErrorDisposition::InspectBeforeRetry
+    );
+    assert_eq!(
+        ErrorCode::ExcelUnavailable.default_disposition(),
+        ErrorDisposition::InspectBeforeRetry
+    );
+    assert_eq!(
+        ErrorCode::CdpUnavailable.default_disposition(),
+        ErrorDisposition::InspectBeforeRetry
+    );
+    assert_eq!(
+        ErrorCode::VisualCircuitOpen.default_disposition(),
+        ErrorDisposition::NeedUserApproval
+    );
+    assert_eq!(
+        ErrorCode::CaptureStale.default_disposition(),
+        ErrorDisposition::FallbackVisual
+    );
+    assert_eq!(
+        ErrorCode::WorkerCrashed.default_disposition(),
+        ErrorDisposition::SafeRetry
+    );
+
+    let frame = WorkerFrame::Request {
+        id: 7,
+        req: WorkerRequest::Ping,
+    };
+    let fjson = serde_json::to_string(&frame).unwrap();
+    let fback: WorkerFrame = serde_json::from_str(&fjson).unwrap();
+    assert!(matches!(fback, WorkerFrame::Request { id: 7, req: WorkerRequest::Ping }));
+
+    let takeover_frame = WorkerFrame::SetTakeover { frozen: true };
+    let tback: WorkerFrame =
+        serde_json::from_str(&serde_json::to_string(&takeover_frame).unwrap()).unwrap();
+    assert!(matches!(tback, WorkerFrame::SetTakeover { frozen: true }));
+
+    let reply = WorkerReplyFrame {
+        id: 7,
+        resp: WorkerResponse::Pong { pid: 9911 },
+    };
+    let rback: WorkerReplyFrame =
+        serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
+    assert_eq!(rback.id, 7);
+    assert!(matches!(rback.resp, WorkerResponse::Pong { pid: 9911 }));
+
+    let ch_sys = ChannelRequest::Sys(SysOp::ReadFileTail {
+        path: "app.log".into(),
+        max_bytes: Some(2048),
+    });
+    let ch_excel = ChannelRequest::Excel(ExcelOp::ReadRange {
+        sheet: Some("Sheet1".into()),
+        range: "A1:C10".into(),
+    });
+    let ch_cdp = ChannelRequest::Cdp(CdpOp::ListTargets { port: Some(9222) });
+    for c in [ch_sys, ch_excel, ch_cdp] {
+        let dreq = DaemonRequest::ChannelOp(c);
+        let back: DaemonRequest =
+            serde_json::from_str(&serde_json::to_string(&dreq).unwrap()).unwrap();
+        assert!(matches!(back, DaemonRequest::ChannelOp(_)));
+    }
+
+    let cresp = ChannelResponse {
+        channel: ChannelKind::ExcelCom,
+        ok: true,
+        summary: "read 3x10".into(),
+        data: serde_json::json!({"rows": 10}),
+        elapsed_ms: 4.5,
+    };
+    let cback: ChannelResponse =
+        serde_json::from_str(&serde_json::to_string(&cresp).unwrap()).unwrap();
+    assert_eq!(cback.channel, ChannelKind::ExcelCom);
+
+    let vreq = DaemonRequest::InspectVisual(InspectVisualRequest {
+        target: WindowTarget::Hwnd(0x222),
+        stage: VisualStage::V1Ocr,
+        roi: None,
+        caller_supports_vision: false,
+        max_bytes: Some(2048),
+    });
+    let vback: DaemonRequest =
+        serde_json::from_str(&serde_json::to_string(&vreq).unwrap()).unwrap();
+    assert!(matches!(vback, DaemonRequest::InspectVisual(_)));
+
+    let vrec = InspectVisualReceipt {
+        capture_id: "cap_1_222".into(),
+        hwnd: 0x222,
+        stage: VisualStage::V1Ocr,
+        dpi: 144,
+        roi: Rect {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 300,
+        },
+        marks: vec![VisualMark {
+            id: "v1".into(),
+            text: "Confirm".into(),
+            rect: Rect {
+                left: 10,
+                top: 20,
+                right: 90,
+                bottom: 50,
+            },
+            dhash: 0x1234,
+            source: Some("ocr".into()),
+            confidence: Some(0.98),
+        }],
+        compact_text: "v1 \"Confirm\"".into(),
+        image_b64: None,
+        image_mime: None,
+        bytes_used: 12,
+        elapsed_ms: 15.0,
+    };
+    let vrec_back: InspectVisualReceipt =
+        serde_json::from_str(&serde_json::to_string(&vrec).unwrap()).unwrap();
+    assert_eq!(vrec_back.capture_id, "cap_1_222");
+}
+
+#[test]
+fn visual_capture_store_enforces_one_use_ttl_hwnd_and_dhash() {
+    use wp_core::visual::{compute_dhash_from_luma, VisualCaptureStore, VisualMark, VisualStage};
+
+    let mut luma_a = vec![0u8; 36 * 32];
+    for y in 0..32 {
+        for x in 0..36 {
+            luma_a[y * 36 + x] = (x * 7) as u8;
+        }
+    }
+    let hash_a = compute_dhash_from_luma(&luma_a, 36, 32);
+
+    // Inverted gradient -> completely different dHash (>4 bits)
+    let luma_b: Vec<u8> = luma_a.iter().map(|v| 255 - *v).collect();
+    let hash_b = compute_dhash_from_luma(&luma_b, 36, 32);
+    assert_ne!(hash_a, hash_b);
+
+    let mut store = VisualCaptureStore::with_limits(4, 5000, 4);
+    let cap = store.mint_capture(
+        0x100,
+        VisualStage::V1Ocr,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 300,
+        },
+        hash_a,
+        96,
+        1000,
+        vec![VisualMark {
+            id: "v1".into(),
+            text: "Key sk-test1234567890abcdefghijklmnop".into(),
+            rect: Rect {
+                left: 10,
+                top: 10,
+                right: 100,
+                bottom: 40,
+            },
+            dhash: hash_a,
+            source: Some("ocr".into()),
+            confidence: None,
+        }],
+    );
+    // Redacted on mint
+    assert!(!cap.marks[0].text.contains("sk-test"));
+    assert!(cap.marks[0].text.contains("[REDACTED:SECRET]"));
+
+    // Valid resolve within TTL & matching dHash
+    assert!(store
+        .resolve_mark(&cap.capture_id, "v1", Some(0x100), 1200, Some(hash_a))
+        .is_ok());
+
+    // Wrong HWND -> CaptureStale
+    assert_eq!(
+        store
+            .resolve_mark(&cap.capture_id, "v1", Some(0x999), 1200, Some(hash_a))
+            .unwrap_err()
+            .code,
+        ErrorCode::CaptureStale
+    );
+
+    // Expired TTL -> CaptureStale
+    assert_eq!(
+        store
+            .resolve_mark(&cap.capture_id, "v1", Some(0x100), 7000, Some(hash_a))
+            .unwrap_err()
+            .code,
+        ErrorCode::CaptureStale
+    );
+
+    // Mutated dHash -> CaptureStale
+    assert_eq!(
+        store
+            .resolve_mark(&cap.capture_id, "v1", Some(0x100), 1200, Some(hash_b))
+            .unwrap_err()
+            .code,
+        ErrorCode::CaptureStale
+    );
+
+    // One-use consume blocks replay
+    store.consume_capture(&cap.capture_id).unwrap();
+    assert_eq!(
+        store
+            .resolve_mark(&cap.capture_id, "v1", Some(0x100), 1200, Some(hash_a))
+            .unwrap_err()
+            .code,
+        ErrorCode::CaptureStale
+    );
+}
+
+#[test]
+fn visual_circuit_breaker_trips_at_3_image_calls_and_resets_on_effect() {
+    use wp_core::visual::{nms_dedup, resize_dims_max_edge, CandidateBox, VisualCircuitBreaker, VisualStage};
+
+    let mut cb = VisualCircuitBreaker::new(3);
+    // V1Ocr (0 image tokens) never trips the image circuit breaker
+    for _ in 0..5 {
+        cb.check_allowed(0x10, VisualStage::V1Ocr).unwrap();
+        cb.record_call(0x10, VisualStage::V1Ocr);
+    }
+    assert_eq!(cb.consecutive_count(0x10), 0);
+
+    // V2Som / V4Raw allow 3 calls, then trip on 4th
+    for _ in 0..3 {
+        cb.check_allowed(0x10, VisualStage::V2Som).unwrap();
+        cb.record_call(0x10, VisualStage::V2Som);
+    }
+    let err = cb.check_allowed(0x10, VisualStage::V4Raw).unwrap_err();
+    assert_eq!(err.code, ErrorCode::VisualCircuitOpen);
+    assert_eq!(err.disposition, ErrorDisposition::NeedUserApproval);
+    assert_eq!(cb.total_trips(), 1);
+
+    // Verified EffectWitness resets counter
+    cb.record_verified_effect(0x10);
+    assert_eq!(cb.consecutive_count(0x10), 0);
+    cb.check_allowed(0x10, VisualStage::V2Som).unwrap();
+
+    // NMS dedup merges overlapping boxes and caps at max_marks
+    let cands = vec![
+        CandidateBox {
+            rect: Rect { left: 10, top: 10, right: 110, bottom: 50 },
+            text: "A".into(),
+            source: "ocr".into(),
+            score: 0.9,
+        },
+        CandidateBox {
+            rect: Rect { left: 12, top: 12, right: 112, bottom: 52 },
+            text: "".into(),
+            source: "cv".into(),
+            score: 0.5,
+        },
+        CandidateBox {
+            rect: Rect { left: 200, top: 10, right: 300, bottom: 50 },
+            text: "B".into(),
+            source: "uia".into(),
+            score: 0.8,
+        },
+    ];
+    let kept = nms_dedup(cands, 0.60, 25);
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0].text, "A");
+    assert_eq!(kept[1].text, "B");
+
+    let (w, h, scale) = resize_dims_max_edge(2048, 1024, 1024);
+    assert_eq!((w, h), (1024, 512));
+    assert!((scale - 0.5).abs() < 1e-6);
+}
+
+// --- Phase 3 (M1) Contract Tests ---
+
+#[test]
+fn visual_act_hash_ignores_key_and_consent_and_conflicts_on_diff_payload() {
+    use wp_core::protocol::{ExpectCondition, VisualActRequest};
+
+    let base = VisualActRequest {
+        capture_id: "cap_1_100".into(),
+        mark_id: "v1".into(),
+        action: ActionKind::Click,
+        idempotency_key: Some("vis-key-1".into()),
+        settle_ms: Some(250),
+        expect: Some(ExpectCondition::AnyUiChange),
+        consent_token: None,
+    };
+
+    let mut diff_key_and_consent = base.clone();
+    diff_key_and_consent.idempotency_key = Some("vis-key-2".into());
+    diff_key_and_consent.consent_token = Some("cap_1_100:v1:click".into());
+
+    let h_base = IdempotencyJournal::compute_visual_act_hash(&base);
+    assert_eq!(
+        h_base,
+        IdempotencyJournal::compute_visual_act_hash(&diff_key_and_consent)
+    );
+
+    let mut diff_mark = base.clone();
+    diff_mark.mark_id = "v2".into();
+    let h_diff_mark = IdempotencyJournal::compute_visual_act_hash(&diff_mark);
+    assert_ne!(h_base, h_diff_mark);
+
+    let mut diff_action = base.clone();
+    diff_action.action = ActionKind::SetValue {
+        text: "hello".into(),
+    };
+    assert_ne!(h_base, IdempotencyJournal::compute_visual_act_hash(&diff_action));
+
+    let mut diff_settle = base.clone();
+    diff_settle.settle_ms = Some(500);
+    assert_ne!(h_base, IdempotencyJournal::compute_visual_act_hash(&diff_settle));
+
+    let mut diff_expect = base.clone();
+    diff_expect.expect = None;
+    assert_ne!(h_base, IdempotencyJournal::compute_visual_act_hash(&diff_expect));
+
+    // Journal replay & conflict check
+    let journal = IdempotencyJournal::open_in_memory().unwrap();
+    let receipt = ActionReceipt {
+        status: ActionStatus::Verified,
+        ref_id: "cap_1_100:v1".into(),
+        epoch: 1,
+        channel: "visual_pointer".into(),
+        detail: "clicked".into(),
+        error: None,
+        witness: None,
+        delta_compact: None,
+    };
+    assert!(matches!(
+        journal.check("vis-key-1", &h_base).unwrap(),
+        JournalCheck::Proceed
+    ));
+    journal.record("vis-key-1", &h_base, &receipt).unwrap();
+
+    match journal.check("vis-key-1", &h_base).unwrap() {
+        JournalCheck::Replay(r) => assert_eq!(r.status, ActionStatus::IdempotentReplay),
+        JournalCheck::Proceed => panic!("expected visual_act replay"),
+    }
+
+    let err = journal.check("vis-key-1", &h_diff_mark).unwrap_err();
+    assert_eq!(err.code, ErrorCode::IdempotencyKeyConflict);
+    assert_eq!(err.disposition, ErrorDisposition::InspectBeforeRetry);
+}
+
+#[test]
+fn visual_dpi_scaling_intersection_and_shift_helpers() {
+    use wp_core::visual::{
+        rects_intersect, scale_rect_to_buffer, unscale_rect_from_buffer, win_rect_shifted,
+        VisualCaptureStore, VisualMark, VisualStage,
+    };
+
+    // 150% DPI round-trip: physical screen (100,200)-(700,650) vs 400x300 buffer (scale = 2/3)
+    // and physical (100,200)-(500,500) vs 600x450 buffer (scale = 1.5)
+    let origin = Rect {
+        left: 100,
+        top: 200,
+        right: 700,
+        bottom: 650,
+    };
+    let phys = Rect {
+        left: 130,
+        top: 230,
+        right: 280,
+        bottom: 290,
+    };
+    let scaled_down = scale_rect_to_buffer(phys, origin, 2.0 / 3.0, 2.0 / 3.0, 400, 300);
+    assert_eq!(
+        scaled_down,
+        Rect {
+            left: 20,
+            top: 20,
+            right: 120,
+            bottom: 60,
+        }
+    );
+    let roundtrip_down = unscale_rect_from_buffer(scaled_down, origin, 2.0 / 3.0, 2.0 / 3.0);
+    assert_eq!(roundtrip_down, phys);
+
+    let scaled_up = scale_rect_to_buffer(phys, origin, 1.5, 1.5, 900, 675);
+    assert_eq!(
+        scaled_up,
+        Rect {
+            left: 45,
+            top: 45,
+            right: 270,
+            bottom: 135,
+        }
+    );
+    let roundtrip_up = unscale_rect_from_buffer(scaled_up, origin, 1.5, 1.5);
+    assert_eq!(roundtrip_up, phys);
+
+    // Out-of-bounds clamping
+    let outside = Rect {
+        left: 50,
+        top: 150,
+        right: 900,
+        bottom: 800,
+    };
+    assert_eq!(
+        scale_rect_to_buffer(outside, origin, 1.5, 1.5, 600, 450),
+        Rect {
+            left: 0,
+            top: 0,
+            right: 600,
+            bottom: 450,
+        }
+    );
+
+    // rects_intersect
+    let a = Rect { left: 10, top: 10, right: 50, bottom: 50 };
+    let b = Rect { left: 40, top: 40, right: 80, bottom: 80 };
+    let touching = Rect { left: 50, top: 10, right: 90, bottom: 50 };
+    let disjoint = Rect { left: 100, top: 100, right: 140, bottom: 140 };
+    assert!(rects_intersect(a, b));
+    assert!(!rects_intersect(a, touching));
+    assert!(!rects_intersect(a, disjoint));
+
+    // win_rect_shifted
+    let w0 = Rect { left: 100, top: 100, right: 500, bottom: 400 };
+    let w_within = Rect { left: 102, top: 99, right: 501, bottom: 398 };
+    let w_shifted_left = Rect { left: 103, top: 100, right: 500, bottom: 400 };
+    let w_resized = Rect { left: 100, top: 100, right: 503, bottom: 400 };
+    assert!(!win_rect_shifted(w0, w_within, 2));
+    assert!(win_rect_shifted(w0, w_shifted_left, 2));
+    assert!(win_rect_shifted(w0, w_resized, 2));
+
+    // VisualCaptureStore::contains_capture tracks eviction and consumption
+    let mut store = VisualCaptureStore::with_limits(2, 5000, 4);
+    let c1 = store.mint_capture(
+        0x1,
+        VisualStage::V1Ocr,
+        w0,
+        1,
+        96,
+        100,
+        vec![VisualMark {
+            id: "v1".into(),
+            text: "OK".into(),
+            rect: a,
+            dhash: 1,
+            source: None,
+            confidence: None,
+        }],
+    );
+    let c2 = store.mint_capture(0x2, VisualStage::V1Ocr, w0, 2, 96, 100, vec![]);
+    assert!(store.contains_capture(&c1.capture_id));
+    assert!(store.contains_capture(&c2.capture_id));
+
+    let c3 = store.mint_capture(0x3, VisualStage::V1Ocr, w0, 3, 96, 100, vec![]);
+    assert!(!store.contains_capture(&c1.capture_id));
+    assert!(store.contains_capture(&c2.capture_id));
+    assert!(store.contains_capture(&c3.capture_id));
+
+    store.consume_capture(&c2.capture_id).unwrap();
+    assert!(!store.contains_capture(&c2.capture_id));
+}
+
+#[test]
+fn visual_protocol_win_rect_fields_are_backward_compatible() {
+    use wp_core::protocol::{VisualActionRequest, VisualCaptureData};
+    use wp_core::visual::VisualStage;
+
+    // Legacy JSON without win_rect / expected_win_rect deserializes cleanly with None
+    let legacy_cap_json = r#"{
+        "hwnd": 256,
+        "stage": "v1_ocr",
+        "dpi": 96,
+        "roi_phys": {"left":0,"top":0,"right":400,"bottom":300},
+        "roi_dhash": 42,
+        "marks": [],
+        "elapsed_ms": 5.0
+    }"#;
+    let legacy_cap: VisualCaptureData = serde_json::from_str(legacy_cap_json).unwrap();
+    assert_eq!(legacy_cap.win_rect, None);
+    let reserialized_cap = serde_json::to_string(&legacy_cap).unwrap();
+    assert!(!reserialized_cap.contains("win_rect"));
+
+    let legacy_act_json = r#"{
+        "hwnd": 256,
+        "rect": {"left":10,"top":10,"right":50,"bottom":30},
+        "expected_dhash": 42,
+        "max_dhash_distance": 4,
+        "action": {"type":"click"}
+    }"#;
+    let legacy_act: VisualActionRequest = serde_json::from_str(legacy_act_json).unwrap();
+    assert_eq!(legacy_act.expected_win_rect, None);
+    let reserialized_act = serde_json::to_string(&legacy_act).unwrap();
+    assert!(!reserialized_act.contains("expected_win_rect"));
+
+    // Populated win_rect / expected_win_rect round-trip
+    let win = Rect { left: 10, top: 20, right: 810, bottom: 620 };
+    let cap = VisualCaptureData {
+        hwnd: 0x100,
+        stage: VisualStage::V2Som,
+        dpi: 144,
+        roi_phys: win,
+        win_rect: Some(win),
+        roi_dhash: 99,
+        marks: vec![],
+        image_b64: None,
+        image_mime: None,
+        elapsed_ms: 12.0,
+    };
+    let cap_back: VisualCaptureData =
+        serde_json::from_str(&serde_json::to_string(&cap).unwrap()).unwrap();
+    assert_eq!(cap_back.win_rect, Some(win));
+
+    let act = VisualActionRequest {
+        hwnd: 0x100,
+        rect: Rect { left: 20, top: 30, right: 80, bottom: 60 },
+        expected_win_rect: Some(win),
+        expected_dhash: 99,
+        max_dhash_distance: 4,
+        action: ActionKind::Click,
+        settle_ms: None,
+        expect: None,
+    };
+    let act_back: VisualActionRequest =
+        serde_json::from_str(&serde_json::to_string(&act).unwrap()).unwrap();
+    assert_eq!(act_back.expected_win_rect, Some(win));
+}
+
+#[test]
+fn budget_default_toml_loads_visual_and_worker_sections() {
+    use wp_core::config::{RuntimeConfig, VisualConfig, WorkerConfig};
+
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cfg_dir = manifest_dir.join("../../config");
+    let cfg = RuntimeConfig::load_from_dir(&cfg_dir).unwrap();
+    assert_eq!(cfg.visual, VisualConfig::default());
+    assert_eq!(cfg.worker, WorkerConfig::default());
+}
+
+#[test]
+fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_requests() {
+    use wp_core::protocol::{
+        CdpOp, ChannelRequest, ExcelOp, SysOp, VisualActionRequest, VisualCaptureRequest,
+        WorkerFrame,
+    };
+    use wp_core::visual::VisualStage;
+
+    let frames = vec![
+        WorkerFrame::Request {
+            id: 1,
+            req: WorkerRequest::Channel {
+                req: ChannelRequest::Sys(SysOp::ListProcesses),
+            },
+        },
+        WorkerFrame::Request {
+            id: 2,
+            req: WorkerRequest::Channel {
+                req: ChannelRequest::Excel(ExcelOp::ReadRange {
+                    sheet: Some("Sheet1".into()),
+                    range: "A1:B2".into(),
+                }),
+            },
+        },
+        WorkerFrame::Request {
+            id: 3,
+            req: WorkerRequest::Channel {
+                req: ChannelRequest::Cdp(CdpOp::ClickSelector {
+                    port: Some(9222),
+                    target_id: "tab-1".into(),
+                    selector: "#submit".into(),
+                }),
+            },
+        },
+        WorkerFrame::Request {
+            id: 4,
+            req: WorkerRequest::CaptureVisual(VisualCaptureRequest {
+                hwnd: 0x1234,
+                stage: VisualStage::V2Som,
+                roi: None,
+                password_rects: vec![],
+                som_max_edge: 1024,
+                raw_max_edge: 1280,
+                som_max_marks: 25,
+                caller_supports_vision: true,
+            }),
+        },
+        WorkerFrame::Request {
+            id: 5,
+            req: WorkerRequest::ExecuteVisualAction(VisualActionRequest {
+                hwnd: 0x1234,
+                rect: Rect {
+                    left: 10,
+                    top: 20,
+                    right: 110,
+                    bottom: 60,
+                },
+                expected_win_rect: Some(Rect {
+                    left: 0,
+                    top: 0,
+                    right: 800,
+                    bottom: 600,
+                }),
+                expected_dhash: 0xdeadbeef,
+                max_dhash_distance: 4,
+                action: ActionKind::Click,
+                settle_ms: Some(250),
+                expect: None,
+            }),
+        },
+    ];
+
+    for frame in frames {
+        let json = serde_json::to_string(&frame).unwrap();
+        let back: WorkerFrame = serde_json::from_str(&json).unwrap();
+        match (&frame, &back) {
+            (
+                WorkerFrame::Request {
+                    id: id_a,
+                    req: WorkerRequest::Channel { req: ch_a },
+                },
+                WorkerFrame::Request {
+                    id: id_b,
+                    req: WorkerRequest::Channel { req: ch_b },
+                },
+            ) => {
+                assert_eq!(id_a, id_b);
+                assert_eq!(ch_a, ch_b);
+            }
+            (
+                WorkerFrame::Request {
+                    id: id_a,
+                    req: WorkerRequest::CaptureVisual(va),
+                },
+                WorkerFrame::Request {
+                    id: id_b,
+                    req: WorkerRequest::CaptureVisual(vb),
+                },
+            ) => {
+                assert_eq!(id_a, id_b);
+                assert_eq!(va, vb);
+            }
+            (
+                WorkerFrame::Request {
+                    id: id_a,
+                    req: WorkerRequest::ExecuteVisualAction(aa),
+                },
+                WorkerFrame::Request {
+                    id: id_b,
+                    req: WorkerRequest::ExecuteVisualAction(ab),
+                },
+            ) => {
+                assert_eq!(id_a, id_b);
+                assert_eq!(aa, ab);
+            }
+            _ => panic!("mismatched WorkerFrame roundtrip: {json}"),
+        }
+    }
 }

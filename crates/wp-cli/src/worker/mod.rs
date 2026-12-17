@@ -5,33 +5,78 @@
 //! channel timeouts; `v0.3` can swap in `current_exe() --worker-mode` behind
 //! the exact same `WorkerClient` trait without changing `wp-core` or `daemon/`.
 
+pub mod process;
+
+pub use process::{run_worker_stdio, ProcessWorker};
+
+use crate::channels::ChannelRouter;
 use crate::win;
 use crate::win::events::WatchCache;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
 use wp_core::error::{ErrorCode, WpError};
-use wp_core::protocol::{WorkerRequest, WorkerResponse};
+use wp_core::protocol::{WorkerFrame, WorkerRequest, WorkerResponse};
 use wp_core::takeover::ModifierTracker;
 
 pub trait WorkerClient: Send + Sync {
     fn execute(&self, req: WorkerRequest, timeout: Duration) -> WorkerResponse;
+
+    fn worker_pid(&self) -> Option<u32> {
+        None
+    }
+
+    fn restart_count(&self) -> u64 {
+        0
+    }
 }
 
-/// Shared wakeup handle backed by `WatchCache`'s `Condvar` so M2B's `Raw Input`
-/// takeover / `SessionControl(Pause)` wakes blocked `WaitForEvents` / `EffectWitness`
-/// loops in `< 1ms` without exposing `win::events` internals to `daemon/`.
+/// Shared wakeup handle backed by `WatchCache`'s `Condvar` (in-process) and/or
+/// non-blocking `WorkerFrame::SetTakeover` channel (out-of-process `--worker-mode`),
+/// so `Raw Input` takeover / `SessionControl` wakes `WaitForEvents` in `< 1ms`.
 #[derive(Clone)]
 pub struct WorkerWakeHandle {
     inner: Arc<(Mutex<u64>, Condvar)>,
+    takeover_flag: Option<Arc<AtomicBool>>,
+    control_tx: Arc<Mutex<Option<mpsc::Sender<WorkerFrame>>>>,
 }
 
 impl WorkerWakeHandle {
+    pub fn new_local(inner: Arc<(Mutex<u64>, Condvar)>) -> Self {
+        Self {
+            inner,
+            takeover_flag: None,
+            control_tx: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn new_process(takeover_flag: Arc<AtomicBool>) -> Self {
+        Self {
+            inner: Arc::new((Mutex::new(0u64), Condvar::new())),
+            takeover_flag: Some(takeover_flag),
+            control_tx: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn set_control_tx(&self, tx: Option<mpsc::Sender<WorkerFrame>>) {
+        if let Ok(mut guard) = self.control_tx.lock() {
+            *guard = tx;
+        }
+    }
+
     pub fn notify_all(&self) {
         if let Ok(mut guard) = self.inner.0.lock() {
             *guard = guard.wrapping_add(1);
         }
         self.inner.1.notify_all();
+
+        if let Some(ref flag) = self.takeover_flag {
+            let frozen = flag.load(Ordering::Acquire);
+            let tx_opt = self.control_tx.lock().ok().and_then(|g| g.clone());
+            if let Some(tx) = tx_opt {
+                let _ = tx.send(WorkerFrame::SetTakeover { frozen });
+            }
+        }
     }
 }
 
@@ -54,9 +99,7 @@ impl InProcessMtaWorker {
         modifier_tracker: Arc<ModifierTracker>,
     ) -> (Self, WorkerWakeHandle) {
         let wake_pair = Arc::new((Mutex::new(0u64), Condvar::new()));
-        let wake_handle = WorkerWakeHandle {
-            inner: Arc::clone(&wake_pair),
-        };
+        let wake_handle = WorkerWakeHandle::new_local(Arc::clone(&wake_pair));
         let (tx, rx) = mpsc::channel::<(WorkerRequest, mpsc::Sender<WorkerResponse>)>();
 
         std::thread::Builder::new()
@@ -71,10 +114,12 @@ impl InProcessMtaWorker {
                     }
                 };
                 let mut watch_cache = WatchCache::new(wake_pair);
+                let channels = ChannelRouter::new();
                 while let Ok((req, reply_tx)) = rx.recv() {
                     let resp = dispatch_on_mta(
                         req,
                         &mut watch_cache,
+                        &channels,
                         &takeover_flag,
                         &modifier_tracker,
                     );
@@ -108,11 +153,16 @@ impl WorkerClient for InProcessMtaWorker {
             )),
         }
     }
+
+    fn worker_pid(&self) -> Option<u32> {
+        Some(std::process::id())
+    }
 }
 
-fn dispatch_on_mta(
+pub(crate) fn dispatch_on_mta(
     req: WorkerRequest,
     watch_cache: &mut WatchCache,
+    channels: &ChannelRouter,
     takeover_flag: &AtomicBool,
     modifier_tracker: &ModifierTracker,
 ) -> WorkerResponse {
@@ -219,6 +269,31 @@ fn dispatch_on_mta(
                     detail,
                 }
             }
+            Err(e) => WorkerResponse::Error(e),
+        },
+        WorkerRequest::Ping => WorkerResponse::Pong {
+            pid: std::process::id(),
+        },
+        WorkerRequest::Channel { req: ch_req } => match channels.execute(ch_req) {
+            Ok(resp) => WorkerResponse::Channel(resp),
+            Err(e) => WorkerResponse::Error(e),
+        },
+        WorkerRequest::CaptureVisual(vreq) => match win::visual::capture_visual(&vreq) {
+            Ok(data) => WorkerResponse::VisualCaptured(data),
+            Err(e) => WorkerResponse::Error(e),
+        },
+        WorkerRequest::ExecuteVisualAction(vact) => match win::visual::execute_visual_action(
+            &vact,
+            watch_cache,
+            takeover_flag,
+            modifier_tracker,
+        ) {
+            Ok(res) => WorkerResponse::ActionExecuted {
+                channel: res.channel,
+                verified_by_readback: res.verified_by_readback,
+                detail: res.detail,
+                witness: Some(res.witness),
+            },
             Err(e) => WorkerResponse::Error(e),
         },
     }
