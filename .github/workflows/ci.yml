@@ -20,6 +20,11 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
@@ -28,3 +33,6 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --workspace
+
+      - name: Run Python SDK tests
+        run: python -m unittest discover -s sdks/python/tests
