@@ -682,9 +682,16 @@ impl DaemonEngine {
             return DaemonResponse::Error(scrub_wp_error(e));
         }
 
+        let sys_guard = match &op_req.request {
+            ChannelRequest::Sys(SysOp::FileStat { .. } | SysOp::ReadFileTail { .. }) => {
+                self.policy.sys_read_guard()
+            }
+            _ => None,
+        };
         match self.worker.execute(
             WorkerRequest::Channel {
                 req: op_req.request,
+                sys_guard,
             },
             Duration::from_secs(6),
         ) {

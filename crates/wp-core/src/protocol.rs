@@ -421,6 +421,16 @@ pub struct WorkerReplyFrame {
     pub resp: WorkerResponse,
 }
 
+/// Worker-side `ch-sys` read boundary passed alongside `WorkerRequest::Channel` so the
+/// worker can re-verify the opened Windows file handle path against TOCTOU swaps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysReadGuard {
+    #[serde(default)]
+    pub allowed_read_roots: Vec<String>,
+    #[serde(default)]
+    pub denied_path_patterns: Vec<String>,
+}
+
 /// Serializable request sent from daemon/core to the UIA/COM/OCR worker.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -466,7 +476,11 @@ pub enum WorkerRequest {
     Ping,
     CaptureVisual(VisualCaptureRequest),
     ExecuteVisualAction(VisualActionRequest),
-    Channel { req: ChannelRequest },
+    Channel {
+        req: ChannelRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sys_guard: Option<SysReadGuard>,
+    },
 }
 
 /// Serializable response returned by the worker.

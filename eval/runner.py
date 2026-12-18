@@ -1739,7 +1739,9 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             self.record("cdp_loopback_mock_targets_and_observe", "passed" if ok1 else "failed", f"port={port}, title={od_d.get('title')}")
 
             # 2. Fail-closed consent checks before consented CDP mutations
-            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:#username"
+            import hashlib
+            val_hash = hashlib.sha256(b"alice_v3").hexdigest()
+            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:#username:{val_hash}"
             exp_clk_tok = f"channel:cdp:click_selector:{port}:mock-page-1:#btnSave"
             _, uk1, ud1, _ = run_cli_json(
                 self.bin_path,
