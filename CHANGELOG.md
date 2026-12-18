@@ -3,6 +3,20 @@
 All notable changes to **WinPercept** are documented in this file.
 WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles into a single native Windows binary (`winpercept.exe`) plus a zero-dependency Python Named-Pipe SDK (`sdks/python/`).
 
+## [1.1.1] - 2026-12-19
+
+### Security & Hardening
+- **Full `SHA-256` Payload Binding on Mutating Channel `consent_token`s (`wp-core`, `eval/`)**:
+  - Replaced the 12-hex truncated prefix with full 64-hex `SHA-256` hashes and bound write payloads for `SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange` (canonical JSON of `values`), and `CdpOp::SetValueSelector`.
+- **Handle-Level `ch-sys` TOCTOU Guard (`wp-core`, `wp-cli`)**:
+  - Passed optional `SysReadGuard` alongside `WorkerRequest::Channel` for `SysOp::FileStat` and `SysOp::ReadFileTail`, and re-verified the already-opened kernel `File` handle via `GetFinalPathNameByHandleW` against `allowed_read_roots` and the sensitive-path denylist before reading metadata or bytes.
+- **Documentation Calibration (`SECURITY.md`, `README.md`, `README.zh-CN.md`)**:
+  - Clarified that `consent_token` enforces operation scoping and a two-step call barrier—not standalone cryptographic proof of human approval—and noted that `v1.1.x` binaries remain unsigned pending `SignPath.io`.
+
+### CI & Reliability
+- **Blocking GUI Eval CI (`.github/workflows/ci.yml`)**:
+  - Fixed the `TrapFixture` child-control startup race in `eval/runner.py` (`S1Harness.setup()`), then removed `continue-on-error` from `windows-eval-gui` so `S1` and `Layer A` block push, pull request, and `workflow_dispatch` CI.
+
 ## [1.1.0] - 2026-12-18
 
 ### Security & Hardening

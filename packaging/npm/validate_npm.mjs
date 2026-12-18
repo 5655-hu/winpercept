@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const EXPECTED_ZIP_SHA256 =
-  "c398e2d910f534b5e2f201e700b4db130a5ef605713694291f98d92d28fd8dbc";
+  "de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec";
 
 function main() {
   const npmDir = path.dirname(fileURLToPath(import.meta.url));
@@ -30,7 +30,7 @@ function main() {
 
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
   assert.equal(pkg.name, "winpercept", "package.json name must be winpercept");
-  assert.equal(pkg.version, "1.1.0", "package.json version must be 1.1.0");
+  assert.equal(pkg.version, "1.1.1", "package.json version must be 1.1.1");
   assert.equal(pkg.license, "Apache-2.0", "package.json license must be Apache-2.0");
   assert.deepEqual(pkg.os, ["win32"], "package.json os must be ['win32']");
   assert.deepEqual(pkg.cpu, ["x64"], "package.json cpu must be ['x64']");
@@ -68,7 +68,7 @@ function main() {
   );
   const checkJson = JSON.parse(launcherCheck.stdout);
   assert.equal(checkJson.ok, true, "--launcher-check ok must be true");
-  assert.equal(checkJson.version, "1.1.0", "--launcher-check version must be 1.1.0");
+  assert.equal(checkJson.version, "1.1.1", "--launcher-check version must be 1.1.1");
   assert.equal(
     checkJson.expectedZipSha256,
     EXPECTED_ZIP_SHA256,

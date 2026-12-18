@@ -1,5 +1,5 @@
 PackageIdentifier: WinPercept.WinPercept
-PackageVersion: 1.1.0
+PackageVersion: 1.1.1
 PackageLocale: en-US
 Publisher: WinPercept Contributors
 PublisherUrl: https://github.com/5655-hu/winpercept
@@ -17,6 +17,6 @@ Tags:
 - ocr
 - uia
 - windows
-ReleaseNotesUrl: https://github.com/5655-hu/winpercept/releases/tag/v1.1.0
+ReleaseNotesUrl: https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
