@@ -74,9 +74,9 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 ---
 
-## 实测数据（`v1.0.0`）
+## 实测数据（`v1.0.0` 基线）
 
-以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下实测通过：
+以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
 - **Rust 工作区测试（`cargo test --workspace`）**：**95/95 全部通过**（`46` 个 `wp-cli` 单元测试 + `2` 个 `worker_recovery` Job Object 集成测试 + `43` 个 `wp-core` 契约测试 + `4` 个 `flight_tests` 脱敏与 PKZIP 测试；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
 - **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：**5/5 全部通过**（`0.770s`，零外部依赖）。
@@ -97,7 +97,33 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
   - `naive_full_uia`：`0/4` 完成，`20,761 B`，预估 `5,188` Tokens，`0` 次误点，`4` 次 PII 泄露（预估 `0.010376 RMB`）。
   - **`winpercept`**：**`4/4` 全部完成（`100%`）**，**`4,951 B`**，预估 **`1,217` Tokens**，**`0` 次误点**，**`0` 次 PII 泄露**（预估 `0.002434 RMB`）。
 
-详见 [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md) 与 [`CHANGELOG.md`](./CHANGELOG.md)。
+详见 [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)、[`CHANGELOG.md`](./CHANGELOG.md) 与 [`SECURITY.md`](./SECURITY.md)。
+
+---
+
+## 安全模型、信任边界与验证范围
+
+- **OS 用户权限边界**：`WinPercept` 以当前调用它的 Windows 用户账户权限在桌面会话中运行。三层出站脱敏（`wp_core::redact`）与脱敏后 `flight_recorder` 导出属于**纵深防御（defense-in-depth）**，**并非操作系统级或虚拟机级权限隔离**。运行不可信或半可信 Agent 时，请将其隔离在 **Windows Sandbox**、独立 **VM** 或**低权限 Windows 账户**中（详见 [`SECURITY.md`](./SECURITY.md)）。
+- **默认拒绝的多通道权限控制（`v1.1.0`）**：
+  - `ch-sys` 在 `Standard` 与 `Readonly` 策略下默认 `allowed_read_roots = []` 且 `allow_clipboard_read = false`；需通过 `winpercept daemon --allow-read-root <DIR>`（可重复）及 `--allow-clipboard-read` 显式授权。
+  - 文件读取在路径解析前拦截 `\\?\` / `\\.\` 设备路径、盘符相对路径、`..` 穿越与 NTFS 备用数据流（ADS），并对允许根目录与目标路径执行规范化（解析符号链接/联接点，缺失目标向上回溯最近存在祖先）与 `Path::starts_with` 校验，同时强制执行不可绕过的内置+配置敏感路径黑名单（`.ssh`、`.aws`、`.gnupg`、`.kube`、`.azure`、Chrome/Edge/Firefox 配置目录、`Windows/System32/config`、`NTUSER.DAT`、`.env`）。
+  - 全部 5 项写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector`）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。
+- **验证证据边界校准**：`S1`–`S4`、`Layer A` 与 `Layer B`（4 任务 `offline_harness_verified` 消融）用于验证受控 WinForms/Canvas/模拟 CDP 夹具及本地靶标上的确定性安全不变量，不能替代长期真实应用兼容性测试或独立第三方安全审计。
+
+### CI 与本地桌面验证矩阵
+
+| 检查 / 评测套件 | 命令 | GH Actions `windows-build-and-test`（必过） | GH Actions `windows-eval-gui` | 本地已解锁 Win11 桌面 |
+| :--- | :--- | :---: | :---: | :---: |
+| 工作区编译与测试 | `cargo check --workspace --tests` 与 `cargo test --workspace` | 是（阻塞门禁） | - | 是 |
+| 锁定依赖发布构建 | `cargo build --release --locked --workspace` | 是（阻塞门禁） | 是 | 是 |
+| Python SDK 单元测试 | `python -m unittest discover -s sdks/python/tests -v` | 是（阻塞门禁） | - | 是 |
+| 许可证与 npm 校验 | `python packaging/release/audit_licenses.py` 与 `node packaging/npm/validate_npm.mjs` | 是（阻塞门禁） | - | 是 |
+| WinForms 夹具编译 | `.\eval\fixtures\build_fixtures.ps1` | 是（阻塞门禁） | 是 | 是 |
+| `S3` 多通道与授权门禁 | `python eval/runner.py --suite s3-multichannel --strict` | 是（无头安全，阻塞门禁） | - | 是 |
+| `S1` 对抗陷阱集 | `python eval/runner.py --suite s1-adversarial --strict` | - | 是（`workflow_dispatch` 严格；push/PR 非阻塞） | 是（需交互桌面与 Raw Input） |
+| `Layer A` 微基准 | `python eval/layer_a_bench.py --strict` | - | 是（`--iterations 5`，同上） | 是（`--iterations 20`） |
+| `S2` 与 `S4` 原生/DPI/OCR | `python eval/runner.py --suite s2-native,s4-chinese-dpi --strict` | - | - | 是（需交互桌面与 OCR） |
+| `Layer B` 三方消融对比 | `python eval/layer_b_ablation.py --mode auto --max-budget-rmb 50 --strict` | - | - | 是（`offline_harness_verified`） |
 
 ---
 
@@ -167,15 +193,17 @@ cargo build --release
 # 执行带安全门禁与后验的动作，并查看会话状态
 .\target\release\winpercept.exe act --ref e4 --action click
 .\target\release\winpercept.exe session-control status
-# 启动带可选 HUD 状态角标与脱敏 F1-F6 飞行黑匣子的守护进程
-.\target\release\winpercept.exe daemon --hud --record-failures
+# 启动带可选 HUD 状态角标、脱敏 F1-F6 飞行黑匣子及受控 ch-sys 授权的守护进程
+.\target\release\winpercept.exe daemon --hud --record-failures --allow-read-root .\data --allow-clipboard-read
 .\target\release\winpercept.exe flight-record status
 .\target\release\winpercept.exe flight-record export --out .\flight_bundle.zip
 
-# 多通道（ch-sys / Excel COM / Edge CDP）与局部视觉兜底
+# 多通道（ch-sys / Excel COM / Edge CDP 逐操作 consent_token）与局部视觉兜底
 .\target\release\winpercept.exe channel sys processes
+.\target\release\winpercept.exe channel sys stat --path .\data\sample.csv
 .\target\release\winpercept.exe channel excel status
 .\target\release\winpercept.exe channel cdp targets --port 9222
+.\target\release\winpercept.exe channel cdp click --port 9222 --target t1 --selector "#go" --consent-token "channel:cdp:click_selector:9222:t1:#go"
 .\target\release\winpercept.exe inspect-visual --title "Canvas" --stage v1_ocr
 ```
 

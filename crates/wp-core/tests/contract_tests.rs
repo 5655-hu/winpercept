@@ -1264,8 +1264,8 @@ fn journal_request_hash_covers_phase2_fields_and_reverse_collision() {
 #[test]
 fn phase3_error_dispositions_and_protocol_frames_roundtrip() {
     use wp_core::protocol::{
-        CdpOp, ChannelKind, ChannelRequest, ChannelResponse, ExcelOp, InspectVisualReceipt,
-        InspectVisualRequest, SysOp, WorkerFrame, WorkerReplyFrame,
+        CdpOp, ChannelKind, ChannelOpRequest, ChannelRequest, ChannelResponse, ExcelOp,
+        InspectVisualReceipt, InspectVisualRequest, SysOp, WorkerFrame, WorkerReplyFrame,
     };
     use wp_core::visual::{VisualMark, VisualStage};
 
@@ -1330,7 +1330,7 @@ fn phase3_error_dispositions_and_protocol_frames_roundtrip() {
     });
     let ch_cdp = ChannelRequest::Cdp(CdpOp::ListTargets { port: Some(9222) });
     for c in [ch_sys, ch_excel, ch_cdp] {
-        let dreq = DaemonRequest::ChannelOp(c);
+        let dreq = DaemonRequest::ChannelOp(ChannelOpRequest::new(c));
         let back: DaemonRequest =
             serde_json::from_str(&serde_json::to_string(&dreq).unwrap()).unwrap();
         assert!(matches!(back, DaemonRequest::ChannelOp(_)));
@@ -1923,5 +1923,428 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
             }
             _ => panic!("mismatched WorkerFrame roundtrip: {json}"),
         }
+    }
+}
+
+// --- v1.1.0 (M1) Channel Policy, Path Boundary & Consent Tests ---
+
+#[test]
+fn channel_op_request_wire_backward_compatibility_and_consent_token() {
+    use wp_core::protocol::{CdpOp, ChannelOpRequest, ChannelRequest, SysOp};
+
+    // Legacy wire JSON without consent_token deserializes with None and re-serializes identically.
+    let legacy_json =
+        r#"{"method":"channel_op","params":{"channel":"sys","op":{"op":"list_processes"}}}"#;
+    let parsed: DaemonRequest = serde_json::from_str(legacy_json).unwrap();
+    match &parsed {
+        DaemonRequest::ChannelOp(ch) => {
+            assert_eq!(ch.request, ChannelRequest::Sys(SysOp::ListProcesses));
+            assert_eq!(ch.consent_token, None);
+        }
+        other => panic!("expected ChannelOp, got {other:?}"),
+    }
+    assert_eq!(serde_json::to_string(&parsed).unwrap(), legacy_json);
+
+    // With consent_token populated, token sits at params level alongside channel & op.
+    let consented = DaemonRequest::ChannelOp(
+        ChannelOpRequest::from(ChannelRequest::Cdp(CdpOp::ClickSelector {
+            port: Some(9222),
+            target_id: "t1".into(),
+            selector: "#go".into(),
+        }))
+        .with_consent_token(Some("channel:cdp:click_selector:9222:t1:#go".into())),
+    );
+    let json = serde_json::to_string(&consented).unwrap();
+    assert_eq!(
+        json,
+        r##"{"method":"channel_op","params":{"channel":"cdp","op":{"op":"click_selector","port":9222,"target_id":"t1","selector":"#go"},"consent_token":"channel:cdp:click_selector:9222:t1:#go"}}"##
+    );
+    let back: DaemonRequest = serde_json::from_str(&json).unwrap();
+    match back {
+        DaemonRequest::ChannelOp(ch) => {
+            assert_eq!(
+                ch.consent_token.as_deref(),
+                Some("channel:cdp:click_selector:9222:t1:#go")
+            );
+        }
+        other => panic!("expected ChannelOp, got {other:?}"),
+    }
+}
+
+#[test]
+fn config_loads_channel_policy_defaults_and_overrides() {
+    use wp_core::config::{default_denied_path_patterns, RuntimeConfig};
+
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cfg = RuntimeConfig::load_from_dir(&manifest_dir.join("../../config")).unwrap();
+    assert!(cfg.channels.require_consent_on_mutating);
+    assert!(cfg.channels.sys.allowed_read_roots.is_empty());
+    assert!(!cfg.channels.sys.allow_clipboard_read);
+    assert_eq!(
+        cfg.channels.sys.denied_path_patterns,
+        default_denied_path_patterns()
+    );
+
+    let mut custom = RuntimeConfig::default();
+    custom
+        .parse_policy_toml(
+            r#"
+[channels]
+require_consent_on_mutating = false
+
+[channels.sys]
+allowed_read_roots = ["C:\\Workspace", "D:\\Logs"]
+allow_clipboard_read = true
+denied_path_patterns = ["custom.secret"]
+"#,
+        )
+        .unwrap();
+    assert!(!custom.channels.require_consent_on_mutating);
+    assert_eq!(
+        custom.channels.sys.allowed_read_roots,
+        vec![r"C:\Workspace", r"D:\Logs"]
+    );
+    assert!(custom.channels.sys.allow_clipboard_read);
+    assert_eq!(
+        custom.channels.sys.denied_path_patterns,
+        vec!["custom.secret"]
+    );
+}
+
+#[test]
+fn policy_channel_sys_clipboard_and_read_only_ops() {
+    use wp_core::config::RuntimeConfig;
+    use wp_core::policy::{PolicyDecision, PolicyEngine, PolicyProfile};
+    use wp_core::protocol::{CdpOp, ChannelRequest, ExcelOp, SysOp};
+
+    let ro_ops = [
+        ChannelRequest::Sys(SysOp::ListProcesses),
+        ChannelRequest::Excel(ExcelOp::GetWorkbookStatus),
+        ChannelRequest::Excel(ExcelOp::ReadRange {
+            sheet: None,
+            range: "A1:B2".into(),
+        }),
+        ChannelRequest::Cdp(CdpOp::ListTargets { port: Some(9222) }),
+        ChannelRequest::Cdp(CdpOp::ObserveDom {
+            port: None,
+            target_id: "t1".into(),
+            max_bytes: Some(1024),
+        }),
+    ];
+
+    for profile in [
+        PolicyProfile::Readonly,
+        PolicyProfile::Standard,
+        PolicyProfile::VmSandbox,
+    ] {
+        let mut cfg = RuntimeConfig::default();
+        cfg.profile = profile;
+        let pe = PolicyEngine::from_config(&cfg);
+        for op in &ro_ops {
+            assert_eq!(PolicyEngine::expected_channel_consent_scope(op), None);
+            assert!(pe.evaluate_channel_op(op, None).is_allowed());
+        }
+    }
+
+    let clip_req = ChannelRequest::Sys(SysOp::GetClipboardText);
+    assert_eq!(PolicyEngine::expected_channel_consent_scope(&clip_req), None);
+
+    // Denied by default in Standard and Readonly
+    for profile in [PolicyProfile::Standard, PolicyProfile::Readonly] {
+        let mut cfg = RuntimeConfig::default();
+        cfg.profile = profile;
+        let pe = PolicyEngine::from_config(&cfg);
+        assert!(matches!(
+            pe.evaluate_channel_op(&clip_req, None),
+            PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied
+        ));
+
+        cfg.channels.sys.allow_clipboard_read = true;
+        let pe_opt_in = PolicyEngine::from_config(&cfg);
+        assert!(pe_opt_in.evaluate_channel_op(&clip_req, None).is_allowed());
+    }
+
+    // Allowed in VmSandbox
+    let mut vm_cfg = RuntimeConfig::default();
+    vm_cfg.profile = PolicyProfile::VmSandbox;
+    assert!(PolicyEngine::from_config(&vm_cfg)
+        .evaluate_channel_op(&clip_req, None)
+        .is_allowed());
+}
+
+#[test]
+fn policy_channel_sys_path_boundaries_and_bypass_guards() {
+    use wp_core::config::RuntimeConfig;
+    use wp_core::policy::{PolicyDecision, PolicyEngine, PolicyProfile};
+    use wp_core::protocol::{ChannelRequest, SysOp};
+
+    let base = std::env::temp_dir().join(format!("wp_m1_path_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let allowed = base.join("allowed");
+    let allowed_evil = base.join("allowed_evil");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(allowed.join("sub")).unwrap();
+    std::fs::create_dir_all(allowed.join(".ssh")).unwrap();
+    std::fs::create_dir_all(allowed.join("AppData/Local/Google/Chrome/User Data/Default")).unwrap();
+    std::fs::create_dir_all(allowed.join("Windows/System32/config")).unwrap();
+    std::fs::create_dir_all(&allowed_evil).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    let ok_file = allowed.join("sub/report.log");
+    std::fs::write(&ok_file, "ok").unwrap();
+    std::fs::write(allowed.join(".ssh/id_rsa"), "key").unwrap();
+    std::fs::write(allowed.join(".env"), "SECRET=1").unwrap();
+    std::fs::write(allowed.join(".env.local"), "SECRET=2").unwrap();
+    std::fs::write(allowed.join("NTUSER.DAT"), "hive").unwrap();
+    std::fs::write(allowed.join("Windows/System32/config/SAM"), "sam").unwrap();
+    std::fs::write(
+        allowed.join("AppData/Local/Google/Chrome/User Data/Default/Cookies"),
+        "cookie",
+    )
+    .unwrap();
+    std::fs::write(allowed_evil.join("ok.txt"), "evil").unwrap();
+    std::fs::write(outside.join("secret.txt"), "out").unwrap();
+
+    let stat = |p: String| ChannelRequest::Sys(SysOp::FileStat { path: p });
+    let tail = |p: String| {
+        ChannelRequest::Sys(SysOp::ReadFileTail {
+            path: p,
+            max_bytes: Some(256),
+        })
+    };
+
+    // 1. Default empty allowed_read_roots denies Standard/Readonly, allows VmSandbox
+    let default_pe = PolicyEngine::from_config(&RuntimeConfig::default());
+    assert!(matches!(
+        default_pe.evaluate_channel_op(&stat(ok_file.to_string_lossy().into()), None),
+        PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied
+    ));
+    let mut vm_cfg = RuntimeConfig::default();
+    vm_cfg.profile = PolicyProfile::VmSandbox;
+    assert!(PolicyEngine::from_config(&vm_cfg)
+        .evaluate_channel_op(&stat(outside.join("secret.txt").to_string_lossy().into()), None)
+        .is_allowed());
+
+    // 2. Configure allowed_read_roots + custom pattern (must still enforce built-ins!)
+    let mut cfg = RuntimeConfig::default();
+    cfg.channels.sys.allowed_read_roots = vec![allowed.to_string_lossy().into_owned()];
+    cfg.channels.sys.denied_path_patterns = vec!["custom_blocked.txt".into()];
+    let pe = PolicyEngine::from_config(&cfg);
+
+    // Allowed regular file & missing FileStat inside allowed root (case-insensitive on Windows)
+    assert!(pe.evaluate_channel_op(&tail(ok_file.to_string_lossy().into()), None).is_allowed());
+    assert!(pe.evaluate_channel_op(
+        &stat(ok_file.to_string_lossy().to_uppercase()),
+        None
+    ).is_allowed());
+    assert!(pe.evaluate_channel_op(
+        &stat(allowed.join("new_dir/missing.txt").to_string_lossy().into()),
+        None
+    ).is_allowed());
+
+    // Empty / whitespace -> InvalidRequest
+    assert!(matches!(
+        pe.evaluate_channel_op(&stat("   ".into()), None),
+        PolicyDecision::Deny(ref e) if e.code == ErrorCode::InvalidRequest
+    ));
+
+    // Verbatim/device prefixes, drive-relative, raw '..', NTFS ADS, sibling prefix, outside -> PolicyDenied
+    let denied_paths = vec![
+        format!(r"\\?\{}", ok_file.display()),
+        r"\\.\pipe\winpercept".to_string(),
+        format!("//?/{}", ok_file.to_string_lossy().replace('\\', "/")),
+        "//./pipe/winpercept".to_string(),
+        "C:relative.txt".to_string(),
+        "C:".to_string(),
+        format!("{}\\..\\outside\\secret.txt", allowed.display()),
+        format!("{}\\missing\\..\\outside\\secret.txt", allowed.display()),
+        format!("{}:$DATA", ok_file.display()),
+        format!("{}\\.env::$DATA", allowed.display()),
+        allowed_evil.join("ok.txt").to_string_lossy().into_owned(),
+        outside.join("secret.txt").to_string_lossy().into_owned(),
+        allowed.join(".ssh/id_rsa").to_string_lossy().into_owned(),
+        format!("{}\\.ssh \\id_rsa", allowed.display()),
+        allowed.join(".env").to_string_lossy().into_owned(),
+        allowed.join(".env.local").to_string_lossy().into_owned(),
+        format!("{}\\.env.", allowed.display()),
+        allowed.join("NTUSER.DAT").to_string_lossy().into_owned(),
+        format!("{}\\ntuser.dat ", allowed.display()),
+        allowed.join("Windows/System32/config/SAM").to_string_lossy().into_owned(),
+        allowed
+            .join("AppData/Local/Google/Chrome/User Data/Default/Cookies")
+            .to_string_lossy()
+            .into_owned(),
+        allowed.join("sub/custom_blocked.txt").to_string_lossy().into_owned(),
+    ];
+    for p in denied_paths {
+        assert!(
+            matches!(
+                pe.evaluate_channel_op(&stat(p.clone()), None),
+                PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied
+            ),
+            "expected PolicyDenied for {p}"
+        );
+    }
+
+    // 3. NTFS directory junction inside allowed pointing to outside -> PolicyDenied (existing & missing child)
+    #[cfg(windows)]
+    {
+        let junc = allowed.join("escape_junction");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junc)
+            .arg(&outside)
+            .output();
+        if let Ok(out) = status {
+            if out.status.success() {
+                assert!(matches!(
+                    pe.evaluate_channel_op(&stat(junc.join("secret.txt").to_string_lossy().into()), None),
+                    PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied
+                ));
+                assert!(matches!(
+                    pe.evaluate_channel_op(&stat(junc.join("nonexistent_in_outside.txt").to_string_lossy().into()), None),
+                    PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied
+                ));
+            }
+        }
+        // Broken symlink fail-closed if symlink creation is permitted on host
+        let broken = allowed.join("broken_link.txt");
+        if std::os::windows::fs::symlink_file(outside.join("does_not_exist.txt"), &broken).is_ok() {
+            assert!(matches!(
+                pe.evaluate_channel_op(&stat(broken.to_string_lossy().into()), None),
+                PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied
+            ));
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
+    use wp_core::config::RuntimeConfig;
+    use wp_core::policy::{PolicyDecision, PolicyEngine, PolicyProfile};
+    use wp_core::protocol::{CdpOp, ChannelRequest, ExcelOp, SysOp};
+
+    let ops = vec![
+        (
+            ChannelRequest::Sys(SysOp::SetClipboardText {
+                text: "secret_clip_payload_xyz".into(),
+            }),
+            "secret_clip_payload_xyz",
+        ),
+        (
+            ChannelRequest::Excel(ExcelOp::WriteCell {
+                sheet: None,
+                cell: "B2".into(),
+                value: "secret_cell_payload_xyz".into(),
+            }),
+            "secret_cell_payload_xyz",
+        ),
+        (
+            ChannelRequest::Excel(ExcelOp::WriteRange {
+                sheet: Some("Sales".into()),
+                range: "A1:B2".into(),
+                values: vec![vec!["secret_range_payload_xyz".into()]],
+            }),
+            "secret_range_payload_xyz",
+        ),
+        (
+            ChannelRequest::Cdp(CdpOp::ClickSelector {
+                port: None,
+                target_id: "t1".into(),
+                selector: "#submit".into(),
+            }),
+            "",
+        ),
+        (
+            ChannelRequest::Cdp(CdpOp::SetValueSelector {
+                port: Some(9333),
+                target_id: "t2".into(),
+                selector: "#pwd".into(),
+                value: "secret_cdp_payload_xyz".into(),
+            }),
+            "secret_cdp_payload_xyz",
+        ),
+    ];
+
+    assert_eq!(
+        PolicyEngine::expected_channel_consent_scope(&ops[1].0).as_deref(),
+        Some("channel:excel:write_cell:active:B2")
+    );
+    assert_eq!(
+        PolicyEngine::expected_channel_consent_scope(&ops[2].0).as_deref(),
+        Some("channel:excel:write_range:Sales:A1:B2")
+    );
+    assert_eq!(
+        PolicyEngine::expected_channel_consent_scope(&ops[3].0).as_deref(),
+        Some("channel:cdp:click_selector:9222:t1:#submit")
+    );
+    assert_eq!(
+        PolicyEngine::expected_channel_consent_scope(&ops[4].0).as_deref(),
+        Some("channel:cdp:set_value_selector:9333:t2:#pwd")
+    );
+    let clip_scope = PolicyEngine::expected_channel_consent_scope(&ops[0].0).unwrap();
+    assert!(clip_scope.starts_with("channel:sys:set_clipboard_text:"));
+    assert_eq!(
+        clip_scope.len(),
+        "channel:sys:set_clipboard_text:".len() + 12
+    );
+
+    let std_pe = PolicyEngine::from_config(&RuntimeConfig::default());
+    let mut ro_cfg = RuntimeConfig::default();
+    ro_cfg.profile = PolicyProfile::Readonly;
+    let ro_pe = PolicyEngine::from_config(&ro_cfg);
+    let mut vm_cfg = RuntimeConfig::default();
+    vm_cfg.profile = PolicyProfile::VmSandbox;
+    let vm_pe = PolicyEngine::from_config(&vm_cfg);
+    let mut noconsent_cfg = RuntimeConfig::default();
+    noconsent_cfg.channels.require_consent_on_mutating = false;
+    let noconsent_pe = PolicyEngine::from_config(&noconsent_cfg);
+
+    for (req, secret_val) in &ops {
+        let scope = PolicyEngine::expected_channel_consent_scope(req).unwrap();
+
+        // Readonly denies all mutating channel ops
+        assert!(matches!(
+            ro_pe.evaluate_channel_op(req, Some(&scope)),
+            PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied
+        ));
+
+        // VmSandbox allows without token
+        assert!(vm_pe.evaluate_channel_op(req, None).is_allowed());
+
+        // Standard with require_consent_on_mutating = false allows without token
+        assert!(noconsent_pe.evaluate_channel_op(req, None).is_allowed());
+
+        // Standard without token or mismatched token -> RequireConsent without leaking payload
+        for bad_tok in [None, Some("wrong_token")] {
+            match std_pe.evaluate_channel_op(req, bad_tok) {
+                PolicyDecision::RequireConsent {
+                    reason,
+                    expected_scope,
+                } => {
+                    assert_eq!(expected_scope, scope);
+                    if !secret_val.is_empty() {
+                        assert!(!reason.contains(secret_val));
+                    }
+                    let err = PolicyDecision::RequireConsent {
+                        reason,
+                        expected_scope,
+                    }
+                    .into_result()
+                    .unwrap_err();
+                    assert_eq!(err.code, ErrorCode::ConsentRequired);
+                    assert_eq!(
+                        err.details.as_deref(),
+                        Some(format!("expected_consent_token={scope}").as_str())
+                    );
+                }
+                other => panic!("expected RequireConsent, got {other:?}"),
+            }
+        }
+
+        // Standard with exact token -> Allow
+        assert!(std_pe.evaluate_channel_op(req, Some(&scope)).is_allowed());
     }
 }

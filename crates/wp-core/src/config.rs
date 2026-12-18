@@ -141,6 +141,66 @@ impl Default for RiskBlockedConfig {
     }
 }
 
+/// Built-in sensitive path patterns denied for `ch-sys` file reads across `standard` and `readonly` profiles.
+pub fn default_denied_path_patterns() -> Vec<String> {
+    vec![
+        "/.ssh/".into(),
+        "/.aws/".into(),
+        "/.gnupg/".into(),
+        "/.kube/".into(),
+        "/.azure/".into(),
+        "/appdata/local/google/chrome/user data/".into(),
+        "/appdata/local/microsoft/edge/user data/".into(),
+        "/appdata/roaming/mozilla/firefox/profiles/".into(),
+        "/windows/system32/config/".into(),
+        "ntuser.dat".into(),
+        ".env".into(),
+    ]
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Fail-closed policy configuration for `ch-sys` file and clipboard reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysChannelPolicy {
+    #[serde(default)]
+    pub allowed_read_roots: Vec<String>,
+    #[serde(default = "default_denied_path_patterns")]
+    pub denied_path_patterns: Vec<String>,
+    #[serde(default)]
+    pub allow_clipboard_read: bool,
+}
+
+impl Default for SysChannelPolicy {
+    fn default() -> Self {
+        Self {
+            allowed_read_roots: Vec::new(),
+            denied_path_patterns: default_denied_path_patterns(),
+            allow_clipboard_read: false,
+        }
+    }
+}
+
+/// Policy configuration for multi-channel (`ch-sys`, `ch-com`, `ch-cdp`) operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelPolicyConfig {
+    #[serde(default)]
+    pub sys: SysChannelPolicy,
+    #[serde(default = "default_true")]
+    pub require_consent_on_mutating: bool,
+}
+
+impl Default for ChannelPolicyConfig {
+    fn default() -> Self {
+        Self {
+            sys: SysChannelPolicy::default(),
+            require_consent_on_mutating: true,
+        }
+    }
+}
+
 /// Complete runtime configuration merged from `budget.default.toml` and `policy.standard.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeConfig {
@@ -156,6 +216,8 @@ pub struct RuntimeConfig {
     pub profile: PolicyProfile,
     pub safety: SafetyConfig,
     pub takeover: TakeoverConfig,
+    #[serde(default)]
+    pub channels: ChannelPolicyConfig,
     pub destructive_keywords: Vec<String>,
     pub pii_deny_apps: Vec<String>,
     pub risk_blocked: RiskBlockedConfig,
@@ -173,6 +235,7 @@ impl Default for RuntimeConfig {
             profile: PolicyProfile::Standard,
             safety: SafetyConfig::default(),
             takeover: TakeoverConfig::default(),
+            channels: ChannelPolicyConfig::default(),
             destructive_keywords: vec![
                 "delete".into(),
                 "remove".into(),
@@ -615,6 +678,18 @@ impl RuntimeConfig {
                 }
                 ("risk_blocked", "title_keywords") => {
                     self.risk_blocked.title_keywords = val.as_str_array(&key)?;
+                }
+                ("channels", "require_consent_on_mutating") => {
+                    self.channels.require_consent_on_mutating = val.as_bool(&key)?;
+                }
+                ("channels.sys", "allowed_read_roots") => {
+                    self.channels.sys.allowed_read_roots = val.as_str_array(&key)?;
+                }
+                ("channels.sys", "denied_path_patterns") => {
+                    self.channels.sys.denied_path_patterns = val.as_str_array(&key)?;
+                }
+                ("channels.sys", "allow_clipboard_read") => {
+                    self.channels.sys.allow_clipboard_read = val.as_bool(&key)?;
                 }
                 _ => {}
             }

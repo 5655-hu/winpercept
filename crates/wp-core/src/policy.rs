@@ -1,11 +1,16 @@
 //! 4-tier deterministic risk policy (`Read`, `MutateSafe`, `DestructiveExternal`, `BlockedAuthSecurity`).
 
-use crate::config::{RiskBlockedConfig, RuntimeConfig, SafetyConfig};
+use crate::config::{
+    default_denied_path_patterns, ChannelPolicyConfig, RiskBlockedConfig, RuntimeConfig,
+    SafetyConfig,
+};
 use crate::error::{ErrorCode, WpError};
 use crate::evidence::Evidence;
 use crate::identity::{is_destructive_with_keywords, BoundRef};
-use crate::protocol::ActionKind;
+use crate::protocol::{ActionKind, CdpOp, ChannelRequest, ExcelOp, SysOp};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Component, Path, PathBuf};
 
 /// 4-tier operational risk classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +97,7 @@ fn exe_basename(process_name: &str) -> &str {
 pub struct PolicyEngine {
     profile: PolicyProfile,
     safety: SafetyConfig,
+    channels: ChannelPolicyConfig,
     destructive_keywords: Vec<String>,
     pii_deny_apps: Vec<String>,
     risk_blocked: RiskBlockedConfig,
@@ -102,6 +108,7 @@ impl PolicyEngine {
         Self {
             profile: cfg.profile,
             safety: cfg.safety.clone(),
+            channels: cfg.channels.clone(),
             destructive_keywords: cfg.destructive_keywords.clone(),
             pii_deny_apps: cfg.pii_deny_apps.clone(),
             risk_blocked: cfg.risk_blocked.clone(),
@@ -114,6 +121,10 @@ impl PolicyEngine {
 
     pub fn safety(&self) -> &SafetyConfig {
         &self.safety
+    }
+
+    pub fn channels(&self) -> &ChannelPolicyConfig {
+        &self.channels
     }
 
     /// Returns true if the target process matches `[pii_deny_apps]` (blocked across ALL profiles).
@@ -297,5 +308,451 @@ impl PolicyEngine {
                 }
             }
         }
+    }
+
+    /// Deterministic per-operation consent scope token for mutating channel ops (`None` for read-only ops).
+    pub fn expected_channel_consent_scope(req: &ChannelRequest) -> Option<String> {
+        match req {
+            ChannelRequest::Sys(SysOp::SetClipboardText { text }) => Some(format!(
+                "channel:sys:set_clipboard_text:{}",
+                sha256_hex_12(text.as_bytes())
+            )),
+            ChannelRequest::Excel(ExcelOp::WriteCell { sheet, cell, .. }) => Some(format!(
+                "channel:excel:write_cell:{}:{cell}",
+                sheet_or_active(sheet.as_deref())
+            )),
+            ChannelRequest::Excel(ExcelOp::WriteRange { sheet, range, .. }) => Some(format!(
+                "channel:excel:write_range:{}:{range}",
+                sheet_or_active(sheet.as_deref())
+            )),
+            ChannelRequest::Cdp(CdpOp::ClickSelector {
+                port,
+                target_id,
+                selector,
+            }) => Some(format!(
+                "channel:cdp:click_selector:{}:{target_id}:{selector}",
+                port.unwrap_or(9222)
+            )),
+            ChannelRequest::Cdp(CdpOp::SetValueSelector {
+                port,
+                target_id,
+                selector,
+                ..
+            }) => Some(format!(
+                "channel:cdp:set_value_selector:{}:{target_id}:{selector}",
+                port.unwrap_or(9222)
+            )),
+            ChannelRequest::Sys(
+                SysOp::ListProcesses
+                | SysOp::FileStat { .. }
+                | SysOp::ReadFileTail { .. }
+                | SysOp::GetClipboardText,
+            )
+            | ChannelRequest::Excel(ExcelOp::GetWorkbookStatus | ExcelOp::ReadRange { .. })
+            | ChannelRequest::Cdp(CdpOp::ListTargets { .. } | CdpOp::ObserveDom { .. }) => None,
+        }
+    }
+
+    /// Evaluate multi-channel (`ch-sys`, `ch-com`, `ch-cdp`) read boundaries and mutating consent.
+    pub fn evaluate_channel_op(
+        &self,
+        req: &ChannelRequest,
+        consent_token: Option<&str>,
+    ) -> PolicyDecision {
+        match req {
+            ChannelRequest::Sys(SysOp::ListProcesses)
+            | ChannelRequest::Excel(ExcelOp::GetWorkbookStatus | ExcelOp::ReadRange { .. })
+            | ChannelRequest::Cdp(CdpOp::ListTargets { .. } | CdpOp::ObserveDom { .. }) => {
+                PolicyDecision::Allow
+            }
+            ChannelRequest::Sys(SysOp::GetClipboardText) => match self.profile {
+                PolicyProfile::VmSandbox => PolicyDecision::Allow,
+                PolicyProfile::Standard | PolicyProfile::Readonly => {
+                    if self.channels.sys.allow_clipboard_read {
+                        PolicyDecision::Allow
+                    } else {
+                        PolicyDecision::Deny(WpError::new(
+                            ErrorCode::PolicyDenied,
+                            format!(
+                                "ch-sys clipboard read denied by default under '{}' profile; enable [channels.sys].allow_clipboard_read or pass --allow-clipboard-read",
+                                self.profile.as_str()
+                            ),
+                        ))
+                    }
+                }
+            },
+            ChannelRequest::Sys(SysOp::FileStat { path } | SysOp::ReadFileTail { path, .. }) => {
+                match self.profile {
+                    PolicyProfile::VmSandbox => PolicyDecision::Allow,
+                    PolicyProfile::Standard | PolicyProfile::Readonly => {
+                        match self.evaluate_sys_read_path(path) {
+                            Ok(()) => PolicyDecision::Allow,
+                            Err(err) => PolicyDecision::Deny(err),
+                        }
+                    }
+                }
+            }
+            ChannelRequest::Sys(SysOp::SetClipboardText { .. })
+            | ChannelRequest::Excel(ExcelOp::WriteCell { .. } | ExcelOp::WriteRange { .. })
+            | ChannelRequest::Cdp(
+                CdpOp::ClickSelector { .. } | CdpOp::SetValueSelector { .. },
+            ) => match self.profile {
+                PolicyProfile::Readonly => PolicyDecision::Deny(WpError::new(
+                    ErrorCode::PolicyDenied,
+                    format!(
+                        "mutating channel op '{}' is denied under 'readonly' policy profile",
+                        channel_op_label(req)
+                    ),
+                )),
+                PolicyProfile::VmSandbox => PolicyDecision::Allow,
+                PolicyProfile::Standard => {
+                    if !self.channels.require_consent_on_mutating {
+                        return PolicyDecision::Allow;
+                    }
+                    let expected_scope = Self::expected_channel_consent_scope(req)
+                        .expect("mutating channel op must define consent scope");
+                    if consent_token == Some(expected_scope.as_str()) {
+                        PolicyDecision::Allow
+                    } else {
+                        PolicyDecision::RequireConsent {
+                            reason: channel_consent_reason(req),
+                            expected_scope,
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+    fn evaluate_sys_read_path(&self, raw: &str) -> Result<(), WpError> {
+        validate_raw_sys_path(raw)?;
+
+        if self.channels.sys.allowed_read_roots.is_empty() {
+            return Err(WpError::new(
+                ErrorCode::PolicyDenied,
+                "ch-sys file read denied: no allowed_read_roots configured",
+            ));
+        }
+
+        let canonical_roots: Vec<PathBuf> = self
+            .channels
+            .sys
+            .allowed_read_roots
+            .iter()
+            .filter(|r| !r.trim().is_empty())
+            .filter_map(|r| std::fs::canonicalize(r).ok())
+            .map(|p| normalize_windows_path(&p))
+            .collect();
+
+        if canonical_roots.is_empty() {
+            return Err(WpError::new(
+                ErrorCode::PolicyDenied,
+                "ch-sys file read denied: no configured allowed_read_roots resolved to an existing directory",
+            ));
+        }
+
+        let resolved_norm = resolve_and_normalize_target(raw)?;
+        if !canonical_roots
+            .iter()
+            .any(|root| resolved_norm.starts_with(root))
+        {
+            return Err(WpError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "ch-sys file read denied: path '{}' is outside configured allowed_read_roots",
+                    raw.trim()
+                ),
+            ));
+        }
+
+        let norm_slash = resolved_norm.to_string_lossy().replace('\\', "/");
+        let built_in = default_denied_path_patterns();
+        for pat in built_in
+            .iter()
+            .chain(self.channels.sys.denied_path_patterns.iter())
+        {
+            if matches_denied_pattern(&norm_slash, pat) {
+                return Err(WpError::new(
+                    ErrorCode::PolicyDenied,
+                    format!(
+                        "ch-sys file read denied: path matches sensitive-path denylist pattern '{pat}'"
+                    ),
+                ));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn sha256_hex_12(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    hex[..12].to_string()
+}
+
+fn sheet_or_active(sheet: Option<&str>) -> &str {
+    sheet.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("active")
+}
+
+fn channel_op_label(req: &ChannelRequest) -> &'static str {
+    match req {
+        ChannelRequest::Sys(SysOp::ListProcesses) => "sys.list_processes",
+        ChannelRequest::Sys(SysOp::FileStat { .. }) => "sys.file_stat",
+        ChannelRequest::Sys(SysOp::ReadFileTail { .. }) => "sys.read_file_tail",
+        ChannelRequest::Sys(SysOp::GetClipboardText) => "sys.get_clipboard_text",
+        ChannelRequest::Sys(SysOp::SetClipboardText { .. }) => "sys.set_clipboard_text",
+        ChannelRequest::Excel(ExcelOp::GetWorkbookStatus) => "excel.get_workbook_status",
+        ChannelRequest::Excel(ExcelOp::ReadRange { .. }) => "excel.read_range",
+        ChannelRequest::Excel(ExcelOp::WriteCell { .. }) => "excel.write_cell",
+        ChannelRequest::Excel(ExcelOp::WriteRange { .. }) => "excel.write_range",
+        ChannelRequest::Cdp(CdpOp::ListTargets { .. }) => "cdp.list_targets",
+        ChannelRequest::Cdp(CdpOp::ObserveDom { .. }) => "cdp.observe_dom",
+        ChannelRequest::Cdp(CdpOp::ClickSelector { .. }) => "cdp.click_selector",
+        ChannelRequest::Cdp(CdpOp::SetValueSelector { .. }) => "cdp.set_value_selector",
+    }
+}
+
+fn channel_consent_reason(req: &ChannelRequest) -> String {
+    match req {
+        ChannelRequest::Sys(SysOp::SetClipboardText { .. }) => {
+            "channel op 'sys.set_clipboard_text' requires explicit consent token".into()
+        }
+        ChannelRequest::Excel(ExcelOp::WriteCell { sheet, cell, .. }) => format!(
+            "channel op 'excel.write_cell' on '{}:{cell}' requires explicit consent token",
+            sheet_or_active(sheet.as_deref())
+        ),
+        ChannelRequest::Excel(ExcelOp::WriteRange { sheet, range, .. }) => format!(
+            "channel op 'excel.write_range' on '{}:{range}' requires explicit consent token",
+            sheet_or_active(sheet.as_deref())
+        ),
+        ChannelRequest::Cdp(CdpOp::ClickSelector {
+            target_id,
+            selector,
+            ..
+        }) => format!(
+            "channel op 'cdp.click_selector' on '{target_id}:{selector}' requires explicit consent token"
+        ),
+        ChannelRequest::Cdp(CdpOp::SetValueSelector {
+            target_id,
+            selector,
+            ..
+        }) => format!(
+            "channel op 'cdp.set_value_selector' on '{target_id}:{selector}' requires explicit consent token"
+        ),
+        _ => format!(
+            "channel op '{}' requires explicit consent token",
+            channel_op_label(req)
+        ),
+    }
+}
+
+fn validate_raw_sys_path(raw: &str) -> Result<(), WpError> {
+    if raw.trim().is_empty() {
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            "ch-sys file path must not be empty",
+        ));
+    }
+
+    let slash_norm = raw.replace('\\', "/");
+    if slash_norm.starts_with("//?/") || slash_norm.starts_with("//./") {
+        return Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            "ch-sys file read denied: verbatim or device path prefixes are forbidden",
+        ));
+    }
+
+    let mut comps = Path::new(raw).components();
+    if matches!(comps.next(), Some(Component::Prefix(_)))
+        && !matches!(comps.next(), Some(Component::RootDir))
+    {
+        return Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            "ch-sys file read denied: drive-relative Windows paths are forbidden",
+        ));
+    }
+
+    if raw
+        .split(['/', '\\'])
+        .any(|seg| seg == ".." || seg.trim_end_matches(' ') == "..")
+    {
+        return Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            "ch-sys file read denied: parent directory traversal ('..') is forbidden",
+        ));
+    }
+
+    let bytes = raw.as_bytes();
+    let after_drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        &raw[2..]
+    } else {
+        raw
+    };
+    if after_drive.contains(':') {
+        return Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            "ch-sys file read denied: NTFS alternate data stream syntax (':') is forbidden",
+        ));
+    }
+
+    Ok(())
+}
+
+fn normalize_windows_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let stripped = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.into_owned()
+    };
+    if cfg!(windows) {
+        PathBuf::from(stripped.to_lowercase())
+    } else {
+        PathBuf::from(stripped)
+    }
+}
+
+fn resolve_and_normalize_target(raw: &str) -> Result<PathBuf, WpError> {
+    let raw_path = Path::new(raw);
+    let abs_target = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::PolicyDenied,
+                    format!("ch-sys file read denied: failed to resolve current_dir: {e}"),
+                )
+            })?
+            .join(raw_path)
+    };
+
+    match std::fs::symlink_metadata(&abs_target) {
+        Ok(_) => {
+            let canon = std::fs::canonicalize(&abs_target).map_err(|e| {
+                WpError::new(
+                    ErrorCode::PolicyDenied,
+                    format!("ch-sys file read denied: unresolvable symlink/path: {e}"),
+                )
+            })?;
+            Ok(normalize_windows_path(&canon))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut cur = abs_target;
+            let mut tail: Vec<std::ffi::OsString> = Vec::new();
+            loop {
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(_) => {
+                        let canon = std::fs::canonicalize(&cur).map_err(|err| {
+                            WpError::new(
+                                ErrorCode::PolicyDenied,
+                                format!("ch-sys file read denied: unresolvable ancestor symlink/path: {err}"),
+                            )
+                        })?;
+                        let mut resolved = normalize_windows_path(&canon);
+                        for seg in tail.iter().rev() {
+                            let s = seg.to_string_lossy();
+                            if s == "." {
+                                continue;
+                            }
+                            if s == ".." {
+                                return Err(WpError::new(
+                                    ErrorCode::PolicyDenied,
+                                    "ch-sys file read denied: parent directory traversal ('..') is forbidden",
+                                ));
+                            }
+                            let part = if cfg!(windows) {
+                                s.to_lowercase()
+                            } else {
+                                s.into_owned()
+                            };
+                            resolved.push(part);
+                        }
+                        return Ok(resolved);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        let Some(name) = cur.file_name().map(|n| n.to_os_string()) else {
+                            return Err(WpError::new(
+                                ErrorCode::PolicyDenied,
+                                "ch-sys file read denied: no existing ancestor found",
+                            ));
+                        };
+                        tail.push(name);
+                        if !cur.pop() {
+                            return Err(WpError::new(
+                                ErrorCode::PolicyDenied,
+                                "ch-sys file read denied: no existing ancestor found",
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        return Err(WpError::new(
+                            ErrorCode::PolicyDenied,
+                            format!("ch-sys file read denied: ancestor metadata error: {err}"),
+                        ));
+                    }
+                }
+            }
+        }
+        Err(e) => Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            format!("ch-sys file read denied: metadata check failed: {e}"),
+        )),
+    }
+}
+
+fn matches_denied_pattern(norm_slash_path: &str, pat: &str) -> bool {
+    let pat = pat.replace('\\', "/").trim().to_lowercase();
+    if pat.is_empty() {
+        return false;
+    }
+
+    let path_lower = norm_slash_path.replace('\\', "/").to_lowercase();
+    let path_stripped = path_lower
+        .strip_prefix("//?/unc/")
+        .map(|r| format!("//{r}"))
+        .or_else(|| path_lower.strip_prefix("//?/").map(|r| r.to_string()))
+        .unwrap_or(path_lower);
+
+    let norm_clean = path_stripped
+        .split('/')
+        .enumerate()
+        .map(|(idx, seg)| {
+            let no_stream = if idx == 0
+                && seg.len() == 2
+                && seg.as_bytes()[0].is_ascii_alphabetic()
+                && seg.as_bytes()[1] == b':'
+            {
+                seg
+            } else {
+                seg.split(':').next().unwrap_or(seg)
+            };
+            no_stream.trim_end_matches(['.', ' '])
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+
+    let norm_with_slash = format!("{}/", norm_clean.trim_end_matches('/'));
+    let file_name = norm_clean.rsplit('/').next().unwrap_or("");
+
+    if pat == ".env" {
+        norm_clean
+            .split('/')
+            .any(|seg| seg == ".env" || seg.starts_with(".env."))
+    } else if pat.contains('/') {
+        norm_clean.contains(&pat) || norm_with_slash.contains(&pat)
+    } else {
+        file_name == pat
+            || file_name.starts_with(&format!("{pat}."))
+            || norm_clean.split('/').any(|seg| seg == pat)
+            || norm_clean.contains(&pat)
     }
 }

@@ -1,0 +1,82 @@
+# Security Policy & Trust Boundary (`WinPercept`)
+
+This document defines the security model, OS-user privilege boundary, `v1.1.0` channel permission controls, deterministic verification scope, and vulnerability reporting process for **WinPercept**.
+
+---
+
+## 1. Trust & OS-User Privilege Boundary
+
+`WinPercept` (`winpercept.exe`, `wp-daemon`, and `--worker-mode` subprocesses) executes with the **privileges of the invoking Windows user account** inside the active Windows desktop session.
+
+- **Redaction is defense-in-depth, NOT OS/VM privilege isolation.**
+  `wp_core::redact` (3-layer synchronous scrubbing for `IsPassword` fields, `[pii_deny_apps]`, and secret/Luhn patterns) and `flight_recorder` post-redaction sanitization are designed to reduce accidental credential or PII leakage into LLM contexts and diagnostic archives. They do **not** isolate an untrusted agent from resources accessible to the invoking Windows user account.
+- **Recommended isolation for untrusted or semi-trusted agents:**
+  Run `WinPercept` and the driving agent inside **Windows Sandbox**, a dedicated **virtual machine (VM)**, or a **low-privilege Windows user account** with minimal filesystem, browser profile, and credential access.
+- **Complementary OS & Session Controls:**
+  - `wp-daemon` Named Pipes apply a Windows DACL restricting access to Owner (`OW`) and LocalSystem (`SY`).
+  - Windows `UIPI` (User Interface Privilege Isolation) prevents a non-elevated `WinPercept` process from injecting input into elevated (`UAC` / administrator) windows.
+  - `[risk_blocked]` in `config/policy.standard.toml` blocks observation/interaction with known credential and admin surfaces (`CredentialUIBroker.exe`, `SecHealthUI.exe`, `regedit.exe`, `Taskmgr.exe`).
+  - `Raw Input` (`hDevice != 0`) and `Ctrl+Alt+Pause` provide hardware-level human takeover with `ModifierGuard` `KEYUP` cleanup.
+
+---
+
+## 2. Channel Permission Controls (`v1.1.0`)
+
+Starting in `v1.1.0`, structured channels (`ch-sys`, `Excel COM`, `Edge CDP`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]` and `[channels.sys]`) and `PolicyEngine::evaluate_channel_op`.
+
+### 2.1 `ch-sys` Fail-Closed Read Boundary (`Standard` & `Readonly` profiles)
+
+- **Default deny on filesystem & clipboard reads:**
+  - `allowed_read_roots = []`: `SysOp::FileStat` and `SysOp::ReadFileTail` are denied by default until explicit directories are configured in `[channels.sys].allowed_read_roots` or passed via `winpercept daemon --allow-read-root <DIR>` (repeatable).
+  - `allow_clipboard_read = false`: `SysOp::GetClipboardText` is denied by default unless `[channels.sys].allow_clipboard_read = true` or `winpercept daemon --allow-clipboard-read` is passed.
+  - `SysOp::ListProcesses` remains allowed for read-only process enumeration.
+- **Pre-resolution Windows path guards & canonical containment:**
+  Before path resolution, raw paths are rejected if they are empty/whitespace, use Windows verbatim/device prefixes (`\\?\`, `\\.\`, `//?/`, `//./`), use drive-relative syntax (e.g., `C:foo.txt`), contain raw `..` segments, or contain NTFS Alternate Data Streams (`:` after an optional drive prefix, e.g., `file.txt::$DATA`). Configured roots and target paths are canonicalized (resolving symlinks and junctions, or canonicalizing the nearest existing ancestor for missing `FileStat` targets) and verified with component-aware `Path::starts_with`.
+- **Unbypassable sensitive-path denylist:**
+  Even inside an explicitly allowed root, `PolicyEngine` rejects paths matching the union of the built-in denylist and `[channels.sys].denied_path_patterns`:
+  - `/.ssh/`, `/.aws/`, `/.gnupg/`, `/.kube/`, `/.azure/`
+  - `/appdata/local/google/chrome/user data/`, `/appdata/local/microsoft/edge/user data/`, `/appdata/roaming/mozilla/firefox/profiles/`
+  - `/windows/system32/config/`, `ntuser.dat`, `.env` (including `.env.*` variants)
+
+### 2.2 Per-Operation `consent_token` for Mutating Channel Ops
+
+Under `PolicyProfile::Standard` (with `[channels].require_consent_on_mutating = true` by default), **all 5 mutating channel operations** require an exact per-operation `consent_token` matching `PolicyEngine::expected_channel_consent_scope`:
+
+| Channel Operation | Expected `consent_token` Scope |
+| :--- | :--- |
+| `SysOp::SetClipboardText { text }` | `channel:sys:set_clipboard_text:<sha256_12(text)>` |
+| `ExcelOp::WriteCell { sheet, cell, .. }` | `channel:excel:write_cell:<sheet\|active>:<cell>` |
+| `ExcelOp::WriteRange { sheet, range, .. }` | `channel:excel:write_range:<sheet\|active>:<range>` |
+| `CdpOp::ClickSelector { port, target_id, selector }` | `channel:cdp:click_selector:<port\|9222>:<target_id>:<selector>` |
+| `CdpOp::SetValueSelector { port, target_id, selector, .. }` | `channel:cdp:set_value_selector:<port\|9222>:<target_id>:<selector>` |
+
+- Missing or mismatched tokens fail closed with `CONSENT_REQUIRED` (`details = "expected_consent_token=<scope>"`) without mutating state.
+- `PolicyDenied` and `ConsentRequired` channel outcomes are logged (post-redaction) into `flight_recorder` (`F6AgentReasoning`) when `--record-failures` is enabled.
+- Under `PolicyProfile::Readonly`, all mutating channel operations are denied (`POLICY_DENIED`).
+- Under `PolicyProfile::VmSandbox`, channel operations are permitted for isolated sandbox/VM execution.
+- `consent_token` is forwarded consistently across CLI (`winpercept channel ... --consent-token <TOKEN>`), MCP `act` (`consent_token`), and the Python SDK (`channel_sys`, `channel_excel`, `channel_cdp`).
+
+---
+
+## 3. Verification Scope & Limitations
+
+All security and safety metrics reported in `README.md`, `CHANGELOG.md`, and `eval/reports/` (`S1`–`S4`, `Layer A`, and `Layer B` 4-task `offline_harness_verified` ablation) are **deterministic fixture/harness regression checks** executed against controlled test targets (`TrapFixture`, `CanvasFixture`, `DpiUnawareFixture`, local mock CDP, and local Windows desktop baselines).
+
+- These suites verify specific implemented invariants (7-gate occlusion/stability guards, PII scrubbing, `ch-sys` path/clipboard boundaries, per-op `consent_token` enforcement, `Raw Input` freeze latency, and token/byte caps).
+- They do **not** represent universal guarantees across arbitrary third-party desktop applications, and they do **not** substitute for long-term real-application testing or an **independent third-party security audit**.
+- In GitHub Actions CI, `windows-build-and-test` runs unit/contract tests, license/packaging checks, and the headless-safe `s3-multichannel` suite, whereas interactive GUI suites (`s1-adversarial`, `layer_a_bench.py`, `s2-native`, `s4-chinese-dpi`, `layer_b_ablation.py`) require an unlocked interactive Windows desktop session (`windows-eval-gui` runs non-blocking on push/PR and strict on `workflow_dispatch`).
+
+---
+
+## 4. Vulnerability Reporting
+
+Please **do not** report security vulnerabilities, bypass PoCs, or sensitive findings in public GitHub issues.
+
+1. Submit a private report via **GitHub Security Advisories**:  
+   `https://github.com/5655-hu/winpercept/security/advisories/new`
+2. Include:
+   - Affected `WinPercept` version / commit SHA and Windows version
+   - Impacted component (`wp-core`, `wp-cli`, `ch-sys`, `Excel COM`, `Edge CDP`, `MCP`, or `sdks/python`)
+   - Minimal reproduction steps and expected vs. actual behavior
+   - Impact assessment relative to the OS-user privilege boundary above
+3. Binary integrity: until Authenticode signing via `SignPath.io` (`docs/SIGNING_SIGNPATH.md`) is active, always verify release artifact `SHA-256` checksums before running downloaded binaries.

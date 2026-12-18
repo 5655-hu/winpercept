@@ -3,6 +3,29 @@
 All notable changes to **WinPercept** are documented in this file.
 WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles into a single native Windows binary (`winpercept.exe`) plus a zero-dependency Python Named-Pipe SDK (`sdks/python/`).
 
+## [1.1.0] - 2026-12-18
+
+### Security & Hardening
+- **Fail-Closed `ch-sys` Read Boundary (`wp-core`, `wp-cli`)**:
+  - Added `ChannelPolicyConfig` and `SysChannelPolicy` (`[channels]` / `[channels.sys]` in `config/policy.standard.toml`) with fail-closed defaults: `allowed_read_roots = []` and `allow_clipboard_read = false`.
+  - `SysOp::FileStat` and `SysOp::ReadFileTail` enforce pre-resolution Windows path guards (rejecting verbatim/device prefixes `\\?\` / `\\.\`, drive-relative paths, raw `..` segments, and NTFS Alternate Data Streams), canonicalize roots and targets (following symlinks/junctions or canonicalizing the nearest existing ancestor for missing `FileStat` paths), enforce `Path::starts_with` containment, and enforce a built-in + configured sensitive-path denylist (`/.ssh/`, `/.aws/`, `/.gnupg/`, `/.kube/`, `/.azure/`, Chrome/Edge/Firefox profiles, `/windows/system32/config/`, `ntuser.dat`, `.env`).
+  - `SysOp::GetClipboardText` is denied under `Standard` and `Readonly` profiles unless explicitly enabled via `[channels.sys].allow_clipboard_read = true` or `winpercept daemon --allow-clipboard-read`.
+  - Added repeatable `--allow-read-root <DIR>` and `--allow-clipboard-read` flags to `winpercept daemon`.
+- **Per-Operation `consent_token` for All Mutating Channel Ops (`wp-core`, `wp-cli`, `sdks/python/`)**:
+  - Wrapped `DaemonRequest::ChannelOp` in wire-compatible `ChannelOpRequest` (`#[serde(flatten)]` + optional `consent_token`).
+  - Routed all `handle_channel_op` calls through `PolicyEngine::evaluate_channel_op`, logging `PolicyDenied` and `ConsentRequired` outcomes into `flight_recorder` (`F6AgentReasoning`).
+  - Required exact per-operation `consent_token` matching `PolicyEngine::expected_channel_consent_scope` under `Standard` (`require_consent_on_mutating = true`) for all 5 mutating channel operations (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`), returning `CONSENT_REQUIRED` (`expected_consent_token=<scope>`) otherwise; denied all mutating ops under `Readonly`.
+  - Forwarded `consent_token` across `winpercept channel ... --consent-token <TOKEN>`, MCP `act`, and Python SDK (`channel_sys`, `channel_excel`, `channel_cdp`).
+
+### CI, Packaging & Documentation
+- **Expanded GitHub Actions CI (`.github/workflows/ci.yml`)**:
+  - Added `workflow_dispatch` trigger, `cargo check --workspace --tests`, locked release build (`cargo build --release --locked --workspace`), `audit_licenses.py`, `validate_npm.mjs`, fixture build, and headless-safe `s3-multichannel --strict` in required `windows-build-and-test`, plus a separate `windows-eval-gui` job for `s1-adversarial` and `layer_a_bench.py --iterations 5` with report artifact uploads.
+- **Security & Evidence Documentation (`SECURITY.md`, `README.md`, `README.zh-CN.md`)**:
+  - Added `SECURITY.md` documenting the OS-user privilege boundary (redaction as defense-in-depth, not privilege isolation), channel permission controls, deterministic harness verification scope/limitations, and vulnerability reporting.
+  - Added the **Security Model, Trust Boundary & Evidence Scope** section and **CI vs. Local Desktop Verification Matrix** to `README.md` and `README.zh-CN.md`, and calibrated regression harness evidence framing.
+- **Version Alignment (`1.1.0`)**:
+  - Bumped workspace, `wp-core`, `wp-cli`, and Python SDK (`sdks/python/`) versions to `1.1.0`, and updated `packaging/npm/validate_npm.mjs` `--help` version check to accept `winpercept v1.x.y` while preserving unpublished `v1.0.0` wrapper checks.
+
 ## [1.0.0] - 2026-12-18
 
 ### Added

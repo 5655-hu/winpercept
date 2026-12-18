@@ -26,14 +26,24 @@
       "description": "List active OS processes via ch-sys without GUI automation"
     },
     {
+      "id": "ch_sys_fail_closed_defaults",
+      "category": "ch-sys",
+      "description": "Verify stat, tail, and clipboard-get fail closed with POLICY_DENIED on default daemon"
+    },
+    {
       "id": "ch_sys_file_stat_and_tail",
       "category": "ch-sys",
-      "description": "Stat and read bounded UTF-8 tail of eval/fixtures/bench_500rows.csv"
+      "description": "Stat and read bounded UTF-8 tail of eval/fixtures/bench_500rows.csv under scoped --allow-read-root"
     },
     {
       "id": "ch_sys_clipboard_read",
       "category": "ch-sys",
-      "description": "Read-only clipboard probe via ch-sys (never clobbers user clipboard)"
+      "description": "Read-only clipboard probe via ch-sys under --allow-clipboard-read (never clobbers user clipboard)"
+    },
+    {
+      "id": "ch_sys_scoped_boundary_denials",
+      "category": "ch-sys",
+      "description": "Verify out-of-root, .env denylist, and .. traversal still fail closed with POLICY_DENIED under scoped daemon"
     },
     {
       "id": "native_observe_full_and_diff",

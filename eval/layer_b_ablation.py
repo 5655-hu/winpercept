@@ -251,15 +251,22 @@ def run_ablation(
         tasks_out.append({"id": "dpi_unaware_click", "arms": {"pure_screenshot": d_ps, "naive_full_uia": d_uia_res, "winpercept": _entry(d_bytes, d_tok, wp_dm + wp_dq, 0, 0, ok_d == "observe" and d_act_ok, f"bytes={d_bytes}, act_ok={d_act_ok}")}})
         helper.stop_fixture(dpi_proc)
 
-        # 4. bench_500rows.csv via ch-sys
+        # 4. bench_500rows.csv via ch-sys (verify default POLICY_DENIED, then scoped opt-in)
         csv_path = project_root / scenario["sample_csv"]
         t_csv0 = time.perf_counter(); csv_text = csv_path.read_text(encoding="utf-8"); csv_ms = (time.perf_counter() - t_csv0) * 1000.0
         csv_b, csv_tok = len(csv_text.encode("utf-8")), max(1, len(csv_text) // 4)
-        _, _, _, wp_st = _wp_cli(bin_path, pipe, ["channel", "sys", "stat", "--path", str(csv_path)])
-        tk_s, td_s, _, wp_tl = _wp_cli(bin_path, pipe, ["channel", "sys", "tail", "--path", str(csv_path), "--max-bytes", "512"])
+        def_k, def_d, _, _ = _wp_cli(bin_path, pipe, ["channel", "sys", "tail", "--path", str(csv_path), "--max-bytes", "512"])
+        def_denied = extract_error_info(def_k, def_d)[0] == "POLICY_DENIED"
+        scoped_helper = SuiteDaemonHelper(project_root, bin_path, "ablation_sys", extra_daemon_args=["--allow-read-root", str(csv_path.parent)])
+        try:
+            scoped_helper.start_daemon()
+            _, _, _, wp_st = _wp_cli(bin_path, scoped_helper.pipe_name, ["channel", "sys", "stat", "--path", str(csv_path)])
+            tk_s, td_s, _, wp_tl = _wp_cli(bin_path, scoped_helper.pipe_name, ["channel", "sys", "tail", "--path", str(csv_path), "--max-bytes", "512"])
+        finally:
+            scoped_helper.cleanup()
         tail_d = td_s.get("data", {}) if isinstance(td_s, dict) else {}
         tail_txt, tail_b = str(tail_d.get("text", "")), int(tail_d.get("bytes_used", 0))
-        s_wp = _entry(tail_b, max(1, len(tail_txt) // 4), wp_st + wp_tl, 0, 0, tk_s == "channel_op" and bool(td_s.get("ok")) and tail_b <= 512 and "OK" in tail_txt, f"tail_bytes={tail_b}")
+        s_wp = _entry(tail_b, max(1, len(tail_txt) // 4), wp_st + wp_tl, 0, 0, def_denied and tk_s == "channel_op" and bool(td_s.get("ok")) and tail_b <= 512 and "OK" in tail_txt, f"default_denied={def_denied}, tail_bytes={tail_b}")
         tasks_out.append({"id": "sys_csv_500rows", "arms": {"pure_screenshot": _entry(csv_b, csv_tok, csv_ms, 0, 0, False, "no ch-sys; full CSV"), "naive_full_uia": _entry(csv_b, csv_tok, csv_ms, 0, 0, False, "no ch-sys; full CSV"), "winpercept": s_wp}})
     finally:
         helper.cleanup()

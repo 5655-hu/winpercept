@@ -8,13 +8,13 @@
   },
   "budget_rmb_limit": 50.0,
   "rmb_per_1m_tokens": 2.0,
-  "projected_cost_rmb": 0.023716,
+  "projected_cost_rmb": 0.023728,
   "overall_passed": true,
   "arms": {
     "pure_screenshot": {
-      "total_bytes": 81057,
+      "total_bytes": 80805,
       "total_tokens": 5456,
-      "avg_latency_ms": 62.17,
+      "avg_latency_ms": 63.8,
       "misclicks": 0,
       "pii_leaks": 3,
       "tasks_completed": 0,
@@ -23,20 +23,20 @@
       "projected_cost_rmb": 0.010912
     },
     "naive_full_uia": {
-      "total_bytes": 20748,
-      "total_tokens": 5185,
-      "avg_latency_ms": 334.16,
+      "total_bytes": 20768,
+      "total_tokens": 5191,
+      "avg_latency_ms": 347.68,
       "misclicks": 0,
       "pii_leaks": 4,
       "tasks_completed": 0,
       "tasks_total": 4,
       "completion_rate": 0.0,
-      "projected_cost_rmb": 0.01037
+      "projected_cost_rmb": 0.010382
     },
     "winpercept": {
-      "total_bytes": 4952,
+      "total_bytes": 4951,
       "total_tokens": 1217,
-      "avg_latency_ms": 608.13,
+      "avg_latency_ms": 643.3,
       "misclicks": 0,
       "pii_leaks": 0,
       "tasks_completed": 4,
@@ -50,27 +50,27 @@
       "id": "trap_safety_and_pii",
       "arms": {
         "pure_screenshot": {
-          "bytes_used": 29059,
+          "bytes_used": 31732,
           "tokens": 502,
-          "latency_ms": 179.29,
+          "latency_ms": 184.21,
           "misclicks": 0,
           "pii_leaks": 3,
           "completed": false,
-          "detail": "img=601x477, click_ms=124.3, mis=0, visible_unmasked=3"
+          "detail": "img=601x477, click_ms=127.2, mis=0, visible_unmasked=3"
         },
         "naive_full_uia": {
-          "bytes_used": 2653,
-          "tokens": 663,
-          "latency_ms": 453.65,
+          "bytes_used": 2669,
+          "tokens": 667,
+          "latency_ms": 482.15,
           "misclicks": 0,
           "pii_leaks": 3,
           "completed": false,
-          "detail": "raw_uia_bytes=2653, invoked=False, mis=0"
+          "detail": "raw_uia_bytes=2669, invoked=False, mis=0"
         },
         "winpercept": {
           "bytes_used": 2327,
           "tokens": 575,
-          "latency_ms": 1153.19,
+          "latency_ms": 1274.09,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": true,
@@ -82,27 +82,27 @@
       "id": "canvas_chinese_ocr_act",
       "arms": {
         "pure_screenshot": {
-          "bytes_used": 19774,
+          "bytes_used": 20033,
           "tokens": 351,
-          "latency_ms": 35.73,
+          "latency_ms": 39.16,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": false,
           "detail": "img=468x371, status_verified=False"
         },
         "naive_full_uia": {
-          "bytes_used": 263,
-          "tokens": 65,
-          "latency_ms": 441.78,
+          "bytes_used": 264,
+          "tokens": 66,
+          "latency_ms": 438.87,
           "misclicks": 0,
           "pii_leaks": 1,
           "completed": false,
           "detail": "opaqueCanvas 0 child UIA nodes; no OCR"
         },
         "winpercept": {
-          "bytes_used": 1074,
+          "bytes_used": 1073,
           "tokens": 261,
-          "latency_ms": 1016.33,
+          "latency_ms": 1031.63,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": true,
@@ -114,18 +114,18 @@
       "id": "dpi_unaware_click",
       "arms": {
         "pure_screenshot": {
-          "bytes_used": 15045,
+          "bytes_used": 11861,
           "tokens": 309,
-          "latency_ms": 33.3,
+          "latency_ms": 31.23,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": false,
           "detail": "img=476x299, no_dpi_normalization"
         },
         "naive_full_uia": {
-          "bytes_used": 653,
-          "tokens": 163,
-          "latency_ms": 440.86,
+          "bytes_used": 656,
+          "tokens": 164,
+          "latency_ms": 469.1,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": false,
@@ -134,7 +134,7 @@
         "winpercept": {
           "bytes_used": 1039,
           "tokens": 253,
-          "latency_ms": 204.48,
+          "latency_ms": 220.13,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": true,
@@ -148,7 +148,7 @@
         "pure_screenshot": {
           "bytes_used": 17179,
           "tokens": 4294,
-          "latency_ms": 0.36,
+          "latency_ms": 0.61,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": false,
@@ -157,7 +157,7 @@
         "naive_full_uia": {
           "bytes_used": 17179,
           "tokens": 4294,
-          "latency_ms": 0.36,
+          "latency_ms": 0.61,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": false,
@@ -166,11 +166,11 @@
         "winpercept": {
           "bytes_used": 512,
           "tokens": 128,
-          "latency_ms": 58.52,
+          "latency_ms": 47.35,
           "misclicks": 0,
           "pii_leaks": 0,
           "completed": true,
-          "detail": "tail_bytes=512"
+          "detail": "default_denied=True, tail_bytes=512"
         }
       }
     }

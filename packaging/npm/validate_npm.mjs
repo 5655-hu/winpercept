@@ -92,8 +92,8 @@ function main() {
     `winpercept.js --help failed (${helpRun.status}): ${helpRun.stderr}`
   );
   assert.ok(
-    helpRun.stdout.includes("winpercept v1.0.0"),
-    `Expected 'winpercept v1.0.0' in --help stdout, got:\n${helpRun.stdout}`
+    /^winpercept v1\.\d+\.\d+/m.test(helpRun.stdout),
+    `Expected 'winpercept v1.x.y' in --help stdout, got:\n${helpRun.stdout}`
   );
   assert.equal(
     helpRun.stderr.trim(),

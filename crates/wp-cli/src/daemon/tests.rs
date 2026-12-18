@@ -3,12 +3,12 @@ use crate::worker::InProcessMtaWorker;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use wp_core::evidence::Evidence;
-use wp_core::policy::PolicyProfile;
+use wp_core::policy::{PolicyEngine, PolicyProfile};
 use wp_core::protocol::{
-    ActionKind, BatchRequest, BatchStep, ChannelKind, ChannelResponse, EffectWitness,
-    ExpectCondition, InspectVisualRequest, QueryFilter, RawNode, Rect, VisualActRequest,
-    VisualActionRequest, VisualCaptureData, VisualCaptureRequest, WaitCondition, WaitForRequest,
-    WitnessConfidence,
+    ActionKind, BatchRequest, BatchStep, ChannelKind, ChannelOpRequest, ChannelResponse,
+    EffectWitness, ExpectCondition, InspectVisualRequest, QueryFilter, RawNode, Rect,
+    VisualActRequest, VisualActionRequest, VisualCaptureData, VisualCaptureRequest, WaitCondition,
+    WaitForRequest, WitnessConfidence,
 };
 use wp_core::visual::{VisualMark, VisualStage};
 
@@ -927,8 +927,8 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
 
     // Read-only sys op allowed under Readonly and summary secrets are scrubbed.
     let DaemonResponse::ChannelOp(ok_ro) =
-        eng_ro.handle(DaemonRequest::ChannelOp(ChannelRequest::Sys(
-            SysOp::ListProcesses,
+        eng_ro.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
+            ChannelRequest::Sys(SysOp::ListProcesses),
         )))
     else {
         panic!("expected ChannelOp");
@@ -939,26 +939,27 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
 
     // Mutating channel op denied under Readonly.
     let DaemonResponse::Error(ro_err) =
-        eng_ro.handle(DaemonRequest::ChannelOp(ChannelRequest::Sys(
-            SysOp::SetClipboardText {
+        eng_ro.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
+            ChannelRequest::Sys(SysOp::SetClipboardText {
                 text: "hello".into(),
-            },
+            }),
         )))
     else {
         panic!("expected PolicyDenied");
     };
     assert_eq!(ro_err.code, ErrorCode::PolicyDenied);
 
-    // Mutating channel op blocked during takeover freeze, allowed after Resume.
+    // Mutating channel op blocked during takeover freeze, requires consent after Resume.
     let (mut eng, tk) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+    let click_req = ChannelRequest::Cdp(CdpOp::ClickSelector {
+        port: Some(9222),
+        target_id: "first".into(),
+        selector: "#submit".into(),
+    });
     tk.trigger_kill_switch();
     let DaemonResponse::Error(tk_err) =
-        eng.handle(DaemonRequest::ChannelOp(ChannelRequest::Cdp(
-            CdpOp::ClickSelector {
-                port: Some(9222),
-                target_id: "first".into(),
-                selector: "#submit".into(),
-            },
+        eng.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
+            click_req.clone(),
         )))
     else {
         panic!("expected UserTakeoverActive");
@@ -968,19 +969,293 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     let _ = eng.handle(DaemonRequest::SessionControl {
         action: SessionAction::Resume,
     });
-    let DaemonResponse::ChannelOp(cdp_ok) =
-        eng.handle(DaemonRequest::ChannelOp(ChannelRequest::Cdp(
-            CdpOp::ClickSelector {
-                port: Some(9222),
-                target_id: "first".into(),
-                selector: "#submit".into(),
-            },
+
+    // Without consent token -> CONSENT_REQUIRED with expected_consent_token.
+    let DaemonResponse::Error(no_tok) =
+        eng.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
+            click_req.clone(),
         )))
     else {
-        panic!("expected ChannelOp after Resume");
+        panic!("expected ConsentRequired without token");
+    };
+    assert_eq!(no_tok.code, ErrorCode::ConsentRequired);
+    assert_eq!(
+        no_tok.details.as_deref(),
+        Some("expected_consent_token=channel:cdp:click_selector:9222:first:#submit")
+    );
+
+    // Mismatched consent token -> CONSENT_REQUIRED.
+    let DaemonResponse::Error(bad_tok) =
+        eng.handle(DaemonRequest::ChannelOp(
+            ChannelOpRequest::new(click_req.clone())
+                .with_consent_token(Some("channel:cdp:click_selector:9222:first:#other".into())),
+        ))
+    else {
+        panic!("expected ConsentRequired on mismatched token");
+    };
+    assert_eq!(bad_tok.code, ErrorCode::ConsentRequired);
+
+    // Exact consent token -> allowed and dispatched.
+    let DaemonResponse::ChannelOp(cdp_ok) =
+        eng.handle(DaemonRequest::ChannelOp(
+            ChannelOpRequest::new(click_req).with_consent_token(Some(
+                "channel:cdp:click_selector:9222:first:#submit".into(),
+            )),
+        ))
+    else {
+        panic!("expected ChannelOp after exact consent token");
     };
     assert!(cdp_ok.ok);
     assert_eq!(cdp_ok.channel, ChannelKind::Cdp);
+}
+
+#[test]
+fn daemon_ch_sys_enforces_path_and_clipboard_boundaries() {
+    let base = std::env::temp_dir().join(format!(
+        "wp_daemon_sys_boundary_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let allowed = base.join("allowed");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let ok_file = allowed.join("data.csv");
+    let env_file = allowed.join(".env");
+    let outside_file = outside.join("secret.txt");
+    std::fs::write(&ok_file, "a,b\n1,2\n").unwrap();
+    std::fs::write(&env_file, "API_KEY=secret\n").unwrap();
+    std::fs::write(&outside_file, "outside\n").unwrap();
+
+    // Default Standard profile denies file stat/tail and clipboard read.
+    let st = sample_state();
+    let (mut eng_def, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+    for req in [
+        ChannelRequest::Sys(SysOp::FileStat {
+            path: ok_file.to_string_lossy().into_owned(),
+        }),
+        ChannelRequest::Sys(SysOp::ReadFileTail {
+            path: ok_file.to_string_lossy().into_owned(),
+            max_bytes: Some(128),
+        }),
+        ChannelRequest::Sys(SysOp::GetClipboardText),
+    ] {
+        let DaemonResponse::Error(err) =
+            eng_def.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(req)))
+        else {
+            panic!("expected PolicyDenied under fail-closed default");
+        };
+        assert_eq!(err.code, ErrorCode::PolicyDenied);
+    }
+
+    // Opt-in allowed_read_roots + allow_clipboard_read permits scoped reads, still denies escapes/.env.
+    let mut cfg = RuntimeConfig::default();
+    cfg.profile = PolicyProfile::Standard;
+    cfg.channels.sys.allowed_read_roots = vec![allowed.to_string_lossy().into_owned()];
+    cfg.channels.sys.allow_clipboard_read = true;
+    let frozen = Arc::new(AtomicBool::new(false));
+    let tracker = Arc::new(ModifierTracker::new());
+    let (_w, wake) = InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
+    let tk = Arc::new(TakeoverController::new(250, 40, Arc::clone(&frozen), tracker, wake));
+    let worker = Box::new(MockWorker {
+        state: Arc::clone(&st),
+        frozen: Arc::clone(&frozen),
+    });
+    let mut eng_opt = DaemonEngine::with_worker(
+        IdempotencyJournal::open_in_memory().unwrap(),
+        cfg,
+        worker,
+        tk,
+    );
+
+    for ok_req in [
+        ChannelRequest::Sys(SysOp::FileStat {
+            path: ok_file.to_string_lossy().into_owned(),
+        }),
+        ChannelRequest::Sys(SysOp::ReadFileTail {
+            path: ok_file.to_string_lossy().into_owned(),
+            max_bytes: Some(128),
+        }),
+        ChannelRequest::Sys(SysOp::GetClipboardText),
+    ] {
+        let DaemonResponse::ChannelOp(resp) =
+            eng_opt.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(ok_req)))
+        else {
+            panic!("expected ChannelOp success with opt-in");
+        };
+        assert!(resp.ok);
+    }
+
+    let traversal = allowed.join("..").join("outside").join("secret.txt");
+    for denied_path in [
+        outside_file.to_string_lossy().into_owned(),
+        traversal.to_string_lossy().into_owned(),
+        env_file.to_string_lossy().into_owned(),
+    ] {
+        let DaemonResponse::Error(err) = eng_opt.handle(DaemonRequest::ChannelOp(
+            ChannelOpRequest::new(ChannelRequest::Sys(SysOp::ReadFileTail {
+                path: denied_path.clone(),
+                max_bytes: Some(64),
+            })),
+        )) else {
+            panic!("expected PolicyDenied for '{denied_path}'");
+        };
+        assert_eq!(err.code, ErrorCode::PolicyDenied);
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
+    let st = sample_state();
+    let mutating_ops = vec![
+        ChannelRequest::Sys(SysOp::SetClipboardText {
+            text: "sk-test1234567890abcdefghijklmnop".into(),
+        }),
+        ChannelRequest::Excel(ExcelOp::WriteCell {
+            sheet: Some("Sheet1".into()),
+            cell: "B2".into(),
+            value: "42".into(),
+        }),
+        ChannelRequest::Excel(ExcelOp::WriteRange {
+            sheet: None,
+            range: "A1:B2".into(),
+            values: vec![vec!["1".into(), "2".into()]],
+        }),
+        ChannelRequest::Cdp(CdpOp::ClickSelector {
+            port: Some(9222),
+            target_id: "tab1".into(),
+            selector: "#go".into(),
+        }),
+        ChannelRequest::Cdp(CdpOp::SetValueSelector {
+            port: None,
+            target_id: "first".into(),
+            selector: "#name".into(),
+            value: "alice".into(),
+        }),
+    ];
+
+    let (mut eng_ro, _) = make_engine(Arc::clone(&st), PolicyProfile::Readonly);
+    let (mut eng_vm, _) = make_engine(Arc::clone(&st), PolicyProfile::VmSandbox);
+    let (mut eng_std, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+
+    for op in mutating_ops {
+        let scope = PolicyEngine::expected_channel_consent_scope(&op).unwrap();
+
+        let DaemonResponse::Error(ro_err) = eng_ro.handle(DaemonRequest::ChannelOp(
+            ChannelOpRequest::new(op.clone()).with_consent_token(Some(scope.clone())),
+        )) else {
+            panic!("expected PolicyDenied under Readonly");
+        };
+        assert_eq!(ro_err.code, ErrorCode::PolicyDenied);
+
+        let DaemonResponse::ChannelOp(vm_ok) =
+            eng_vm.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(op.clone())))
+        else {
+            panic!("expected VmSandbox allow");
+        };
+        assert!(vm_ok.ok);
+
+        let DaemonResponse::Error(no_tok) =
+            eng_std.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(op.clone())))
+        else {
+            panic!("expected ConsentRequired without token");
+        };
+        assert_eq!(no_tok.code, ErrorCode::ConsentRequired);
+        assert_eq!(
+            no_tok.details.as_deref(),
+            Some(format!("expected_consent_token={scope}").as_str())
+        );
+        assert!(!no_tok.message.contains("sk-test1234567890abcdefghijklmnop"));
+
+        let DaemonResponse::Error(bad_tok) = eng_std.handle(DaemonRequest::ChannelOp(
+            ChannelOpRequest::new(op.clone()).with_consent_token(Some("channel:wrong:tok".into())),
+        )) else {
+            panic!("expected ConsentRequired on mismatched token");
+        };
+        assert_eq!(bad_tok.code, ErrorCode::ConsentRequired);
+
+        let DaemonResponse::ChannelOp(ok) = eng_std.handle(DaemonRequest::ChannelOp(
+            ChannelOpRequest::new(op).with_consent_token(Some(scope)),
+        )) else {
+            panic!("expected ChannelOp success with exact consent token");
+        };
+        assert!(ok.ok);
+    }
+}
+
+#[test]
+fn daemon_flight_recorder_logs_channel_denials_as_f6_without_secret_leak() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "wp_daemon_channel_flight_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let st = sample_state();
+    let mut cfg = RuntimeConfig::default();
+    cfg.profile = PolicyProfile::Standard;
+    cfg.flight_recorder.enabled = true;
+    cfg.flight_recorder.output_dir = Some(tmp_dir.to_string_lossy().into_owned());
+    let frozen = Arc::new(AtomicBool::new(false));
+    let tracker = Arc::new(ModifierTracker::new());
+    let (_w, wake) = InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
+    let tk = Arc::new(TakeoverController::new(250, 40, Arc::clone(&frozen), tracker, wake));
+    let worker = Box::new(MockWorker {
+        state: Arc::clone(&st),
+        frozen: Arc::clone(&frozen),
+    });
+    let mut eng = DaemonEngine::with_worker(
+        IdempotencyJournal::open_in_memory().unwrap(),
+        cfg,
+        worker,
+        tk,
+    );
+
+    let DaemonResponse::Error(e1) = eng.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
+        ChannelRequest::Sys(SysOp::FileStat {
+            path: r"C:\Users\victim\.ssh\id_rsa".into(),
+        }),
+    ))) else {
+        panic!("expected PolicyDenied");
+    };
+    assert_eq!(e1.code, ErrorCode::PolicyDenied);
+
+    let secret = "sk-test1234567890abcdefghijklmnop";
+    let DaemonResponse::Error(e2) = eng.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
+        ChannelRequest::Sys(SysOp::SetClipboardText {
+            text: secret.into(),
+        }),
+    ))) else {
+        panic!("expected ConsentRequired");
+    };
+    assert_eq!(e2.code, ErrorCode::ConsentRequired);
+
+    let DaemonResponse::FlightRecord(fr) = eng.handle(DaemonRequest::FlightRecord {
+        action: FlightRecordAction::Status,
+        out_path: None,
+    }) else {
+        panic!("expected FlightRecord status");
+    };
+    assert_eq!(fr.events_count, 2);
+    assert_eq!(fr.taxonomy_counts.get("f6_agent_reasoning"), Some(&2));
+
+    let export_zip = tmp_dir.join("manual_export.zip");
+    let DaemonResponse::FlightRecord(exp) = eng.handle(DaemonRequest::FlightRecord {
+        action: FlightRecordAction::Export,
+        out_path: Some(export_zip.to_string_lossy().into_owned()),
+    }) else {
+        panic!("expected FlightRecord export");
+    };
+    assert!(exp.bytes_written > 0);
+    let zip_bytes = std::fs::read(&export_zip).unwrap();
+    let zip_text = String::from_utf8_lossy(&zip_bytes);
+    assert!(!zip_text.contains(secret));
+    assert!(zip_text.contains("f6_agent_reasoning"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
