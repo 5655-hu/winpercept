@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$Version = "1.1.0"
+$Version = "1.1.1"
 $Tag = "v$Version"
 $ZipName = "winpercept-$Tag-x86_64-pc-windows-msvc.zip"
 $DistDir = Join-Path $RepoRoot "dist\$Tag"
