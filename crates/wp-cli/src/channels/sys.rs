@@ -5,10 +5,16 @@
 
 use serde_json::json;
 use std::ffi::c_void;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::PathBuf;
 use std::time::{Instant, UNIX_EPOCH};
 use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Storage::FileSystem::{
+    GetFinalPathNameByHandleW, FILE_FLAG_BACKUP_SEMANTICS, GETFINALPATHNAMEBYHANDLE_FLAGS,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     SetClipboardData,
@@ -19,7 +25,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::pack::truncate_utf8;
-use wp_core::protocol::{ChannelKind, ChannelResponse, SysOp};
+use wp_core::policy::check_resolved_sys_path;
+use wp_core::protocol::{ChannelKind, ChannelResponse, SysOp, SysReadGuard};
 use wp_core::redact::{scrub_secrets, strip_invisible_chars};
 
 const CF_UNICODETEXT_ID: u32 = 13;
@@ -35,15 +42,62 @@ impl Drop for ClipboardGuard {
     }
 }
 
-pub fn execute_sys(op: SysOp) -> Result<ChannelResponse, WpError> {
+pub fn execute_sys(op: SysOp, sys_guard: Option<SysReadGuard>) -> Result<ChannelResponse, WpError> {
     let t0 = Instant::now();
     match op {
         SysOp::ListProcesses => list_processes(t0),
-        SysOp::FileStat { path } => file_stat(&path, t0),
-        SysOp::ReadFileTail { path, max_bytes } => read_file_tail(&path, max_bytes, t0),
+        SysOp::FileStat { path } => file_stat(&path, sys_guard.as_ref(), t0),
+        SysOp::ReadFileTail { path, max_bytes } => {
+            read_file_tail(&path, max_bytes, sys_guard.as_ref(), t0)
+        }
         SysOp::GetClipboardText => get_clipboard_text(t0),
         SysOp::SetClipboardText { text } => set_clipboard_text(&text, t0),
     }
+}
+
+/// Resolve the final normalized Windows path of an already-opened kernel `File` handle
+/// via `GetFinalPathNameByHandleW` to close path check-vs-open (TOCTOU) races.
+fn verify_handle_against_guard(
+    file: &File,
+    display_path: &str,
+    guard: &SysReadGuard,
+) -> Result<(), WpError> {
+    let handle = HANDLE(file.as_raw_handle());
+    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(0); // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
+    let mut buf = vec![0u16; 512];
+    let len = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, flags) } as usize;
+    if len == 0 {
+        return Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            format!(
+                "ch-sys file read denied: GetFinalPathNameByHandleW failed for '{}'",
+                display_path
+            ),
+        ));
+    }
+    let final_utf16 = if len >= buf.len() {
+        buf.resize(len + 1, 0);
+        let len2 = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, flags) } as usize;
+        if len2 == 0 || len2 >= buf.len() {
+            return Err(WpError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "ch-sys file read denied: GetFinalPathNameByHandleW retry failed for '{}'",
+                    display_path
+                ),
+            ));
+        }
+        &buf[..len2]
+    } else {
+        &buf[..len]
+    };
+    let final_path = PathBuf::from(String::from_utf16_lossy(final_utf16));
+    check_resolved_sys_path(
+        &final_path,
+        &guard.allowed_read_roots,
+        &guard.denied_path_patterns,
+        display_path,
+    )
 }
 
 fn list_processes(t0: Instant) -> Result<ChannelResponse, WpError> {
@@ -100,15 +154,32 @@ fn list_processes(t0: Instant) -> Result<ChannelResponse, WpError> {
     }
 }
 
-fn file_stat(path: &str, t0: Instant) -> Result<ChannelResponse, WpError> {
+fn file_stat(
+    path: &str,
+    sys_guard: Option<&SysReadGuard>,
+    t0: Instant,
+) -> Result<ChannelResponse, WpError> {
     if path.trim().is_empty() {
         return Err(WpError::new(
             ErrorCode::InvalidRequest,
             "file_stat requires a non-empty 'path'",
         ));
     }
-    match std::fs::metadata(path) {
-        Ok(meta) => {
+    let opened = OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path);
+    match opened {
+        Ok(file) => {
+            if let Some(guard) = sys_guard {
+                verify_handle_against_guard(&file, path, guard)?;
+            }
+            let meta = file.metadata().map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("file_stat metadata failed for '{path}': {e}"),
+                )
+            })?;
             let modified_ms = meta
                 .modified()
                 .ok()
@@ -148,7 +219,12 @@ fn file_stat(path: &str, t0: Instant) -> Result<ChannelResponse, WpError> {
     }
 }
 
-fn read_file_tail(path: &str, max_bytes: Option<usize>, t0: Instant) -> Result<ChannelResponse, WpError> {
+fn read_file_tail(
+    path: &str,
+    max_bytes: Option<usize>,
+    sys_guard: Option<&SysReadGuard>,
+    t0: Instant,
+) -> Result<ChannelResponse, WpError> {
     if path.trim().is_empty() {
         return Err(WpError::new(
             ErrorCode::InvalidRequest,
@@ -162,6 +238,9 @@ fn read_file_tail(path: &str, max_bytes: Option<usize>, t0: Instant) -> Result<C
             format!("failed to open '{path}': {e}"),
         )
     })?;
+    if let Some(guard) = sys_guard {
+        verify_handle_against_guard(&file, path, guard)?;
+    }
     let total_len = file
         .metadata()
         .map_err(|e| WpError::new(ErrorCode::InternalError, format!("metadata failed: {e}")))?

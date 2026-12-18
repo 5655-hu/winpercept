@@ -30,8 +30,8 @@ Starting in `v1.1.0`, structured channels (`ch-sys`, `Excel COM`, `Edge CDP`) en
   - `allowed_read_roots = []`: `SysOp::FileStat` and `SysOp::ReadFileTail` are denied by default until explicit directories are configured in `[channels.sys].allowed_read_roots` or passed via `winpercept daemon --allow-read-root <DIR>` (repeatable).
   - `allow_clipboard_read = false`: `SysOp::GetClipboardText` is denied by default unless `[channels.sys].allow_clipboard_read = true` or `winpercept daemon --allow-clipboard-read` is passed.
   - `SysOp::ListProcesses` remains allowed for read-only process enumeration.
-- **Pre-resolution Windows path guards & canonical containment:**
-  Before path resolution, raw paths are rejected if they are empty/whitespace, use Windows verbatim/device prefixes (`\\?\`, `\\.\`, `//?/`, `//./`), use drive-relative syntax (e.g., `C:foo.txt`), contain raw `..` segments, or contain NTFS Alternate Data Streams (`:` after an optional drive prefix, e.g., `file.txt::$DATA`). Configured roots and target paths are canonicalized (resolving symlinks and junctions, or canonicalizing the nearest existing ancestor for missing `FileStat` targets) and verified with component-aware `Path::starts_with`.
+- **Pre-resolution Windows path guards, canonical containment & handle-level TOCTOU check:**
+  Before path resolution, raw paths are rejected if they are empty/whitespace, use Windows verbatim/device prefixes (`\\?\`, `\\.\`, `//?/`, `//./`), use drive-relative syntax (e.g., `C:foo.txt`), contain raw `..` segments, or contain NTFS Alternate Data Streams (`:` after an optional drive prefix, e.g., `file.txt::$DATA`). Configured roots and target paths are canonicalized (resolving symlinks and junctions, or canonicalizing the nearest existing ancestor for missing `FileStat` targets) and verified with component-aware `Path::starts_with`. In addition, the worker re-verifies the **already-opened kernel `File` handle** with `GetFinalPathNameByHandleW` against the same `allowed_read_roots` and sensitive-path denylist before reading metadata or file bytes, closing path check-vs-open (TOCTOU) swap races.
 - **Unbypassable sensitive-path denylist:**
   Even inside an explicitly allowed root, `PolicyEngine` rejects paths matching the union of the built-in denylist and `[channels.sys].denied_path_patterns`:
   - `/.ssh/`, `/.aws/`, `/.gnupg/`, `/.kube/`, `/.azure/`
@@ -44,11 +44,11 @@ Under `PolicyProfile::Standard` (with `[channels].require_consent_on_mutating = 
 
 | Channel Operation | Expected `consent_token` Scope |
 | :--- | :--- |
-| `SysOp::SetClipboardText { text }` | `channel:sys:set_clipboard_text:<sha256_12(text)>` |
-| `ExcelOp::WriteCell { sheet, cell, .. }` | `channel:excel:write_cell:<sheet\|active>:<cell>` |
-| `ExcelOp::WriteRange { sheet, range, .. }` | `channel:excel:write_range:<sheet\|active>:<range>` |
+| `SysOp::SetClipboardText { text }` | `channel:sys:set_clipboard_text:<sha256(text)>` |
+| `ExcelOp::WriteCell { sheet, cell, value }` | `channel:excel:write_cell:<sheet\|active>:<cell>:<sha256(value)>` |
+| `ExcelOp::WriteRange { sheet, range, values }` | `channel:excel:write_range:<sheet\|active>:<range>:<sha256(json(values))>` |
 | `CdpOp::ClickSelector { port, target_id, selector }` | `channel:cdp:click_selector:<port\|9222>:<target_id>:<selector>` |
-| `CdpOp::SetValueSelector { port, target_id, selector, .. }` | `channel:cdp:set_value_selector:<port\|9222>:<target_id>:<selector>` |
+| `CdpOp::SetValueSelector { port, target_id, selector, value }` | `channel:cdp:set_value_selector:<port\|9222>:<target_id>:<selector>:<sha256(value)>` |
 
 - Missing or mismatched tokens fail closed with `CONSENT_REQUIRED` (`details = "expected_consent_token=<scope>"`) without mutating state.
 - **Scope-binding contract, NOT standalone proof of human approval:** Because both UI Tier 2 destructive actions (`{snapshot_id}:{ref_id}:{action}`) and mutating channel operations use a deterministic `consent_token` whose expected value is returned in `CONSENT_REQUIRED` (`disposition: need_user_approval`), `consent_token` alone enforces **exact operation scoping** and **two-step confirmation friction**—it does **not** cryptographically prove that a human approved the action. Real human-in-the-loop enforcement depends on the **MCP client / host** intercepting `CONSENT_REQUIRED` (`need_user_approval`) and prompting the user before retrying; an unguarded autonomous agent that receives raw tool errors can echo `expected_consent_token` back on its own unless gated by the client or isolated in a VM/Sandbox.
@@ -65,7 +65,8 @@ All security and safety metrics reported in `README.md`, `CHANGELOG.md`, and `ev
 
 - These suites verify specific implemented invariants (7-gate occlusion/stability guards, PII scrubbing, `ch-sys` path/clipboard boundaries, per-op `consent_token` enforcement, `Raw Input` freeze latency, and token/byte caps).
 - They do **not** represent universal guarantees across arbitrary third-party desktop applications, and they do **not** substitute for long-term real-application testing or an **independent third-party security audit**.
-- In GitHub Actions CI, `windows-build-and-test` runs unit/contract tests, license/packaging checks, and the headless-safe `s3-multichannel` suite, whereas interactive GUI suites (`s1-adversarial`, `layer_a_bench.py`, `s2-native`, `s4-chinese-dpi`, `layer_b_ablation.py`) require an unlocked interactive Windows desktop session (`windows-eval-gui` runs non-blocking on push/PR and strict on `workflow_dispatch`).
+- In GitHub Actions CI, `windows-build-and-test` runs unit/contract tests, license/packaging checks, and the headless-safe `s3-multichannel` suite, and `windows-eval-gui` runs `s1-adversarial` and `layer_a_bench.py` as **blocking checks on push, pull_request, and `workflow_dispatch`**. `s2-native`, `s4-chinese-dpi`, and `layer_b_ablation.py` remain local interactive desktop suites.
+- **Release signing status**: Release binaries (including `v1.1.0`) are currently **unsigned** pending activation of Authenticode signing via `SignPath.io` (`docs/SIGNING_SIGNPATH.md`). Always verify downloaded binaries against `SHA256SUMS.txt`.
 
 ---
 

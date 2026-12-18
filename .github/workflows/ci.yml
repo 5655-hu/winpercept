@@ -69,7 +69,6 @@ jobs:
   windows-eval-gui:
     name: GUI Eval & Layer A (windows-latest)
     runs-on: windows-latest
-    continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

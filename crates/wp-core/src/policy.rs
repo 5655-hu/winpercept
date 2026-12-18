@@ -311,20 +311,32 @@ impl PolicyEngine {
     }
 
     /// Deterministic per-operation consent scope token for mutating channel ops (`None` for read-only ops).
+    ///
+    /// Binds full canonical `SHA-256` payload hashes on value-carrying operations so the
+    /// approved token matches the exact bytes/values to be written.
     pub fn expected_channel_consent_scope(req: &ChannelRequest) -> Option<String> {
         match req {
             ChannelRequest::Sys(SysOp::SetClipboardText { text }) => Some(format!(
                 "channel:sys:set_clipboard_text:{}",
-                sha256_hex_12(text.as_bytes())
+                sha256_hex(text.as_bytes())
             )),
-            ChannelRequest::Excel(ExcelOp::WriteCell { sheet, cell, .. }) => Some(format!(
-                "channel:excel:write_cell:{}:{cell}",
-                sheet_or_active(sheet.as_deref())
+            ChannelRequest::Excel(ExcelOp::WriteCell { sheet, cell, value }) => Some(format!(
+                "channel:excel:write_cell:{}:{cell}:{}",
+                sheet_or_active(sheet.as_deref()),
+                sha256_hex(value.as_bytes())
             )),
-            ChannelRequest::Excel(ExcelOp::WriteRange { sheet, range, .. }) => Some(format!(
-                "channel:excel:write_range:{}:{range}",
-                sheet_or_active(sheet.as_deref())
-            )),
+            ChannelRequest::Excel(ExcelOp::WriteRange {
+                sheet,
+                range,
+                values,
+            }) => {
+                let payload = serde_json::to_vec(values).unwrap_or_default();
+                Some(format!(
+                    "channel:excel:write_range:{}:{range}:{}",
+                    sheet_or_active(sheet.as_deref()),
+                    sha256_hex(&payload)
+                ))
+            }
             ChannelRequest::Cdp(CdpOp::ClickSelector {
                 port,
                 target_id,
@@ -337,10 +349,11 @@ impl PolicyEngine {
                 port,
                 target_id,
                 selector,
-                ..
+                value,
             }) => Some(format!(
-                "channel:cdp:set_value_selector:{}:{target_id}:{selector}",
-                port.unwrap_or(9222)
+                "channel:cdp:set_value_selector:{}:{target_id}:{selector}:{}",
+                port.unwrap_or(9222),
+                sha256_hex(value.as_bytes())
             )),
             ChannelRequest::Sys(
                 SysOp::ListProcesses
@@ -424,68 +437,91 @@ impl PolicyEngine {
         }
     }
 
+    /// Export the active `ch-sys` read boundary for handle-level re-verification in workers.
+    /// Returns `None` under `PolicyProfile::VmSandbox`.
+    pub fn sys_read_guard(&self) -> Option<crate::protocol::SysReadGuard> {
+        if self.profile == PolicyProfile::VmSandbox {
+            None
+        } else {
+            Some(crate::protocol::SysReadGuard {
+                allowed_read_roots: self.channels.sys.allowed_read_roots.clone(),
+                denied_path_patterns: self.channels.sys.denied_path_patterns.clone(),
+            })
+        }
+    }
+
     fn evaluate_sys_read_path(&self, raw: &str) -> Result<(), WpError> {
         validate_raw_sys_path(raw)?;
-
-        if self.channels.sys.allowed_read_roots.is_empty() {
-            return Err(WpError::new(
-                ErrorCode::PolicyDenied,
-                "ch-sys file read denied: no allowed_read_roots configured",
-            ));
-        }
-
-        let canonical_roots: Vec<PathBuf> = self
-            .channels
-            .sys
-            .allowed_read_roots
-            .iter()
-            .filter(|r| !r.trim().is_empty())
-            .filter_map(|r| std::fs::canonicalize(r).ok())
-            .map(|p| normalize_windows_path(&p))
-            .collect();
-
-        if canonical_roots.is_empty() {
-            return Err(WpError::new(
-                ErrorCode::PolicyDenied,
-                "ch-sys file read denied: no configured allowed_read_roots resolved to an existing directory",
-            ));
-        }
-
         let resolved_norm = resolve_and_normalize_target(raw)?;
-        if !canonical_roots
-            .iter()
-            .any(|root| resolved_norm.starts_with(root))
-        {
-            return Err(WpError::new(
-                ErrorCode::PolicyDenied,
-                format!(
-                    "ch-sys file read denied: path '{}' is outside configured allowed_read_roots",
-                    raw.trim()
-                ),
-            ));
-        }
-
-        let norm_slash = resolved_norm.to_string_lossy().replace('\\', "/");
-        let built_in = default_denied_path_patterns();
-        for pat in built_in
-            .iter()
-            .chain(self.channels.sys.denied_path_patterns.iter())
-        {
-            if matches_denied_pattern(&norm_slash, pat) {
-                return Err(WpError::new(
-                    ErrorCode::PolicyDenied,
-                    format!(
-                        "ch-sys file read denied: path matches sensitive-path denylist pattern '{pat}'"
-                    ),
-                ));
-            }
-        }
-
-        Ok(())
+        check_resolved_sys_path(
+            &resolved_norm,
+            &self.channels.sys.allowed_read_roots,
+            &self.channels.sys.denied_path_patterns,
+            raw.trim(),
+        )
     }
 }
 
-fn sha256_hex_12(bytes: &[u8]) -> String {
+/// Shared canonical containment & sensitive-path denylist validator used both by
+/// daemon pre-checks and worker handle-level (`GetFinalPathNameByHandleW`) TOCTOU checks.
+pub fn check_resolved_sys_path(
+    resolved_path: &Path,
+    allowed_read_roots: &[String],
+    denied_path_patterns: &[String],
+    display_path: &str,
+) -> Result<(), WpError> {
+    if allowed_read_roots.is_empty() {
+        return Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            "ch-sys file read denied: no allowed_read_roots configured",
+        ));
+    }
+
+    let canonical_roots: Vec<PathBuf> = allowed_read_roots
+        .iter()
+        .filter(|r| !r.trim().is_empty())
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .map(|p| normalize_windows_path(&p))
+        .collect();
+
+    if canonical_roots.is_empty() {
+        return Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            "ch-sys file read denied: no configured allowed_read_roots resolved to an existing directory",
+        ));
+    }
+
+    let resolved_norm = normalize_windows_path(resolved_path);
+    if !canonical_roots
+        .iter()
+        .any(|root| resolved_norm.starts_with(root))
+    {
+        return Err(WpError::new(
+            ErrorCode::PolicyDenied,
+            format!(
+                "ch-sys file read denied: path '{}' is outside configured allowed_read_roots",
+                display_path
+            ),
+        ));
+    }
+
+    let norm_slash = resolved_norm.to_string_lossy().replace('\\', "/");
+    let built_in = default_denied_path_patterns();
+    for pat in built_in.iter().chain(denied_path_patterns.iter()) {
+        if matches_denied_pattern(&norm_slash, pat) {
+            return Err(WpError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "ch-sys file read denied: path matches sensitive-path denylist pattern '{pat}'"
+                ),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
@@ -493,7 +529,7 @@ fn sha256_hex_12(bytes: &[u8]) -> String {
     for b in digest {
         hex.push_str(&format!("{b:02x}"));
     }
-    hex[..12].to_string()
+    hex
 }
 
 fn sheet_or_active(sheet: Option<&str>) -> &str {

@@ -107,7 +107,8 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHA
 - **Fail-Closed Channel Controls (`v1.1.0`)**:
   - `ch-sys` defaults to `allowed_read_roots = []` and `allow_clipboard_read = false` under `Standard` and `Readonly` profiles; enable explicitly per session via `--allow-read-root <DIR>` (repeatable) and `--allow-clipboard-read`.
   - File reads canonicalize roots/targets (resolving symlinks/junctions and nearest existing ancestors for `FileStat`), reject verbatim/device paths, drive-relative paths, `..` traversal, and NTFS ADS streams, and enforce an unbypassable built-in + configured sensitive-path denylist (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.azure`, Chrome/Edge/Firefox profiles, `Windows/System32/config`, `NTUSER.DAT`, `.env`).
-  - All 5 mutating channel ops (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`) require an exact per-operation `consent_token` under `Standard` (`CONSENT_REQUIRED` otherwise) and are denied under `Readonly`.
+  - All 5 mutating channel ops (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`) require an exact per-operation `consent_token` under `Standard` (`CONSENT_REQUIRED` otherwise) and are denied under `Readonly`. Value-carrying ops bind the **full 64-hex `SHA-256` payload hash** into the token scope.
+  - Worker-side `ch-sys` reads (`FileStat`, `ReadFileTail`) re-verify the already-opened kernel `File` handle via `GetFinalPathNameByHandleW` against `allowed_read_roots` and the sensitive-path denylist before reading metadata or bytes, closing path check-vs-open (TOCTOU) swap races.
   - **`consent_token` Trust Boundary**: Because `consent_token` (for both UI Tier 2 destructive ops and mutating channel ops) is a deterministic per-operation string returned as `expected_consent_token=<scope>` on `CONSENT_REQUIRED` (`disposition: need_user_approval`), it enforces exact operation scoping and a two-step call barrier—not standalone proof of human approval. True human confirmation depends on the MCP client/host intercepting `CONSENT_REQUIRED` and prompting the user before retrying (see [`SECURITY.md`](./SECURITY.md)).
 - **Calibrated Evidence Scope**: `S1`–`S4`, `Layer A`, and `Layer B` (`4`-task `offline_harness_verified`) verify deterministic invariants against controlled WinForms/Canvas/mock-CDP fixtures and local Windows targets. They do not replace extended real-world application testing or an independent third-party security audit.
 
@@ -121,8 +122,8 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHA
 | License & npm validation | `python packaging/release/audit_licenses.py` & `node packaging/npm/validate_npm.mjs` | Yes (blocking) | - | Yes |
 | WinForms fixture build | `.\eval\fixtures\build_fixtures.ps1` | Yes (blocking) | Yes | Yes |
 | `S3` multi-channel & consent | `python eval/runner.py --suite s3-multichannel --strict` | Yes (headless-safe, blocking) | - | Yes |
-| `S1` adversarial traps | `python eval/runner.py --suite s1-adversarial --strict` | - | Yes (`workflow_dispatch` strict; non-blocking on push/PR) | Yes (required for Raw Input / GUI) |
-| `Layer A` micro-benchmarks | `python eval/layer_a_bench.py --strict` | - | Yes (`--iterations 5`, same gating) | Yes (`--iterations 20`) |
+| `S1` adversarial traps | `python eval/runner.py --suite s1-adversarial --strict` | - | Yes (blocking on push/PR/`workflow_dispatch`) | Yes (required for Raw Input / GUI) |
+| `Layer A` micro-benchmarks | `python eval/layer_a_bench.py --strict` | - | Yes (`--iterations 5`, blocking) | Yes (`--iterations 20`) |
 | `S2` & `S4` native/DPI/OCR | `python eval/runner.py --suite s2-native,s4-chinese-dpi --strict` | - | - | Yes (interactive desktop + OCR) |
 | `Layer B` 3-way ablation | `python eval/layer_b_ablation.py --mode auto --max-budget-rmb 50 --strict` | - | - | Yes (`offline_harness_verified`) |
 

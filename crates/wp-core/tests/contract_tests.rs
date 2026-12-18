@@ -1819,6 +1819,7 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
             id: 1,
             req: WorkerRequest::Channel {
                 req: ChannelRequest::Sys(SysOp::ListProcesses),
+                sys_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -1828,6 +1829,7 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
                     sheet: Some("Sheet1".into()),
                     range: "A1:B2".into(),
                 }),
+                sys_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -1838,6 +1840,7 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
                     target_id: "tab-1".into(),
                     selector: "#submit".into(),
                 }),
+                sys_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -1885,11 +1888,11 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
             (
                 WorkerFrame::Request {
                     id: id_a,
-                    req: WorkerRequest::Channel { req: ch_a },
+                    req: WorkerRequest::Channel { req: ch_a, .. },
                 },
                 WorkerFrame::Request {
                     id: id_b,
-                    req: WorkerRequest::Channel { req: ch_b },
+                    req: WorkerRequest::Channel { req: ch_b, .. },
                 },
             ) => {
                 assert_eq!(id_a, id_b);
@@ -2268,27 +2271,54 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
         ),
     ];
 
-    assert_eq!(
-        PolicyEngine::expected_channel_consent_scope(&ops[1].0).as_deref(),
-        Some("channel:excel:write_cell:active:B2")
-    );
-    assert_eq!(
-        PolicyEngine::expected_channel_consent_scope(&ops[2].0).as_deref(),
-        Some("channel:excel:write_range:Sales:A1:B2")
-    );
+    let cell_scope = PolicyEngine::expected_channel_consent_scope(&ops[1].0).unwrap();
+    assert!(cell_scope.starts_with("channel:excel:write_cell:active:B2:"));
+    assert_eq!(cell_scope.len(), "channel:excel:write_cell:active:B2:".len() + 64);
+
+    let range_scope = PolicyEngine::expected_channel_consent_scope(&ops[2].0).unwrap();
+    assert!(range_scope.starts_with("channel:excel:write_range:Sales:A1:B2:"));
+    assert_eq!(range_scope.len(), "channel:excel:write_range:Sales:A1:B2:".len() + 64);
+
     assert_eq!(
         PolicyEngine::expected_channel_consent_scope(&ops[3].0).as_deref(),
         Some("channel:cdp:click_selector:9222:t1:#submit")
     );
-    assert_eq!(
-        PolicyEngine::expected_channel_consent_scope(&ops[4].0).as_deref(),
-        Some("channel:cdp:set_value_selector:9333:t2:#pwd")
+
+    let cdp_set_scope = PolicyEngine::expected_channel_consent_scope(&ops[4].0).unwrap();
+    assert!(cdp_set_scope.starts_with("channel:cdp:set_value_selector:9333:t2:#pwd:"));
+    assert_eq!(cdp_set_scope.len(), "channel:cdp:set_value_selector:9333:t2:#pwd:".len() + 64);
+
+    // Changing only the payload must produce a different consent_token for all value-carrying ops
+    let mut changed_cell = ops[1].0.clone();
+    if let ChannelRequest::Excel(ExcelOp::WriteCell { value, .. }) = &mut changed_cell {
+        *value = "different_cell_value".into();
+    }
+    assert_ne!(
+        PolicyEngine::expected_channel_consent_scope(&changed_cell),
+        Some(cell_scope.clone())
     );
+    let mut changed_range = ops[2].0.clone();
+    if let ChannelRequest::Excel(ExcelOp::WriteRange { values, .. }) = &mut changed_range {
+        values[0][0] = "tampered".into();
+    }
+    assert_ne!(
+        PolicyEngine::expected_channel_consent_scope(&changed_range),
+        Some(range_scope.clone())
+    );
+    let mut changed_cdp = ops[4].0.clone();
+    if let ChannelRequest::Cdp(CdpOp::SetValueSelector { value, .. }) = &mut changed_cdp {
+        *value = "different_cdp_value".into();
+    }
+    assert_ne!(
+        PolicyEngine::expected_channel_consent_scope(&changed_cdp),
+        Some(cdp_set_scope.clone())
+    );
+
     let clip_scope = PolicyEngine::expected_channel_consent_scope(&ops[0].0).unwrap();
     assert!(clip_scope.starts_with("channel:sys:set_clipboard_text:"));
     assert_eq!(
         clip_scope.len(),
-        "channel:sys:set_clipboard_text:".len() + 12
+        "channel:sys:set_clipboard_text:".len() + 64
     );
 
     let std_pe = PolicyEngine::from_config(&RuntimeConfig::default());

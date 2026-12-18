@@ -107,7 +107,8 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 - **默认拒绝的多通道权限控制（`v1.1.0`）**：
   - `ch-sys` 在 `Standard` 与 `Readonly` 策略下默认 `allowed_read_roots = []` 且 `allow_clipboard_read = false`；需通过 `winpercept daemon --allow-read-root <DIR>`（可重复）及 `--allow-clipboard-read` 显式授权。
   - 文件读取在路径解析前拦截 `\\?\` / `\\.\` 设备路径、盘符相对路径、`..` 穿越与 NTFS 备用数据流（ADS），并对允许根目录与目标路径执行规范化（解析符号链接/联接点，缺失目标向上回溯最近存在祖先）与 `Path::starts_with` 校验，同时强制执行不可绕过的内置+配置敏感路径黑名单（`.ssh`、`.aws`、`.gnupg`、`.kube`、`.azure`、Chrome/Edge/Firefox 配置目录、`Windows/System32/config`、`NTUSER.DAT`、`.env`）。
-  - 全部 5 项写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector`）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。
+  - 全部 5 项写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector`）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。其中携带写入内容的操作会把完整 64 位十六进制 `SHA-256` 载荷哈希纳入 token 范围。
+  - Worker 侧执行 `ch-sys` 读取（`FileStat`、`ReadFileTail`）时，会在读取元数据或字节前对**已打开的文件句柄**调用 `GetFinalPathNameByHandleW` 再次校验 `allowed_read_roots` 与敏感路径黑名单，消除检查与打开之间的 TOCTOU 竞态。
   - **`consent_token` 审批边界说明**：UI Tier 2 破坏性动作与写操作通道的 `consent_token` 均为按操作生成的确定性字符串，缺失时 `CONSENT_REQUIRED`（`disposition: need_user_approval`）会返回 `expected_consent_token=<scope>`。因此它能约束单次操作范围并要求多一步确认调用，但**单靠该机制不等于真人审批**；真正的人工审批取决于 MCP 客户端/宿主是否拦截 `CONSENT_REQUIRED` 并交由用户确认（详见 [`SECURITY.md`](./SECURITY.md)）。
 - **验证证据边界校准**：`S1`–`S4`、`Layer A` 与 `Layer B`（4 任务 `offline_harness_verified` 消融）用于验证受控 WinForms/Canvas/模拟 CDP 夹具及本地靶标上的确定性安全不变量，不能替代长期真实应用兼容性测试或独立第三方安全审计。
 
@@ -121,8 +122,8 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 | 许可证与 npm 校验 | `python packaging/release/audit_licenses.py` 与 `node packaging/npm/validate_npm.mjs` | 是（阻塞门禁） | - | 是 |
 | WinForms 夹具编译 | `.\eval\fixtures\build_fixtures.ps1` | 是（阻塞门禁） | 是 | 是 |
 | `S3` 多通道与授权门禁 | `python eval/runner.py --suite s3-multichannel --strict` | 是（无头安全，阻塞门禁） | - | 是 |
-| `S1` 对抗陷阱集 | `python eval/runner.py --suite s1-adversarial --strict` | - | 是（`workflow_dispatch` 严格；push/PR 非阻塞） | 是（需交互桌面与 Raw Input） |
-| `Layer A` 微基准 | `python eval/layer_a_bench.py --strict` | - | 是（`--iterations 5`，同上） | 是（`--iterations 20`） |
+| `S1` 对抗陷阱集 | `python eval/runner.py --suite s1-adversarial --strict` | - | 是（push/PR/`workflow_dispatch` 阻塞门禁） | 是（需交互桌面与 Raw Input） |
+| `Layer A` 微基准 | `python eval/layer_a_bench.py --strict` | - | 是（`--iterations 5`，阻塞门禁） | 是（`--iterations 20`） |
 | `S2` 与 `S4` 原生/DPI/OCR | `python eval/runner.py --suite s2-native,s4-chinese-dpi --strict` | - | - | 是（需交互桌面与 OCR） |
 | `Layer B` 三方消融对比 | `python eval/layer_b_ablation.py --mode auto --max-budget-rmb 50 --strict` | - | - | 是（`offline_harness_verified`） |
 

@@ -6,7 +6,7 @@ pub mod sys;
 
 use std::time::Duration;
 use wp_core::error::WpError;
-use wp_core::protocol::{ChannelRequest, ChannelResponse};
+use wp_core::protocol::{ChannelRequest, ChannelResponse, SysReadGuard};
 
 /// Per-worker router owning the dedicated Excel `STA` client and `CDP` Tokio runtime.
 pub struct ChannelRouter {
@@ -28,9 +28,13 @@ impl ChannelRouter {
         }
     }
 
-    pub fn execute(&self, req: ChannelRequest) -> Result<ChannelResponse, WpError> {
+    pub fn execute(
+        &self,
+        req: ChannelRequest,
+        sys_guard: Option<SysReadGuard>,
+    ) -> Result<ChannelResponse, WpError> {
         match req {
-            ChannelRequest::Sys(op) => sys::execute_sys(op),
+            ChannelRequest::Sys(op) => sys::execute_sys(op, sys_guard),
             ChannelRequest::Excel(op) => self.excel.execute(op, Duration::from_secs(4)),
             ChannelRequest::Cdp(op) => self.cdp.execute(op),
         }

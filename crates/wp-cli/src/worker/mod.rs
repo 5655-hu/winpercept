@@ -290,7 +290,10 @@ pub(crate) fn dispatch_on_mta(
         WorkerRequest::Ping => WorkerResponse::Pong {
             pid: std::process::id(),
         },
-        WorkerRequest::Channel { req: ch_req } => match channels.execute(ch_req) {
+        WorkerRequest::Channel {
+            req: ch_req,
+            sys_guard,
+        } => match channels.execute(ch_req, sys_guard) {
             Ok(resp) => WorkerResponse::Channel(resp),
             Err(e) => WorkerResponse::Error(e),
         },

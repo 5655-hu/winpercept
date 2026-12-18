@@ -245,7 +245,7 @@ impl WorkerClient for MockWorker {
                     }),
                 }
             }
-            WorkerRequest::Channel { req: ch_req } => {
+            WorkerRequest::Channel { req: ch_req, .. } => {
                 let channel = match &ch_req {
                     ChannelRequest::Sys(_) => ChannelKind::Sys,
                     ChannelRequest::Excel(_) => ChannelKind::ExcelCom,
