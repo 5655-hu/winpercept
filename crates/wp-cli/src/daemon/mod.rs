@@ -43,11 +43,11 @@ use wp_core::pack::{
 };
 use wp_core::policy::{PolicyEngine, PolicyProfile};
 use wp_core::protocol::{
-    ActRequest, ActionReceipt, CdpOp, ChannelRequest, DaemonRequest, DaemonResponse, ExcelOp,
-    FlatNode, FlightRecordAction, InspectVisualReceipt, InspectVisualRequest, ObserveMode,
-    ObserveReceipt, QueryReceipt, Rect, SessionAction, SessionStatus, SysOp, VisualActRequest,
-    VisualActionRequest, VisualCaptureRequest, WindowSummary, WindowTarget, WorkerRequest,
-    WorkerResponse,
+    ActRequest, ActionReceipt, CdpOp, ChannelOpRequest, ChannelRequest, DaemonRequest,
+    DaemonResponse, ExcelOp, FlatNode, FlightRecordAction, InspectVisualReceipt,
+    InspectVisualRequest, ObserveMode, ObserveReceipt, QueryReceipt, Rect, SessionAction,
+    SessionStatus, SysOp, VisualActRequest, VisualActionRequest, VisualCaptureRequest,
+    WindowSummary, WindowTarget, WorkerRequest, WorkerResponse,
 };
 use wp_core::redact::{redact_raw_node, redact_window_summary, scrub_secrets};
 use wp_core::takeover::ModifierTracker;
@@ -664,8 +664,8 @@ impl DaemonEngine {
         )
     }
 
-    fn handle_channel_op(&mut self, req: ChannelRequest) -> DaemonResponse {
-        let mutating = Self::is_mutating_channel_op(&req);
+    fn handle_channel_op(&mut self, op_req: ChannelOpRequest) -> DaemonResponse {
+        let mutating = Self::is_mutating_channel_op(&op_req.request);
         if mutating && self.is_frozen_or_paused() {
             let _ = self.takeover.measure_freeze_latency();
             return DaemonResponse::Error(WpError::new(
@@ -674,17 +674,20 @@ impl DaemonEngine {
             ));
         }
 
-        if mutating && self.policy.profile() == PolicyProfile::Readonly {
-            return DaemonResponse::Error(WpError::new(
-                ErrorCode::PolicyDenied,
-                "mutating channel operation denied under 'readonly' policy profile",
-            ));
+        if let Err(e) = self
+            .policy
+            .evaluate_channel_op(&op_req.request, op_req.consent_token.as_deref())
+            .into_result()
+        {
+            return DaemonResponse::Error(scrub_wp_error(e));
         }
 
-        match self
-            .worker
-            .execute(WorkerRequest::Channel { req }, Duration::from_secs(6))
-        {
+        match self.worker.execute(
+            WorkerRequest::Channel {
+                req: op_req.request,
+            },
+            Duration::from_secs(6),
+        ) {
             WorkerResponse::Channel(mut resp) => {
                 resp.summary = scrub_secrets(&resp.summary);
                 sanitize_json_value(&mut resp.data);
@@ -1549,7 +1552,7 @@ mod flight_daemon_tests {
 
         // ChannelOp scrubs ChannelResponse.data even when flight recorder is off.
         let DaemonResponse::ChannelOp(ch) = eng.handle(DaemonRequest::ChannelOp(
-            ChannelRequest::Sys(SysOp::ListProcesses),
+            ChannelOpRequest::new(ChannelRequest::Sys(SysOp::ListProcesses)),
         )) else {
             panic!("expected ChannelOp");
         };

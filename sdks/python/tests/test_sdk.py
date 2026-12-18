@@ -32,6 +32,7 @@ from winpercept import (  # noqa: E402
     WinPerceptError,
     default_pipe_name,
 )
+from winpercept.types import normalize_channel_op  # noqa: E402
 
 
 def _find_winpercept_exe() -> Path | None:
@@ -587,6 +588,114 @@ class SdkUnitTests(IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(st1.daemon_pid, os.getpid())
                 self.assertEqual(st2.daemon_pid, os.getpid())
+
+    async def test_channel_op_consent_token_serialization(self) -> None:
+        # 1. Direct normalize_channel_op: omitted when None, popped from kwargs/op, never nested in op
+        self.assertEqual(
+            normalize_channel_op("sys", "processes", {}),
+            {"channel": "sys", "op": {"op": "list_processes"}},
+        )
+        self.assertNotIn(
+            "consent_token",
+            normalize_channel_op("sys", "processes", {}, consent_token=None),
+        )
+        self.assertEqual(
+            normalize_channel_op("sys", "tail", {"path": "a.log", "consent_token": "kw_tok"}),
+            {
+                "channel": "sys",
+                "op": {"op": "read_file_tail", "path": "a.log"},
+                "consent_token": "kw_tok",
+            },
+        )
+        self.assertEqual(
+            normalize_channel_op(
+                "excel",
+                {"op": "write_range", "sheet": "S1", "range": "A1:B2", "values": [["x"]], "consent_token": "op_tok"},
+                {},
+            ),
+            {
+                "channel": "excel",
+                "op": {"op": "write_range", "sheet": "S1", "range": "A1:B2", "values": [["x"]]},
+                "consent_token": "op_tok",
+            },
+        )
+        self.assertEqual(
+            normalize_channel_op(
+                "cdp",
+                {"op": "click_selector", "port": 9222, "target_id": "t1", "selector": "#go", "consent_token": "old"},
+                {"consent_token": "kw_ignored"},
+                consent_token="explicit_tok",
+            ),
+            {
+                "channel": "cdp",
+                "op": {"op": "click_selector", "port": 9222, "target_id": "t1", "selector": "#go"},
+                "consent_token": "explicit_tok",
+            },
+        )
+
+        # 2. Client channel_* methods forward consent_token at top-level params
+        sent: list[dict] = []
+
+        async def fake_request(req: dict):
+            sent.append(req)
+            return "channel_op", {
+                "channel": req["params"]["channel"],
+                "ok": True,
+                "summary": "ok",
+                "data": {},
+                "elapsed_ms": 0.5,
+            }
+
+        async with WinPerceptClient(pipe_name=r"\\.\pipe\winpercept-consent-unit") as wp:
+            with patch.object(wp, "request", side_effect=fake_request):
+                await wp.channel_sys("clipboard_set", consent_token="channel:sys:set_clipboard_text:abc123def456", text="hi")
+                await wp.channel_excel("write_cell", consent_token="channel:excel:write_cell:Sheet1:A1", sheet="Sheet1", cell="A1", value="42")
+                await wp.channel_cdp("set_value", consent_token="channel:cdp:set_value_selector:9222:t1:#name", port=9222, target_id="t1", selector="#name", value="bob")
+                await wp.channel_cdp("targets", port=9222)
+
+        self.assertEqual(
+            sent[0],
+            {
+                "method": "channel_op",
+                "params": {
+                    "channel": "sys",
+                    "op": {"op": "set_clipboard_text", "text": "hi"},
+                    "consent_token": "channel:sys:set_clipboard_text:abc123def456",
+                },
+            },
+        )
+        self.assertEqual(
+            sent[1],
+            {
+                "method": "channel_op",
+                "params": {
+                    "channel": "excel",
+                    "op": {"op": "write_cell", "sheet": "Sheet1", "cell": "A1", "value": "42"},
+                    "consent_token": "channel:excel:write_cell:Sheet1:A1",
+                },
+            },
+        )
+        self.assertEqual(
+            sent[2],
+            {
+                "method": "channel_op",
+                "params": {
+                    "channel": "cdp",
+                    "op": {"op": "set_value_selector", "port": 9222, "target_id": "t1", "selector": "#name", "value": "bob"},
+                    "consent_token": "channel:cdp:set_value_selector:9222:t1:#name",
+                },
+            },
+        )
+        self.assertEqual(
+            sent[3],
+            {
+                "method": "channel_op",
+                "params": {
+                    "channel": "cdp",
+                    "op": {"op": "list_targets", "port": 9222},
+                },
+            },
+        )
 
 
 class SdkLiveDaemonIntegrationTests(IsolatedAsyncioTestCase):

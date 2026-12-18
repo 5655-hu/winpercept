@@ -8,9 +8,10 @@ use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
 use wp_core::error::{ActionStatus, ErrorCode, WpError};
 use wp_core::protocol::{
-    ActRequest, ActionKind, BatchRequest, BatchStep, CdpOp, ChannelRequest, DaemonRequest,
-    DaemonResponse, ExcelOp, ExpectCondition, InspectVisualRequest, ObserveMode, QueryFilter, Rect,
-    SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowTarget,
+    ActRequest, ActionKind, BatchRequest, BatchStep, CdpOp, ChannelOpRequest, ChannelRequest,
+    DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, InspectVisualRequest, ObserveMode,
+    QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest,
+    WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -523,7 +524,15 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
         "observe" => {
             if let Some(ch) = args.get("channel").and_then(|v| v.as_str()) {
                 if matches!(ch, "sys" | "excel_com" | "excel" | "cdp") {
-                    return parse_channel_tool_op(ch, args).map(DaemonRequest::ChannelOp);
+                    let request = parse_channel_tool_op(ch, args)?;
+                    let consent_token = args
+                        .get("consent_token")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    return Ok(DaemonRequest::ChannelOp(ChannelOpRequest {
+                        request,
+                        consent_token,
+                    }));
                 }
             }
             let target = parse_optional_target(args)?.ok_or_else(|| {
@@ -586,7 +595,15 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
         "act" => {
             if let Some(ch) = args.get("channel").and_then(|v| v.as_str()) {
                 if matches!(ch, "sys" | "excel_com" | "excel" | "cdp") {
-                    return parse_channel_tool_op(ch, args).map(DaemonRequest::ChannelOp);
+                    let request = parse_channel_tool_op(ch, args)?;
+                    let consent_token = args
+                        .get("consent_token")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    return Ok(DaemonRequest::ChannelOp(ChannelOpRequest {
+                        request,
+                        consent_token,
+                    }));
                 }
             }
             let has_visual_ids = args.get("capture_id").is_some_and(|v| !v.is_null())
@@ -1176,20 +1193,27 @@ mod tests {
         .unwrap();
         assert!(matches!(
             sys_call,
-            DaemonRequest::ChannelOp(ChannelRequest::Sys(SysOp::ListProcesses))
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Sys(SysOp::ListProcesses),
+                consent_token: None,
+            })
         ));
 
         let xl_call = parse_tool_call(
             "act",
             &json!({
                 "channel": "excel_com",
-                "channel_op": { "op": "write_cell", "cell": "A1", "value": "99" }
+                "channel_op": { "op": "write_cell", "cell": "A1", "value": "99" },
+                "consent_token": "channel:excel:write_cell:active:A1"
             }),
         )
         .unwrap();
         assert!(matches!(
             xl_call,
-            DaemonRequest::ChannelOp(ChannelRequest::Excel(ExcelOp::WriteCell { .. }))
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Excel(ExcelOp::WriteCell { .. }),
+                consent_token: Some(ref tok),
+            }) if tok == "channel:excel:write_cell:active:A1"
         ));
 
         let cdp_call = parse_tool_call(
@@ -1202,7 +1226,27 @@ mod tests {
         .unwrap();
         assert!(matches!(
             cdp_call,
-            DaemonRequest::ChannelOp(ChannelRequest::Cdp(CdpOp::ListTargets { port: Some(9222) }))
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::ListTargets { port: Some(9222) }),
+                consent_token: None,
+            })
+        ));
+
+        let cdp_act = parse_tool_call(
+            "act",
+            &json!({
+                "channel": "cdp",
+                "channel_op": { "op": "click_selector", "port": 9222, "target_id": "t1", "selector": "#go" },
+                "consent_token": "channel:cdp:click_selector:9222:t1:#go"
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            cdp_act,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::ClickSelector { .. }),
+                consent_token: Some(ref tok),
+            }) if tok == "channel:cdp:click_selector:9222:t1:#go"
         ));
     }
 

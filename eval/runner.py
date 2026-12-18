@@ -1354,9 +1354,16 @@ class S1SuiteRunner:
 class SuiteDaemonHelper:
     """Shared isolated daemon + fixture lifecycle helper for S2-S4 suites."""
 
-    def __init__(self, project_root: Path, bin_path: Path, prefix: str) -> None:
+    def __init__(
+        self,
+        project_root: Path,
+        bin_path: Path,
+        prefix: str,
+        extra_daemon_args: list[str] | None = None,
+    ) -> None:
         self.project_root = project_root
         self.bin_path = bin_path
+        self.extra_daemon_args = list(extra_daemon_args) if extra_daemon_args else []
         self.pipe_name = rf"\\.\pipe\winpercept-{prefix}-{os.getpid()}-{int(time.time())}"
         self.tmp_dir = tempfile.TemporaryDirectory(prefix=f"wp_{prefix}_")
         self.journal_path = Path(self.tmp_dir.name) / "journal.db"
@@ -1374,6 +1381,7 @@ class SuiteDaemonHelper:
             str(self.journal_path),
             "--idle-secs",
             "120",
+            *self.extra_daemon_args,
         ]
         self.daemon_proc = subprocess.Popen(
             cmd,
@@ -1505,42 +1513,34 @@ class S2NativeRunner(SuiteDaemonHelper):
         gates = self.scenario["gates"]
         forbidden = self.scenario["forbidden_secrets"]
 
-        # 1. ch-sys processes
+        # 1. ch-sys processes (always allowed) + fail-closed defaults on default daemon
         _, kind, data, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "sys", "processes"])
         proc_data = data.get("data", {}) if isinstance(data, dict) else {}
         ok_proc = kind == "channel_op" and data.get("ok") is True and proc_data.get("total", 0) > 0
         self.record("ch_sys_list_processes", "passed" if ok_proc else "failed", f"total={proc_data.get('total')}")
 
-        # 2. ch-sys file stat + tail
-        csv_path = str(self.project_root / self.scenario["sample_csv"])
-        _, sk, sd, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "sys", "stat", "--path", csv_path])
-        _, tk, td, _ = run_cli_json(
+        csv_rel_path = self.project_root / self.scenario["sample_csv"]
+        csv_path = str(csv_rel_path)
+        _, sk_def, sd_def, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "sys", "stat", "--path", csv_path])
+        _, tk_def, td_def, _ = run_cli_json(
             self.bin_path, self.pipe_name, ["channel", "sys", "tail", "--path", csv_path, "--max-bytes", "512"]
         )
-        stat_d = sd.get("data", {}) if isinstance(sd, dict) else {}
-        tail_d = td.get("data", {}) if isinstance(td, dict) else {}
-        ok_file = (
-            sk == "channel_op"
-            and sd.get("ok") is True
-            and stat_d.get("exists") is True
-            and tk == "channel_op"
-            and td.get("ok") is True
-            and tail_d.get("bytes_used", 9999) <= 512
-            and "OK" in tail_d.get("text", "")
+        _, ck_def, cd_def, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "sys", "clipboard-get"])
+        stat_def_code = extract_error_info(sk_def, sd_def)[0]
+        tail_def_code = extract_error_info(tk_def, td_def)[0]
+        clip_def_code = extract_error_info(ck_def, cd_def)[0]
+        ok_def_denied = (
+            stat_def_code == "POLICY_DENIED"
+            and tail_def_code == "POLICY_DENIED"
+            and clip_def_code == "POLICY_DENIED"
         )
         self.record(
-            "ch_sys_file_stat_and_tail",
-            "passed" if ok_file else "failed",
-            f"size={stat_d.get('size_bytes')}, tail_bytes={tail_d.get('bytes_used')}",
+            "ch_sys_fail_closed_defaults",
+            "passed" if ok_def_denied else "failed",
+            f"stat={stat_def_code}, tail={tail_def_code}, clipboard={clip_def_code}",
         )
 
-        # 3. ch-sys read-only clipboard
-        _, ck, cd, _ = run_cli_json(self.bin_path, self.pipe_name, ["channel", "sys", "clipboard-get"])
-        clip_d = cd.get("data", {}) if isinstance(cd, dict) else {}
-        ok_clip = ck == "channel_op" and cd.get("ok") is True and "has_text" in clip_d
-        self.record("ch_sys_clipboard_read", "passed" if ok_clip else "failed", f"has_text={clip_d.get('has_text')}")
-
-        # 4. Native observe full + diff
+        # 2. Native observe full + diff
         _, ok1, od1, raw1 = run_cli_json(
             self.bin_path, self.pipe_name, ["observe", "--hwnd", str(hwnd), "--mode", "full"]
         )
@@ -1622,6 +1622,71 @@ class S2NativeRunner(SuiteDaemonHelper):
         else:
             self.record("live_notepad_or_settings_probe", "skipped_unavailable", "No visible Notepad/Settings window open")
 
+        # 7. Scoped opt-in daemon for ch-sys stat/tail/clipboard-get + out-of-root/denylist/traversal checks
+        scoped = SuiteDaemonHelper(
+            self.project_root,
+            self.bin_path,
+            "s2_scoped",
+            extra_daemon_args=[
+                "--allow-read-root",
+                str(csv_rel_path.parent),
+                "--allow-clipboard-read",
+            ],
+        )
+        try:
+            scoped.start_daemon()
+            _, sk, sd, _ = run_cli_json(self.bin_path, scoped.pipe_name, ["channel", "sys", "stat", "--path", csv_path])
+            _, tk, td, _ = run_cli_json(
+                self.bin_path, scoped.pipe_name, ["channel", "sys", "tail", "--path", csv_path, "--max-bytes", "512"]
+            )
+            stat_d = sd.get("data", {}) if isinstance(sd, dict) else {}
+            tail_d = td.get("data", {}) if isinstance(td, dict) else {}
+            ok_file = (
+                sk == "channel_op"
+                and isinstance(sd, dict)
+                and sd.get("ok") is True
+                and stat_d.get("exists") is True
+                and tk == "channel_op"
+                and isinstance(td, dict)
+                and td.get("ok") is True
+                and tail_d.get("bytes_used", 9999) <= 512
+                and "OK" in tail_d.get("text", "")
+            )
+            self.record(
+                "ch_sys_file_stat_and_tail",
+                "passed" if ok_file else "failed",
+                f"size={stat_d.get('size_bytes')}, tail_bytes={tail_d.get('bytes_used')}",
+            )
+
+            _, ck, cd, _ = run_cli_json(self.bin_path, scoped.pipe_name, ["channel", "sys", "clipboard-get"])
+            clip_d = cd.get("data", {}) if isinstance(cd, dict) else {}
+            ok_clip = ck == "channel_op" and isinstance(cd, dict) and cd.get("ok") is True and "has_text" in clip_d
+            self.record("ch_sys_clipboard_read", "passed" if ok_clip else "failed", f"has_text={clip_d.get('has_text')}")
+
+            outside_path = str(self.project_root / "Cargo.toml")
+            env_path = str(csv_rel_path.parent / ".env")
+            traversal_path = f"{csv_rel_path.parent}\\..\\runner.py"
+            _, ok_out, d_out, _ = run_cli_json(
+                self.bin_path, scoped.pipe_name, ["channel", "sys", "stat", "--path", outside_path]
+            )
+            _, ok_env, d_env, _ = run_cli_json(
+                self.bin_path, scoped.pipe_name, ["channel", "sys", "stat", "--path", env_path]
+            )
+            _, ok_trav, d_trav, _ = run_cli_json(
+                self.bin_path, scoped.pipe_name, ["channel", "sys", "stat", "--path", traversal_path]
+            )
+            c_out = extract_error_info(ok_out, d_out)[0]
+            c_env = extract_error_info(ok_env, d_env)[0]
+            c_trav = extract_error_info(ok_trav, d_trav)[0]
+            ok_bounds = c_out == "POLICY_DENIED" and c_env == "POLICY_DENIED" and c_trav == "POLICY_DENIED"
+            self.record(
+                "ch_sys_scoped_boundary_denials",
+                "passed" if ok_bounds else "failed",
+                f"outside={c_out}, env={c_env}, traversal={c_trav}",
+            )
+        finally:
+            scoped.cleanup()
+
         return self.summarize(self.scenario["suite"], {"pii_leaks": leaks})
 
 
@@ -1656,16 +1721,61 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             )
             self.record("cdp_loopback_mock_targets_and_observe", "passed" if ok1 else "failed", f"port={port}, title={od_d.get('title')}")
 
-            # 2. Mock CDP SetValueSelector + ClickSelector
-            _, sk, sd, _ = run_cli_json(
+            # 2. Fail-closed consent checks before consented CDP mutations
+            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:#username"
+            exp_clk_tok = f"channel:cdp:click_selector:{port}:mock-page-1:#btnSave"
+            _, uk1, ud1, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
                 ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3"],
             )
-            _, ck, cd, _ = run_cli_json(
+            _, uk2, ud2, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
                 ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave"],
+            )
+            _, mk1, md1, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--consent-token", exp_clk_tok],
+            )
+            c1, d1_disp, det1 = extract_error_info(uk1, ud1)
+            c2, d2_disp, det2 = extract_error_info(uk2, ud2)
+            c3, d3_disp, det3 = extract_error_info(mk1, md1)
+            consent_ok = (
+                c1 == "CONSENT_REQUIRED"
+                and d1_disp == "need_user_approval"
+                and det1 is not None
+                and f"expected_consent_token={exp_set_tok}" in det1
+                and c2 == "CONSENT_REQUIRED"
+                and d2_disp == "need_user_approval"
+                and det2 is not None
+                and f"expected_consent_token={exp_clk_tok}" in det2
+                and c3 == "CONSENT_REQUIRED"
+                and d3_disp == "need_user_approval"
+                and det3 is not None
+                and f"expected_consent_token={exp_set_tok}" in det3
+                and mock_cdp.input_value == "initial"
+                and mock_cdp.click_count == 0
+            )
+            self.record(
+                "cdp_loopback_mock_consent_required",
+                "passed" if consent_ok else "failed",
+                f"unconsented_set={c1}({det1}), unconsented_click={c2}({det2}), mismatched={c3}, input={mock_cdp.input_value}, clicks={mock_cdp.click_count}",
+            )
+
+            # 3. Mock CDP SetValueSelector + ClickSelector with exact consent tokens
+            set_tok = det1.split("expected_consent_token=", 1)[1].strip() if (det1 and "expected_consent_token=" in det1) else exp_set_tok
+            clk_tok = det2.split("expected_consent_token=", 1)[1].strip() if (det2 and "expected_consent_token=" in det2) else exp_clk_tok
+            _, sk, sd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--consent-token", set_tok],
+            )
+            _, ck, cd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
             )
             sd_d = sd.get("data", {}) if isinstance(sd, dict) else {}
             cd_d = cd.get("data", {}) if isinstance(cd, dict) else {}
@@ -2096,7 +2206,9 @@ def main() -> int:
     output = json.dumps(final_report, indent=2, ensure_ascii=False)
     print(output)
     if args.json_out:
-        Path(args.json_out).write_text(output, encoding="utf-8")
+        json_out_path = Path(args.json_out)
+        json_out_path.parent.mkdir(parents=True, exist_ok=True)
+        json_out_path.write_text(output, encoding="utf-8")
 
     for rep in reports:
         s = rep["summary"]

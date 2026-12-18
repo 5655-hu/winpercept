@@ -525,30 +525,45 @@ class WinPerceptClient:
             )
         return InspectVisualReceipt.from_dict(data)
 
-    async def channel_sys(self, op: str | Mapping[str, Any], **kwargs: Any) -> ChannelResponse:
+    async def channel_sys(
+        self,
+        op: str | Mapping[str, Any],
+        consent_token: str | None = None,
+        **kwargs: Any,
+    ) -> ChannelResponse:
         req = {
             "method": "channel_op",
-            "params": normalize_channel_op("sys", op, kwargs),
+            "params": normalize_channel_op("sys", op, kwargs, consent_token=consent_token),
         }
         kind, data = await self.request(req)
         if kind != "channel_op" or not isinstance(data, Mapping):
             raise WinPerceptConnectionError(f"Unexpected response kind={kind!r} for channel_sys")
         return ChannelResponse.from_dict(data)
 
-    async def channel_excel(self, op: str | Mapping[str, Any], **kwargs: Any) -> ChannelResponse:
+    async def channel_excel(
+        self,
+        op: str | Mapping[str, Any],
+        consent_token: str | None = None,
+        **kwargs: Any,
+    ) -> ChannelResponse:
         req = {
             "method": "channel_op",
-            "params": normalize_channel_op("excel", op, kwargs),
+            "params": normalize_channel_op("excel", op, kwargs, consent_token=consent_token),
         }
         kind, data = await self.request(req)
         if kind != "channel_op" or not isinstance(data, Mapping):
             raise WinPerceptConnectionError(f"Unexpected response kind={kind!r} for channel_excel")
         return ChannelResponse.from_dict(data)
 
-    async def channel_cdp(self, op: str | Mapping[str, Any], **kwargs: Any) -> ChannelResponse:
+    async def channel_cdp(
+        self,
+        op: str | Mapping[str, Any],
+        consent_token: str | None = None,
+        **kwargs: Any,
+    ) -> ChannelResponse:
         req = {
             "method": "channel_op",
-            "params": normalize_channel_op("cdp", op, kwargs),
+            "params": normalize_channel_op("cdp", op, kwargs, consent_token=consent_token),
         }
         kind, data = await self.request(req)
         if kind != "channel_op" or not isinstance(data, Mapping):

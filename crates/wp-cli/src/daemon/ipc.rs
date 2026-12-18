@@ -184,6 +184,8 @@ pub struct DaemonRunOptions {
     pub record_failures: bool,
     pub flight_dir: Option<PathBuf>,
     pub hud: bool,
+    pub allow_read_roots: Vec<String>,
+    pub allow_clipboard_read: bool,
 }
 
 /// Run the concurrent DACL-locked Named Pipe daemon loop until `shutdown` or `idle_secs`.
@@ -205,6 +207,16 @@ pub fn run_daemon_server_with_options(
     }
     if let Some(dir) = opts.flight_dir {
         config.flight_recorder.output_dir = Some(dir.to_string_lossy().to_string());
+    }
+    if !opts.allow_read_roots.is_empty() {
+        config
+            .channels
+            .sys
+            .allowed_read_roots
+            .extend(opts.allow_read_roots);
+    }
+    if opts.allow_clipboard_read {
+        config.channels.sys.allow_clipboard_read = true;
     }
     let mut engine_raw = DaemonEngine::with_config(journal_path, config)?;
     let hud_on = opts.hud || super::hud::hud_env_enabled();

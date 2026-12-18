@@ -24,9 +24,10 @@ use std::io::Read;
 use std::path::PathBuf;
 use wp_core::error::ActionStatus;
 use wp_core::protocol::{
-    ActRequest, ActionKind, CdpOp, ChannelRequest, DaemonRequest, DaemonResponse, ExcelOp,
-    ExpectCondition, FlightRecordAction, InspectVisualRequest, ObserveMode, QueryFilter, Rect,
-    SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowTarget,
+    ActRequest, ActionKind, CdpOp, ChannelOpRequest, ChannelRequest, DaemonRequest,
+    DaemonResponse, ExcelOp, ExpectCondition, FlightRecordAction, InspectVisualRequest,
+    ObserveMode, QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition,
+    WaitForRequest, WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -43,10 +44,10 @@ USAGE:
   winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID>) --action <click|double_click|focus|toggle|set_value> [--text T] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
-  winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--sheet S] [--range R] [--cell C] [--value V] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--json]
+  winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--sheet S] [--range R] [--cell C] [--value V] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
   winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
-  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud]
+  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud] [--allow-read-root DIR] [--allow-clipboard-read]
   winpercept mcp [--pipe NAME]
   winpercept doctor [--pipe NAME]
 ",
@@ -58,6 +59,13 @@ fn flag_val<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.windows(2)
         .find(|w| w[0] == name)
         .map(|w| w[1].as_str())
+}
+
+fn flag_vals(args: &[String], name: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == name)
+        .map(|w| w[1].clone())
+        .collect()
 }
 
 fn has_flag(args: &[String], name: &str) -> bool {
@@ -205,7 +213,11 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
         },
         other => return Err(format!("unknown channel '{other}' (expected sys|excel|cdp)")),
     };
-    Ok(DaemonRequest::ChannelOp(req))
+    let consent_token = flag_val(flags, "--consent-token").map(|s| s.to_string());
+    Ok(DaemonRequest::ChannelOp(ChannelOpRequest {
+        request: req,
+        consent_token,
+    }))
 }
 
 fn parse_optional_window_target(args: &[String]) -> Result<Option<WindowTarget>, String> {
@@ -791,6 +803,8 @@ fn main() {
                 record_failures: has_flag(rest, "--record-failures"),
                 flight_dir: flag_val(rest, "--flight-dir").map(PathBuf::from),
                 hud: has_flag(rest, "--hud"),
+                allow_read_roots: flag_vals(rest, "--allow-read-root"),
+                allow_clipboard_read: has_flag(rest, "--allow-clipboard-read"),
             };
             if let Err(e) =
                 daemon::run_daemon_server_with_options(&pipe_name, journal_path, idle_secs, opts)
@@ -1021,28 +1035,72 @@ mod tests {
         .unwrap();
         assert!(matches!(
             sys_req,
-            DaemonRequest::ChannelOp(ChannelRequest::Sys(SysOp::ReadFileTail { .. }))
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Sys(SysOp::ReadFileTail { .. }),
+                consent_token: None,
+            })
         ));
 
         let xl_req = parse_rpc_subcommand(
             "channel",
-            &vec_args(&["excel", "write-cell", "--sheet", "S1", "--cell", "B2", "--value", "42"]),
+            &vec_args(&[
+                "excel",
+                "write-cell",
+                "--sheet",
+                "S1",
+                "--cell",
+                "B2",
+                "--value",
+                "42",
+                "--consent-token",
+                "channel:excel:write_cell:S1:B2",
+            ]),
         )
         .unwrap();
         assert!(matches!(
             xl_req,
-            DaemonRequest::ChannelOp(ChannelRequest::Excel(ExcelOp::WriteCell { .. }))
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Excel(ExcelOp::WriteCell { .. }),
+                consent_token: Some(ref tok),
+            }) if tok == "channel:excel:write_cell:S1:B2"
         ));
 
         let cdp_req = parse_rpc_subcommand(
             "channel",
-            &vec_args(&["cdp", "click", "--port", "9222", "--target", "first", "--selector", "#btn"]),
+            &vec_args(&[
+                "cdp",
+                "click",
+                "--port",
+                "9222",
+                "--target",
+                "first",
+                "--selector",
+                "#btn",
+                "--consent-token",
+                "channel:cdp:click_selector:9222:first:#btn",
+            ]),
         )
         .unwrap();
         assert!(matches!(
             cdp_req,
-            DaemonRequest::ChannelOp(ChannelRequest::Cdp(CdpOp::ClickSelector { .. }))
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::ClickSelector { .. }),
+                consent_token: Some(ref tok),
+            }) if tok == "channel:cdp:click_selector:9222:first:#btn"
         ));
+
+        let daemon_args = vec_args(&[
+            "--allow-read-root",
+            r"C:\safe\one",
+            "--allow-read-root",
+            r"C:\safe\two",
+            "--allow-clipboard-read",
+        ]);
+        assert_eq!(
+            flag_vals(&daemon_args, "--allow-read-root"),
+            vec![r"C:\safe\one".to_string(), r"C:\safe\two".to_string()]
+        );
+        assert!(has_flag(&daemon_args, "--allow-clipboard-read"));
     }
 
     #[test]

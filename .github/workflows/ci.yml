@@ -8,6 +8,7 @@ on:
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   windows-build-and-test:
@@ -25,14 +26,84 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace and test targets
+        run: cargo check --workspace --tests
 
       - name: Run workspace unit & contract tests
         run: cargo test --workspace
 
-      - name: Build release binary
-        run: cargo build --release --workspace
+      - name: Build locked release binary
+        run: cargo build --release --locked --workspace
 
       - name: Run Python SDK tests
-        run: python -m unittest discover -s sdks/python/tests
+        run: python -m unittest discover -s sdks/python/tests -v
+
+      - name: Audit Cargo.lock licenses (V3)
+        run: python packaging/release/audit_licenses.py
+
+      - name: Validate npm launcher wrapper
+        run: node packaging/npm/validate_npm.mjs
+
+      - name: Build WinForms evaluation fixtures
+        run: .\eval\fixtures\build_fixtures.ps1
+
+      - name: Run headless-safe S3 multi-channel suite
+        run: python eval/runner.py --suite s3-multichannel --strict --json-out eval/reports/ci_s3_latest.json
+
+      - name: Upload S3 multi-channel report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-s3-multichannel-report
+          path: eval/reports/ci_s3_latest.json
+          if-no-files-found: warn
+
+  windows-eval-gui:
+    name: GUI Eval & Layer A (windows-latest)
+    runs-on: windows-latest
+    continue-on-error: ${{ github.event_name != 'workflow_dispatch' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build locked release binary
+        run: cargo build --release --locked --workspace
+
+      - name: Build WinForms evaluation fixtures
+        run: .\eval\fixtures\build_fixtures.ps1
+
+      - name: Run S1 adversarial trap suite
+        run: python eval/runner.py --suite s1-adversarial --strict --json-out eval/reports/ci_s1_latest.json
+
+      - name: Run Layer A micro-benchmarks (5 iterations)
+        run: python eval/layer_a_bench.py --iterations 5 --bin target/release/winpercept.exe --json-out eval/reports/ci_layer_a_latest.json --md-out eval/reports/ci_layer_a_latest.md --strict
+
+      - name: Upload GUI eval and Layer A reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-gui-eval-reports
+          path: |
+            eval/reports/ci_s1_latest.json
+            eval/reports/ci_layer_a_latest.json
+            eval/reports/ci_layer_a_latest.md
+          if-no-files-found: warn

@@ -74,9 +74,9 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 ---
 
-## Verified Results (`v1.0.0`)
+## Verified Results (`v1.0.0` Baseline)
 
-All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU):
+All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
 - **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** (`46` `wp-cli` unit tests + `2` `worker_recovery` Job Object integration tests + `43` `wp-core` contract tests + `4` `flight_tests` redaction/PKZIP tests; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
 - **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** (`0.770s`, `0` external dependencies).
@@ -97,7 +97,33 @@ All tests and evaluation suites below were executed locally on Windows 11 (`150%
   - `naive_full_uia`: `0/4` completed, `20,761 B`, `5,188` est. tokens, `0` misclicks, `4` PII leaks (`0.010376 RMB` est.).
   - **`winpercept`**: **`4/4` completed (`100%`)**, **`4,951 B`**, **`1,217` est. tokens**, **`0` misclicks**, **`0` PII leaks** (`0.002434 RMB` est.).
 
-See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md) and [`CHANGELOG.md`](./CHANGELOG.md) for full details.
+See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHANGELOG.md), and [`SECURITY.md`](./SECURITY.md) for full details.
+
+---
+
+## Security Model, Trust Boundary & Evidence Scope
+
+- **OS-User Privilege Boundary**: `WinPercept` runs with the invoking Windows user's privileges. Three-layer outbound scrubbing (`wp_core::redact`) and post-redaction `flight_recorder` export are **defense-in-depth**, not OS or VM privilege isolation. Run untrusted agents inside **Windows Sandbox**, a dedicated **VM**, or a **low-privilege user account** (see [`SECURITY.md`](./SECURITY.md)).
+- **Fail-Closed Channel Controls (`v1.1.0`)**:
+  - `ch-sys` defaults to `allowed_read_roots = []` and `allow_clipboard_read = false` under `Standard` and `Readonly` profiles; enable explicitly per session via `--allow-read-root <DIR>` (repeatable) and `--allow-clipboard-read`.
+  - File reads canonicalize roots/targets (resolving symlinks/junctions and nearest existing ancestors for `FileStat`), reject verbatim/device paths, drive-relative paths, `..` traversal, and NTFS ADS streams, and enforce an unbypassable built-in + configured sensitive-path denylist (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.azure`, Chrome/Edge/Firefox profiles, `Windows/System32/config`, `NTUSER.DAT`, `.env`).
+  - All 5 mutating channel ops (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`) require an exact per-operation `consent_token` under `Standard` (`CONSENT_REQUIRED` otherwise) and are denied under `Readonly`.
+- **Calibrated Evidence Scope**: `S1`–`S4`, `Layer A`, and `Layer B` (`4`-task `offline_harness_verified`) verify deterministic invariants against controlled WinForms/Canvas/mock-CDP fixtures and local Windows targets. They do not replace extended real-world application testing or an independent third-party security audit.
+
+### CI vs. Local Desktop Verification Matrix
+
+| Check / Suite | Command | GH Actions `windows-build-and-test` (Required) | GH Actions `windows-eval-gui` | Local Unlocked Win11 Desktop |
+| :--- | :--- | :---: | :---: | :---: |
+| Workspace check & tests | `cargo check --workspace --tests` & `cargo test --workspace` | Yes (blocking) | - | Yes |
+| Locked release build | `cargo build --release --locked --workspace` | Yes (blocking) | Yes | Yes |
+| Python SDK unit tests | `python -m unittest discover -s sdks/python/tests -v` | Yes (blocking) | - | Yes |
+| License & npm validation | `python packaging/release/audit_licenses.py` & `node packaging/npm/validate_npm.mjs` | Yes (blocking) | - | Yes |
+| WinForms fixture build | `.\eval\fixtures\build_fixtures.ps1` | Yes (blocking) | Yes | Yes |
+| `S3` multi-channel & consent | `python eval/runner.py --suite s3-multichannel --strict` | Yes (headless-safe, blocking) | - | Yes |
+| `S1` adversarial traps | `python eval/runner.py --suite s1-adversarial --strict` | - | Yes (`workflow_dispatch` strict; non-blocking on push/PR) | Yes (required for Raw Input / GUI) |
+| `Layer A` micro-benchmarks | `python eval/layer_a_bench.py --strict` | - | Yes (`--iterations 5`, same gating) | Yes (`--iterations 20`) |
+| `S2` & `S4` native/DPI/OCR | `python eval/runner.py --suite s2-native,s4-chinese-dpi --strict` | - | - | Yes (interactive desktop + OCR) |
+| `Layer B` 3-way ablation | `python eval/layer_b_ablation.py --mode auto --max-budget-rmb 50 --strict` | - | - | Yes (`offline_harness_verified`) |
 
 ---
 
@@ -168,15 +194,17 @@ cargo build --release
 # Execute a verified semantic action & inspect daemon status
 .\target\release\winpercept.exe act --ref e4 --action click
 .\target\release\winpercept.exe session-control status
-# Start daemon with optional HUD badge & opt-in redacted F1-F6 flight recorder
-.\target\release\winpercept.exe daemon --hud --record-failures
+# Start daemon with optional HUD badge, redacted F1-F6 recorder, and scoped ch-sys opt-ins
+.\target\release\winpercept.exe daemon --hud --record-failures --allow-read-root .\data --allow-clipboard-read
 .\target\release\winpercept.exe flight-record status
 .\target\release\winpercept.exe flight-record export --out .\flight_bundle.zip
 
-# Channel ops (ch-sys / Excel COM / Edge CDP) & surgical visual fallback
+# Channel ops (ch-sys / Excel COM / Edge CDP with per-op consent token) & surgical visual fallback
 .\target\release\winpercept.exe channel sys processes
+.\target\release\winpercept.exe channel sys stat --path .\data\sample.csv
 .\target\release\winpercept.exe channel excel status
 .\target\release\winpercept.exe channel cdp targets --port 9222
+.\target\release\winpercept.exe channel cdp click --port 9222 --target t1 --selector "#go" --consent-token "channel:cdp:click_selector:9222:t1:#go"
 .\target\release\winpercept.exe inspect-visual --title "Canvas" --stage v1_ocr
 ```
 

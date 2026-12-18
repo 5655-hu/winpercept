@@ -12,9 +12,14 @@
       "description": "Deterministic loopback HTTP+WebSocket mock CDP server serves /json/list and Runtime.evaluate ObserveDom"
     },
     {
+      "id": "cdp_loopback_mock_consent_required",
+      "category": "ch-cdp",
+      "description": "Unconsented or mismatched-token SetValueSelector and ClickSelector fail closed with CONSENT_REQUIRED and leave mock state unmutated"
+    },
+    {
       "id": "cdp_loopback_mock_set_value_and_click",
       "category": "ch-cdp",
-      "description": "SetValueSelector and ClickSelector end-to-end through winpercept daemon against loopback mock CDP"
+      "description": "SetValueSelector and ClickSelector with exact --consent-token succeed end-to-end against loopback mock CDP"
     },
     {
       "id": "cdp_unavailable_typed_error",

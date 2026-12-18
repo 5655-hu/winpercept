@@ -695,6 +695,35 @@ pub struct BatchReceipt {
     pub delta_compact: Option<String>,
 }
 
+/// Envelope for `DaemonRequest::ChannelOp` carrying optional per-operation `consent_token`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelOpRequest {
+    #[serde(flatten)]
+    pub request: ChannelRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_token: Option<String>,
+}
+
+impl ChannelOpRequest {
+    pub fn new(request: ChannelRequest) -> Self {
+        Self {
+            request,
+            consent_token: None,
+        }
+    }
+
+    pub fn with_consent_token(mut self, token: Option<String>) -> Self {
+        self.consent_token = token;
+        self
+    }
+}
+
+impl From<ChannelRequest> for ChannelOpRequest {
+    fn from(request: ChannelRequest) -> Self {
+        Self::new(request)
+    }
+}
+
 /// Daemon / Pipe RPC envelope shared between `wp-cli` clients and `wp-daemon`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
@@ -722,7 +751,7 @@ pub enum DaemonRequest {
     },
     InspectVisual(InspectVisualRequest),
     VisualAct(VisualActRequest),
-    ChannelOp(ChannelRequest),
+    ChannelOp(ChannelOpRequest),
     FlightRecord {
         action: FlightRecordAction,
         #[serde(default)]

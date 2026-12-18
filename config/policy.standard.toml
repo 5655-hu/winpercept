@@ -24,3 +24,24 @@ process_names = ["KeePass.exe", "1Password.exe", "Bitwarden.exe"]
 [risk_blocked]
 process_names = ["CredentialUIBroker.exe", "SecHealthUI.exe", "regedit.exe", "Taskmgr.exe"]
 title_keywords = ["windows security", "user account control", "registry editor", "用户账户控制", "注册表编辑器"]
+
+[channels]
+require_consent_on_mutating = true
+
+[channels.sys]
+# Fail-closed defaults: file stat/tail and clipboard reads require explicit opt-in.
+allowed_read_roots = []
+allow_clipboard_read = false
+denied_path_patterns = [
+    "/.ssh/",
+    "/.aws/",
+    "/.gnupg/",
+    "/.kube/",
+    "/.azure/",
+    "/appdata/local/google/chrome/user data/",
+    "/appdata/local/microsoft/edge/user data/",
+    "/appdata/roaming/mozilla/firefox/profiles/",
+    "/windows/system32/config/",
+    "ntuser.dat",
+    ".env",
+]

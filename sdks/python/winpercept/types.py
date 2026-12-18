@@ -630,25 +630,35 @@ def normalize_channel_op(
     channel: str,
     op: str | Mapping[str, Any],
     kwargs: Mapping[str, Any],
+    consent_token: str | None = None,
 ) -> dict[str, Any]:
+    kw = dict(kwargs)
+    kw_tok = kw.pop("consent_token", None)
+
     if isinstance(op, Mapping):
         op_payload = dict(op)
-        op_payload.update(kwargs)
-        return {"channel": channel, "op": op_payload}
-
-    raw_op = op.strip().lower()
-    if channel == "sys":
-        canonical = _SYS_OP_ALIASES.get(raw_op)
-    elif channel == "excel":
-        canonical = _EXCEL_OP_ALIASES.get(raw_op)
-    elif channel == "cdp":
-        canonical = _CDP_OP_ALIASES.get(raw_op)
+        op_tok = op_payload.pop("consent_token", None)
+        op_payload.update(kw)
     else:
-        raise ValueError(f"unsupported channel: {channel!r}")
+        raw_op = op.strip().lower()
+        if channel == "sys":
+            canonical = _SYS_OP_ALIASES.get(raw_op)
+        elif channel == "excel":
+            canonical = _EXCEL_OP_ALIASES.get(raw_op)
+        elif channel == "cdp":
+            canonical = _CDP_OP_ALIASES.get(raw_op)
+        else:
+            raise ValueError(f"unsupported channel: {channel!r}")
 
-    if canonical is None:
-        raise ValueError(f"unknown {channel} op: {op!r}")
+        if canonical is None:
+            raise ValueError(f"unknown {channel} op: {op!r}")
 
-    op_payload: dict[str, Any] = {"op": canonical}
-    op_payload.update(kwargs)
-    return {"channel": channel, "op": op_payload}
+        op_payload = {"op": canonical}
+        op_payload.update(kw)
+        op_tok = None
+
+    tok = consent_token if consent_token is not None else (kw_tok if kw_tok is not None else op_tok)
+    params: dict[str, Any] = {"channel": channel, "op": op_payload}
+    if tok is not None:
+        params["consent_token"] = str(tok)
+    return params
