@@ -10,7 +10,7 @@ Structured-first UIA3/Win32 observation with zero screenshots by default, hard b
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#quick-start)
-[![Release: v1.0.0](https://img.shields.io/badge/Release-v1.0.0-2ea44f.svg)](./docs/RELEASE_v1.0.0.md)
+[![Release: v1.1.0](https://img.shields.io/badge/Release-v1.1.0-2ea44f.svg)](./docs/RELEASE_v1.1.0.md)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -137,18 +137,18 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHA
 
 ### Install & Verify (GitHub Releases & In-Repo Packaging)
 
-Download `winpercept-v1.0.0-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v1.0.0`)](https://github.com/5655-hu/winpercept/releases/tag/v1.0.0), or run the in-repo launcher from a local checkout:
+Download `winpercept-v1.1.0-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v1.1.0`)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.0), or run the in-repo launcher from a local checkout:
 
 ```powershell
-# 1. Recommended today: Download from GitHub Releases v1.0.0 and verify SHA-256
-#    https://github.com/5655-hu/winpercept/releases/tag/v1.0.0
+# 1. Recommended today: Download from GitHub Releases v1.1.0 and verify SHA-256
+#    https://github.com/5655-hu/winpercept/releases/tag/v1.1.0
 Get-FileHash .\winpercept.exe -Algorithm SHA256
-# 1e3b30434e366ff4b164f8dfaeca4a0bd61859e2ff0417c43a4b5152a5b7a288  winpercept.exe
-Get-FileHash .\winpercept-v1.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-# b2f17c1717077b1c440127110f71c07ed56df3aaf76b2ee17002edd2edde746f  winpercept-v1.0.0-x86_64-pc-windows-msvc.zip
+# fbaafec0c8f8f68bc031cdced877eaf4f0fbe45997bcc0a80ff9477712d85c7c  winpercept.exe
+Get-FileHash .\winpercept-v1.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+# c398e2d910f534b5e2f201e700b4db130a5ef605713694291f98d92d28fd8dbc  winpercept-v1.1.0-x86_64-pc-windows-msvc.zip
 
 # 2. Local npm launcher inside a checkout (packaging/npm/ is NOT yet published to npmjs.com;
-#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\1.0.0)
+#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\1.1.0)
 node .\packaging\npm\bin\winpercept.js mcp
 # Or: npx --yes .\packaging\npm mcp
 
