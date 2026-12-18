@@ -1,0 +1,2 @@
+fbaafec0c8f8f68bc031cdced877eaf4f0fbe45997bcc0a80ff9477712d85c7c  winpercept.exe
+c398e2d910f534b5e2f201e700b4db130a5ef605713694291f98d92d28fd8dbc  winpercept-v1.1.0-x86_64-pc-windows-msvc.zip
