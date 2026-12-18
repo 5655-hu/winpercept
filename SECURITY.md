@@ -51,6 +51,7 @@ Under `PolicyProfile::Standard` (with `[channels].require_consent_on_mutating = 
 | `CdpOp::SetValueSelector { port, target_id, selector, .. }` | `channel:cdp:set_value_selector:<port\|9222>:<target_id>:<selector>` |
 
 - Missing or mismatched tokens fail closed with `CONSENT_REQUIRED` (`details = "expected_consent_token=<scope>"`) without mutating state.
+- **Scope-binding contract, NOT standalone proof of human approval:** Because both UI Tier 2 destructive actions (`{snapshot_id}:{ref_id}:{action}`) and mutating channel operations use a deterministic `consent_token` whose expected value is returned in `CONSENT_REQUIRED` (`disposition: need_user_approval`), `consent_token` alone enforces **exact operation scoping** and **two-step confirmation friction**—it does **not** cryptographically prove that a human approved the action. Real human-in-the-loop enforcement depends on the **MCP client / host** intercepting `CONSENT_REQUIRED` (`need_user_approval`) and prompting the user before retrying; an unguarded autonomous agent that receives raw tool errors can echo `expected_consent_token` back on its own unless gated by the client or isolated in a VM/Sandbox.
 - `PolicyDenied` and `ConsentRequired` channel outcomes are logged (post-redaction) into `flight_recorder` (`F6AgentReasoning`) when `--record-failures` is enabled.
 - Under `PolicyProfile::Readonly`, all mutating channel operations are denied (`POLICY_DENIED`).
 - Under `PolicyProfile::VmSandbox`, channel operations are permitted for isolated sandbox/VM execution.
