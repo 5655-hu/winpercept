@@ -2,15 +2,19 @@
 
 Zero-dependency Windows x64 launcher for the **WinPercept v1.0.0** AI perception runtime (`Apache-2.0`).
 
+## Status
+
+> **Note**: This package is currently an **in-repo launcher** (`packaging/npm/`) and has **not yet been published** to the public `npm` registry (`registry.npmjs.org`). Run it directly from a checkout or local path as shown below until `npm publish` is completed.
+
 ## Usage
 
 ```powershell
-# Run CLI commands directly via npx
-npx winpercept desktop-list --json
-npx winpercept --help
+# Run CLI commands directly from a WinPercept checkout
+node ./packaging/npm/bin/winpercept.js desktop-list --json
+npx --yes ./packaging/npm --help
 
 # Start the 8-tool MCP stdio server (launcher logs strictly to stderr)
-npx winpercept mcp
+node ./packaging/npm/bin/winpercept.js mcp
 ```
 
 ## Binary Resolution Order

@@ -44,10 +44,10 @@ It compiles into a single native binary (`winpercept.exe`) with zero GPU require
 
 ## Installation, Checksums & Code Signing
 
-### Distribution Options
-- **`npx` Launcher (`packaging/npm/`)**: `npx winpercept` (resolves `WINPERCEPT_BIN`, local `target/release/winpercept.exe`, or verified `%LOCALAPPDATA%\WinPercept\bin\1.0.0\winpercept.exe`, failing closed on `SHA-256` mismatch and keeping launcher logs on `stderr`).
-- **`winget` Manifest (`packaging/winget/`)**: `WinPercept.WinPercept` (`1.0.0`, `ManifestVersion: 1.6.0`, portable zip alias `winpercept`).
-- **Portable Flat-Root Zip**: `winpercept-v1.0.0-x86_64-pc-windows-msvc.zip` containing `winpercept.exe`, `LICENSE`, `config/budget.default.toml`, and `config/policy.standard.toml` at archive root.
+### Distribution Status & Options
+- **GitHub Releases (`v1.0.0` — Ready Now)**: Download `winpercept.exe` or the portable flat-root archive `winpercept-v1.0.0-x86_64-pc-windows-msvc.zip` (containing `winpercept.exe`, `LICENSE`, `config/budget.default.toml`, and `config/policy.standard.toml` at archive root) directly from GitHub Releases.
+- **In-Repo `npm` Launcher (`packaging/npm/` — Not Yet Published to `npmjs.com`)**: Run locally from a repository checkout via `node packaging/npm/bin/winpercept.js mcp` or `npx --yes ./packaging/npm mcp` (resolves `WINPERCEPT_BIN`, local `target/release/winpercept.exe`, or verified `%LOCALAPPDATA%\WinPercept\bin\1.0.0\winpercept.exe`, failing closed on `SHA-256` mismatch and keeping launcher logs on `stderr`). Bare `npx winpercept` is pending an `npm publish`.
+- **In-Repo `winget` Manifest (`packaging/winget/` — Validated In-Repo, Not Yet Merged into Official `microsoft/winget-pkgs`)**: `WinPercept.WinPercept` (`1.0.0`, `ManifestVersion: 1.6.0`, portable zip alias `winpercept`) passes `winget validate`, and can be previewed locally via `winget install --manifest .\packaging\winget` (with `LocalManifestFiles` enabled) prior to a `winget-pkgs` PR submission.
 
 ### `SHA-256` Verification (`packaging/release/SHA256SUMS.v1.0.0.txt`)
 
