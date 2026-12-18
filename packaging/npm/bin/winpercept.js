@@ -11,7 +11,7 @@ const { spawn, spawnSync } = require("node:child_process");
 
 const VERSION = "1.0.0";
 const RELEASE_ZIP_NAME = `winpercept-v${VERSION}-x86_64-pc-windows-msvc.zip`;
-const RELEASE_URL = `https://github.com/winpercept/winpercept/releases/download/v${VERSION}/${RELEASE_ZIP_NAME}`;
+const RELEASE_URL = `https://github.com/5655-hu/winpercept/releases/download/v${VERSION}/${RELEASE_ZIP_NAME}`;
 const EXPECTED_ZIP_SHA256 =
   "b2f17c1717077b1c440127110f71c07ed56df3aaf76b2ee17002edd2edde746f";
 
