@@ -109,21 +109,31 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 - **编译环境**：Rust（`1.75+`，已验证 `1.100.1`）+ Visual Studio / MSVC Build Tools（`windows-rs 0.58`）
 - **可选（用于运行 `eval/` 夹具测试）**：Python `3.12+`（`uv`）与系统自带 `.NET Framework 4.x` `csc.exe`
 
-### 直接运行与安装（`npx`、`winget` 与便携压缩包）
+### 安装与校验（GitHub Releases 与仓库内分发包定义）
+
+推荐直接从 [GitHub Releases（`v1.0.0`）](https://github.com/5655-hu/winpercept/releases/tag/v1.0.0) 下载预编译产物，或在本地克隆后使用仓库内已校验的打包启动器：
 
 ```powershell
-# 通过 npx 直接启动（解压前自动校验 SHA-256，缓存至 %LOCALAPPDATA%\WinPercept\bin\1.0.0）
-npx winpercept mcp
-
-# 或通过 winget 清单安装（位于 packaging/winget/）
-winget install WinPercept.WinPercept
-
-# 校验下载产物的 SHA-256（对照 packaging/release/SHA256SUMS.v1.0.0.txt）
+# 1. 当前推荐方式：从 GitHub Releases v1.0.0 下载并校验 SHA-256
+#    https://github.com/5655-hu/winpercept/releases/tag/v1.0.0
 Get-FileHash .\winpercept.exe -Algorithm SHA256
 # 1e3b30434e366ff4b164f8dfaeca4a0bd61859e2ff0417c43a4b5152a5b7a288  winpercept.exe
 Get-FileHash .\winpercept-v1.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # b2f17c1717077b1c440127110f71c07ed56df3aaf76b2ee17002edd2edde746f  winpercept-v1.0.0-x86_64-pc-windows-msvc.zip
+
+# 2. 在源码仓库内运行本地 npm 启动器（packaging/npm/ 尚未发布至 npmjs.com 官方源；
+#    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\1.0.0）
+node .\packaging\npm\bin\winpercept.js mcp
+# 或：npx --yes .\packaging\npm mcp
+
+# 3. 校验仓库内 winget 清单（packaging/winget/ 仅完成本地校验，尚未合入官方 microsoft/winget-pkgs）
+uv run python .\packaging\winget\validate_winget.py
+# 如需本地测试清单元安装（需先开启 winget settings --enable LocalManifestFiles）：
+# winget install --manifest .\packaging\winget
 ```
+
+> [!NOTE]
+> `winpercept` 目前**尚未发布**到 `npm` 公共源（`registry.npmjs.org`），也**尚未提交合入**官方 `microsoft/winget-pkgs` 仓库。`packaging/npm/` 与 `packaging/winget/` 中提供的是已完成校验的仓库内打包配置，目前供本地直接调用或后续正式上架提交使用。
 
 SmartScreen 说明及 `SignPath.io` 开源签名流水线详见 [`docs/SIGNING_SIGNPATH.md`](./docs/SIGNING_SIGNPATH.md)。
 
@@ -214,7 +224,7 @@ winpercept/
 - [x] **Phase 1（`v0.1.0`）**：`wp-core` 不变量、`SQLite WAL` 幂等日志、DACL 命名管道守护进程、`MCP` 与 `CLI`
 - [x] **Phase 2（`v0.2.0`）**：7 重前检、`EffectWitness`、语义 `diff`、`batch` 与 `wait_for`、三层脱敏、`Raw Input` `< 1 ms` 接管、`15/15` `S1` 对抗测试集
 - [x] **Phase 3（`v0.3.0`）**：可强杀 `--worker-mode`（`Job Object`）、`ch-sys`、`Excel COM (STA)`、`Edge CDP`、`WGC` + `WinRT OCR` + 局部 `SoM`、Python SDK、`S2–S4` 评测集
-- [x] **Phase 4（`v1.0.0`）**：`ProcessWorker` `max_restarts`/`ping_timeout_ms` 预算控制、按需脱敏 `flight_recorder` `F1–F6` zip 导出、可选 `--hud` 与自 PID 过滤、`Layer A` 与 `Layer B`（`offline_harness_verified`）消融评测、`SHA-256` 发行校验及 `winget` / `npx` 打包（[`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)）
+- [x] **Phase 4（`v1.0.0`）**：`ProcessWorker` `max_restarts`/`ping_timeout_ms` 预算控制、按需脱敏 `flight_recorder` `F1–F6` zip 导出、可选 `--hud` 与自 PID 过滤、`Layer A` 与 `Layer B`（`offline_harness_verified`）消融评测、`SHA-256` GitHub Release 产物与通过校验的仓库内 `packaging/winget/`、`packaging/npm/` 定义（[`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)）
 
 ---
 

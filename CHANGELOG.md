@@ -24,7 +24,7 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 - **Distribution, Checksums & Verification Docs (`packaging/`, `docs/`)**:
   - `packaging/release/audit_licenses.py` & `LICENSE_AUDIT_v1.0.0.md` (`107` resolved crates, `0` GPL-only/AGPL).
   - `packaging/release/build_release.ps1` & `SHA256SUMS.v1.0.0.txt` for flat-root release archive `winpercept-v1.0.0-x86_64-pc-windows-msvc.zip`.
-  - `packaging/npm/` (`npx winpercept` launcher) and `packaging/winget/` (`WinPercept.WinPercept` `v1.0.0` manifest).
+  - `packaging/npm/` (in-repo launcher wrapper, pending `npm publish`) and `packaging/winget/` (`WinPercept.WinPercept` `v1.0.0` in-repo manifest, `winget validate` passing, pending `microsoft/winget-pkgs` submission).
   - `docs/SIGNING_SIGNPATH.md`, `docs/RELEASE_v1.0.0.md`, and `docs/LAUNCH_POST.md`.
 
 ### Changed

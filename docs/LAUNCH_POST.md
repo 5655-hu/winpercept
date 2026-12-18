@@ -35,12 +35,12 @@ All numbers below were measured locally on Windows 11 (`x86_64`, `150%` display 
 ## Get Started
 
 ```powershell
-# Run via npx (verifies SHA-256 before extraction)
-npx winpercept mcp
-
-# Or install via winget manifest / portable zip & verify SHA-256
+# Download winpercept.exe or portable zip from GitHub Releases v1.0.0 and verify SHA-256
 Get-FileHash .\winpercept.exe -Algorithm SHA256
 # Expected: 1e3b30434e366ff4b164f8dfaeca4a0bd61859e2ff0417c43a4b5152a5b7a288
+
+# Or run from a local checkout (in-repo npm launcher / source build; not yet published to npm or winget-pkgs)
+node .\packaging\npm\bin\winpercept.js mcp
 ```
 
 See [`README.md`](../README.md), [`docs/RELEASE_v1.0.0.md`](./RELEASE_v1.0.0.md), and [`packaging/release/LICENSE_AUDIT_v1.0.0.md`](../packaging/release/LICENSE_AUDIT_v1.0.0.md) (`107` resolved crates, `0` GPL/AGPL) for full details.

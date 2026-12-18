@@ -109,21 +109,32 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md) and [`CHANGELOG.md`](./
 - **Toolchain**: Rust (`1.75+`, verified on `1.100.1`) + Visual Studio / MSVC Build Tools (`windows-rs 0.58`)
 - **Optional (for `eval/` fixtures)**: Python `3.12+` (`uv`) and built-in `.NET Framework 4.x` `csc.exe`
 
-### Install / Run (`npx`, `winget`, or Portable Zip)
+### Install & Verify (GitHub Releases & In-Repo Packaging)
+
+Download `winpercept-v1.0.0-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v1.0.0`)](https://github.com/5655-hu/winpercept/releases/tag/v1.0.0), or run the in-repo launcher from a local checkout:
 
 ```powershell
-# Run via npx (auto-verifies SHA-256 before extraction; cached in %LOCALAPPDATA%\WinPercept\bin\1.0.0)
-npx winpercept mcp
-
-# Or install via winget (manifest in packaging/winget/)
-winget install WinPercept.WinPercept
-
-# Verify SHA-256 checksums of downloaded release artifacts (packaging/release/SHA256SUMS.v1.0.0.txt)
+# 1. Recommended today: Download from GitHub Releases v1.0.0 and verify SHA-256
+#    https://github.com/5655-hu/winpercept/releases/tag/v1.0.0
 Get-FileHash .\winpercept.exe -Algorithm SHA256
 # 1e3b30434e366ff4b164f8dfaeca4a0bd61859e2ff0417c43a4b5152a5b7a288  winpercept.exe
 Get-FileHash .\winpercept-v1.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # b2f17c1717077b1c440127110f71c07ed56df3aaf76b2ee17002edd2edde746f  winpercept-v1.0.0-x86_64-pc-windows-msvc.zip
+
+# 2. Local npm launcher inside a checkout (packaging/npm/ is NOT yet published to npmjs.com;
+#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\1.0.0)
+node .\packaging\npm\bin\winpercept.js mcp
+# Or: npx --yes .\packaging\npm mcp
+
+# 3. Local winget manifest validation (packaging/winget/ is validated in-repo,
+#    NOT yet submitted to official microsoft/winget-pkgs)
+uv run python .\packaging\winget\validate_winget.py
+# Local install preview (requires winget settings --enable LocalManifestFiles):
+# winget install --manifest .\packaging\winget
 ```
+
+> [!NOTE]
+> `winpercept` is **not yet published** on the public `npm` registry (`registry.npmjs.org`) or merged into the official `microsoft/winget-pkgs` repository. The files under `packaging/npm/` and `packaging/winget/` are validated packaging definitions ready for local invocation or future registry submission.
 
 See [`docs/SIGNING_SIGNPATH.md`](./docs/SIGNING_SIGNPATH.md) for SmartScreen notes and the `SignPath.io` OSS signing workflow.
 
@@ -214,7 +225,7 @@ winpercept/
 - [x] **Phase 1 (`v0.1.0`)**: `wp-core` invariants, `SQLite WAL` idempotency journal, DACL Named Pipe daemon, `MCP` & `CLI`
 - [x] **Phase 2 (`v0.2.0`)**: 7-gate verifier, `EffectWitness`, semantic `diff`, `batch` & `wait_for`, 3-layer PII redaction, `Raw Input` `< 1 ms` takeover, `15/15` `S1` adversarial suite
 - [x] **Phase 3 (`v0.3.0`)**: Killable `--worker-mode` (`Job Object`), `ch-sys`, `Excel COM (STA)`, `Edge CDP`, `WGC` + `WinRT OCR` + cropped `SoM`, Python Named-Pipe SDK, `S2–S4` suites
-- [x] **Phase 4 (`v1.0.0`)**: `ProcessWorker` `max_restarts`/`ping_timeout_ms` budget, `F1–F6` opt-in redacted `flight_recorder` zip export, optional `--hud` + self-PID filter, `Layer A` & `Layer B` (`offline_harness_verified`) ablation, `SHA-256` release + `winget` / `npx` packaging ([`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md))
+- [x] **Phase 4 (`v1.0.0`)**: `ProcessWorker` `max_restarts`/`ping_timeout_ms` budget, `F1–F6` opt-in redacted `flight_recorder` zip export, optional `--hud` + self-PID filter, `Layer A` & `Layer B` (`offline_harness_verified`) ablation, `SHA-256` GitHub Release + validated in-repo `packaging/winget/` & `packaging/npm/` definitions ([`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md))
 
 ---
 
