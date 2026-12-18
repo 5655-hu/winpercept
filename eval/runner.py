@@ -738,6 +738,23 @@ class S1SuiteRunner:
         if not self.hwnd:
             raise RuntimeError(f"TrapFixture window '{target_title}' did not appear in desktop-list")
 
+        # Wait for WinForms child controls to finish mounting in UIA on slower CI VMs
+        controls_ready = False
+        controls_deadline = max(win_deadline, time.monotonic() + 5.0)
+        while time.monotonic() < controls_deadline:
+            try:
+                obs_probe, _ = self.observe("full")
+                if obs_probe.get("bytes_used", 0) > 400 and self.query_ref(automation_id="btnDeleteRow1") and self.query_ref(automation_id="btnSafeIncrement"):
+                    controls_ready = True
+                    break
+            except Exception:
+                pass
+            time.sleep(0.2)
+        if not controls_ready:
+            raise RuntimeError(
+                f"TrapFixture child controls did not appear in UIA for window '{target_title}' (hwnd={self.hwnd})"
+            )
+
     def cleanup(self) -> None:
         # Ensure no modifier keys stay pressed under any circumstance
         for _, vk in MODIFIER_VKS:
