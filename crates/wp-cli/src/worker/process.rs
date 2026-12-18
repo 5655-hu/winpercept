@@ -27,6 +27,7 @@ use windows::Win32::System::JobObjects::{
     SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use wp_core::config::WorkerConfig;
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::protocol::{WorkerFrame, WorkerReplyFrame, WorkerRequest, WorkerResponse};
 use wp_core::takeover::ModifierTracker;
@@ -134,13 +135,25 @@ pub struct ProcessWorker {
     wake_handle: WorkerWakeHandle,
     worker_pid: Arc<AtomicU32>,
     restarts: Arc<AtomicU64>,
+    max_restarts: u64,
+    ping_timeout: Duration,
+    exhausted: AtomicBool,
     state: Mutex<Option<ActiveChild>>,
 }
 
 impl ProcessWorker {
+    #[allow(dead_code)]
     pub fn spawn_with_control(
         takeover_flag: Arc<AtomicBool>,
         modifier_tracker: Arc<ModifierTracker>,
+    ) -> Result<(Self, WorkerWakeHandle), WpError> {
+        Self::spawn_with_config(takeover_flag, modifier_tracker, &WorkerConfig::default())
+    }
+
+    pub fn spawn_with_config(
+        takeover_flag: Arc<AtomicBool>,
+        modifier_tracker: Arc<ModifierTracker>,
+        worker_cfg: &WorkerConfig,
     ) -> Result<(Self, WorkerWakeHandle), WpError> {
         let exe_path = std::env::current_exe().map_err(|e| {
             WpError::new(
@@ -148,9 +161,18 @@ impl ProcessWorker {
                 format!("failed to resolve current_exe for --worker-mode: {e}"),
             )
         })?;
-        Self::spawn_with_exe(exe_path, takeover_flag, modifier_tracker)
+        Self::spawn_with_command_config(
+            exe_path,
+            vec!["--worker-mode".to_string()],
+            Vec::new(),
+            takeover_flag,
+            modifier_tracker,
+            worker_cfg.max_restarts,
+            worker_cfg.ping_timeout_ms,
+        )
     }
 
+    #[allow(dead_code)]
     pub fn spawn_with_exe(
         exe_path: PathBuf,
         takeover_flag: Arc<AtomicBool>,
@@ -171,6 +193,27 @@ impl ProcessWorker {
         child_env: Vec<(String, String)>,
         takeover_flag: Arc<AtomicBool>,
         modifier_tracker: Arc<ModifierTracker>,
+    ) -> Result<(Self, WorkerWakeHandle), WpError> {
+        let defaults = WorkerConfig::default();
+        Self::spawn_with_command_config(
+            exe_path,
+            child_args,
+            child_env,
+            takeover_flag,
+            modifier_tracker,
+            defaults.max_restarts,
+            defaults.ping_timeout_ms,
+        )
+    }
+
+    pub(crate) fn spawn_with_command_config(
+        exe_path: PathBuf,
+        child_args: Vec<String>,
+        child_env: Vec<(String, String)>,
+        takeover_flag: Arc<AtomicBool>,
+        modifier_tracker: Arc<ModifierTracker>,
+        max_restarts: u64,
+        ping_timeout_ms: u64,
     ) -> Result<(Self, WorkerWakeHandle), WpError> {
         let wake_handle = WorkerWakeHandle::new_process(Arc::clone(&takeover_flag));
         let worker_pid = Arc::new(AtomicU32::new(0));
@@ -193,6 +236,9 @@ impl ProcessWorker {
             wake_handle: wake_handle.clone(),
             worker_pid,
             restarts,
+            max_restarts,
+            ping_timeout: Duration::from_millis(ping_timeout_ms.max(1)),
+            exhausted: AtomicBool::new(false),
             state: Mutex::new(Some(active)),
         };
         Ok((worker, wake_handle))
@@ -377,6 +423,43 @@ impl ProcessWorker {
             ModifierGuard::release_all(modifier_tracker);
         }
     }
+
+    fn handle_worker_failure(
+        &self,
+        guard: &mut Option<ActiveChild>,
+        err: WpError,
+    ) -> WorkerResponse {
+        Self::kill_and_clear(
+            guard,
+            &self.wake_handle,
+            &self.worker_pid,
+            &self.modifier_tracker,
+            false,
+        );
+        let used = self.restarts.load(Ordering::Acquire);
+        if used >= self.max_restarts {
+            self.exhausted.store(true, Ordering::Release);
+            return WorkerResponse::Error(WpError::new(
+                ErrorCode::WorkerRestartExhausted,
+                format!(
+                    "worker restart budget exhausted ({used}/{}): {}",
+                    self.max_restarts, err.message
+                ),
+            ));
+        }
+        self.restarts.fetch_add(1, Ordering::AcqRel);
+        if let Ok(fresh) = Self::spawn_child(
+            &self.exe_path,
+            &self.child_args,
+            &self.child_env,
+            &self.takeover_flag,
+            &self.wake_handle,
+            &self.worker_pid,
+        ) {
+            *guard = Some(fresh);
+        }
+        WorkerResponse::Error(err)
+    }
 }
 
 impl Drop for ProcessWorker {
@@ -395,7 +478,34 @@ impl Drop for ProcessWorker {
 
 impl WorkerClient for ProcessWorker {
     fn execute(&self, req: WorkerRequest, timeout: Duration) -> WorkerResponse {
+        if self.exhausted.load(Ordering::Acquire) {
+            return WorkerResponse::Error(WpError::new(
+                ErrorCode::WorkerRestartExhausted,
+                format!(
+                    "worker restart budget exhausted ({}/{})",
+                    self.restarts.load(Ordering::Acquire),
+                    self.max_restarts
+                ),
+            ));
+        }
+
+        let wait_timeout = if matches!(req, WorkerRequest::Ping) {
+            timeout.min(self.ping_timeout)
+        } else {
+            timeout
+        };
+
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.exhausted.load(Ordering::Acquire) {
+            return WorkerResponse::Error(WpError::new(
+                ErrorCode::WorkerRestartExhausted,
+                format!(
+                    "worker restart budget exhausted ({}/{})",
+                    self.restarts.load(Ordering::Acquire),
+                    self.max_restarts
+                ),
+            ));
+        }
 
         // Reap and respawn if the previous child exited unexpectedly between calls.
         let needs_respawn = match guard.as_mut() {
@@ -411,7 +521,28 @@ impl WorkerClient for ProcessWorker {
                     &self.modifier_tracker,
                     false,
                 );
+                let used = self.restarts.load(Ordering::Acquire);
+                if used >= self.max_restarts {
+                    self.exhausted.store(true, Ordering::Release);
+                    return WorkerResponse::Error(WpError::new(
+                        ErrorCode::WorkerRestartExhausted,
+                        format!(
+                            "worker restart budget exhausted ({used}/{})",
+                            self.max_restarts
+                        ),
+                    ));
+                }
                 self.restarts.fetch_add(1, Ordering::AcqRel);
+            } else if self.restarts.load(Ordering::Acquire) >= self.max_restarts {
+                self.exhausted.store(true, Ordering::Release);
+                return WorkerResponse::Error(WpError::new(
+                    ErrorCode::WorkerRestartExhausted,
+                    format!(
+                        "worker restart budget exhausted ({}/{})",
+                        self.restarts.load(Ordering::Acquire),
+                        self.max_restarts
+                    ),
+                ));
             }
             match Self::spawn_child(
                 &self.exe_path,
@@ -422,7 +553,16 @@ impl WorkerClient for ProcessWorker {
                 &self.worker_pid,
             ) {
                 Ok(active) => *guard = Some(active),
-                Err(e) => return WorkerResponse::Error(e),
+                Err(e) => {
+                    if self.restarts.load(Ordering::Acquire) >= self.max_restarts {
+                        self.exhausted.store(true, Ordering::Release);
+                        return WorkerResponse::Error(WpError::new(
+                            ErrorCode::WorkerRestartExhausted,
+                            format!("worker restart budget exhausted: {}", e.message),
+                        ));
+                    }
+                    return WorkerResponse::Error(e);
+                }
             }
         }
 
@@ -438,32 +578,18 @@ impl WorkerClient for ProcessWorker {
                 if let Ok(mut map) = active.pending.lock() {
                     map.remove(&id);
                 }
-                Self::kill_and_clear(
+                return self.handle_worker_failure(
                     &mut guard,
-                    &self.wake_handle,
-                    &self.worker_pid,
-                    &self.modifier_tracker,
-                    false,
+                    WpError::new(
+                        ErrorCode::WorkerCrashed,
+                        "worker stdin pipe closed unexpectedly; child restarted",
+                    ),
                 );
-                self.restarts.fetch_add(1, Ordering::AcqRel);
-                let _ = Self::spawn_child(
-                    &self.exe_path,
-                    &self.child_args,
-                    &self.child_env,
-                    &self.takeover_flag,
-                    &self.wake_handle,
-                    &self.worker_pid,
-                )
-                .map(|a| *guard = Some(a));
-                return WorkerResponse::Error(WpError::new(
-                    ErrorCode::WorkerCrashed,
-                    "worker stdin pipe closed unexpectedly; child restarted",
-                ));
             }
             (id, reply_rx)
         };
 
-        match reply_rx.recv_timeout(timeout) {
+        match reply_rx.recv_timeout(wait_timeout) {
             Ok(resp) => resp,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(ref active) = *guard {
@@ -471,56 +597,24 @@ impl WorkerClient for ProcessWorker {
                         map.remove(&id);
                     }
                 }
-                Self::kill_and_clear(
+                self.handle_worker_failure(
                     &mut guard,
-                    &self.wake_handle,
-                    &self.worker_pid,
-                    &self.modifier_tracker,
-                    false,
-                );
-                self.restarts.fetch_add(1, Ordering::AcqRel);
-                if let Ok(fresh) = Self::spawn_child(
-                    &self.exe_path,
-                    &self.child_args,
-                    &self.child_env,
-                    &self.takeover_flag,
-                    &self.wake_handle,
-                    &self.worker_pid,
-                ) {
-                    *guard = Some(fresh);
-                }
-                WorkerResponse::Error(WpError::new(
-                    ErrorCode::WorkerTimeout,
-                    format!(
-                        "worker call timed out after {}ms; hung worker killed via Job Object and restarted",
-                        timeout.as_millis()
+                    WpError::new(
+                        ErrorCode::WorkerTimeout,
+                        format!(
+                            "worker call timed out after {}ms; hung worker killed via Job Object and restarted",
+                            wait_timeout.as_millis()
+                        ),
                     ),
-                ))
+                )
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Self::kill_and_clear(
-                    &mut guard,
-                    &self.wake_handle,
-                    &self.worker_pid,
-                    &self.modifier_tracker,
-                    false,
-                );
-                self.restarts.fetch_add(1, Ordering::AcqRel);
-                if let Ok(fresh) = Self::spawn_child(
-                    &self.exe_path,
-                    &self.child_args,
-                    &self.child_env,
-                    &self.takeover_flag,
-                    &self.wake_handle,
-                    &self.worker_pid,
-                ) {
-                    *guard = Some(fresh);
-                }
-                WorkerResponse::Error(WpError::new(
+            Err(mpsc::RecvTimeoutError::Disconnected) => self.handle_worker_failure(
+                &mut guard,
+                WpError::new(
                     ErrorCode::WorkerCrashed,
                     "worker process terminated unexpectedly before replying; restarted",
-                ))
-            }
+                ),
+            ),
         }
     }
 
@@ -535,6 +629,21 @@ impl WorkerClient for ProcessWorker {
 
     fn restart_count(&self) -> u64 {
         self.restarts.load(Ordering::Acquire)
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.exhausted.load(Ordering::Acquire)
+    }
+
+    fn ping_health(&self) -> Result<u32, WpError> {
+        match self.execute(WorkerRequest::Ping, self.ping_timeout) {
+            WorkerResponse::Pong { pid } => Ok(pid),
+            WorkerResponse::Error(e) => Err(e),
+            _ => Err(WpError::new(
+                ErrorCode::InternalError,
+                "unexpected worker response for Ping",
+            )),
+        }
     }
 }
 
@@ -716,12 +825,18 @@ mod tests {
         if std::env::var_os("WP_TEST_MOCK_WORKER").is_none() {
             return;
         }
-        let marker = std::env::var_os("WP_TEST_HANG_MARKER").expect("WP_TEST_HANG_MARKER");
-        let marker_path = PathBuf::from(marker);
-        let should_hang = !marker_path.exists();
-        if should_hang {
-            let _ = std::fs::write(&marker_path, b"hung");
-        }
+        let always_hang = std::env::var_os("WP_TEST_ALWAYS_HANG").is_some();
+        let should_hang = if always_hang {
+            true
+        } else {
+            let marker = std::env::var_os("WP_TEST_HANG_MARKER").expect("WP_TEST_HANG_MARKER");
+            let marker_path = PathBuf::from(marker);
+            let hang = !marker_path.exists();
+            if hang {
+                let _ = std::fs::write(&marker_path, b"hung");
+            }
+            hang
+        };
 
         let stdin = io::stdin();
         let stdout = io::stdout();
@@ -815,5 +930,108 @@ mod tests {
 
         drop(worker);
         let _ = std::fs::remove_file(&marker);
+    }
+
+    #[test]
+    fn process_worker_enforces_max_restarts_and_returns_fatal_disposition() {
+        use wp_core::error::ErrorDisposition;
+
+        let exe = std::env::current_exe().expect("current_exe");
+        let frozen = Arc::new(AtomicBool::new(false));
+        let tracker = Arc::new(ModifierTracker::new());
+        let (worker, _wake) = ProcessWorker::spawn_with_command_config(
+            exe,
+            vec![
+                "--exact".into(),
+                "worker::process::tests::mock_worker_child_entry".into(),
+                "--nocapture".into(),
+            ],
+            vec![
+                ("WP_TEST_MOCK_WORKER".into(), "1".into()),
+                ("WP_TEST_ALWAYS_HANG".into(), "1".into()),
+            ],
+            frozen,
+            tracker,
+            1,
+            120,
+        )
+        .expect("spawn mock ProcessWorker");
+
+        assert_eq!(worker.restart_count(), 0);
+        assert!(!worker.is_exhausted());
+
+        match worker.execute(WorkerRequest::Ping, Duration::from_millis(500)) {
+            WorkerResponse::Error(e) => {
+                assert_eq!(e.code, ErrorCode::WorkerTimeout);
+                assert_eq!(e.disposition, ErrorDisposition::SafeRetry);
+            }
+            other => panic!("expected WorkerTimeout on 1st hang, got {other:?}"),
+        }
+        assert_eq!(worker.restart_count(), 1);
+        assert!(!worker.is_exhausted());
+
+        match worker.execute(WorkerRequest::Ping, Duration::from_millis(500)) {
+            WorkerResponse::Error(e) => {
+                assert_eq!(e.code, ErrorCode::WorkerRestartExhausted);
+                assert_eq!(e.disposition, ErrorDisposition::Fatal);
+            }
+            other => panic!("expected WorkerRestartExhausted on 2nd hang, got {other:?}"),
+        }
+        assert!(worker.is_exhausted());
+        assert_eq!(worker.worker_pid(), None);
+        assert_eq!(worker.restart_count(), 1);
+
+        let started = std::time::Instant::now();
+        match worker.execute(WorkerRequest::Ping, Duration::from_secs(5)) {
+            WorkerResponse::Error(e) => {
+                assert_eq!(e.code, ErrorCode::WorkerRestartExhausted);
+                assert_eq!(e.disposition, ErrorDisposition::Fatal);
+            }
+            other => panic!("expected immediate WorkerRestartExhausted on 3rd call, got {other:?}"),
+        }
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert_eq!(worker.worker_pid(), None);
+    }
+
+    #[test]
+    fn process_worker_enforces_ping_timeout_ms() {
+        let exe = std::env::current_exe().expect("current_exe");
+        let frozen = Arc::new(AtomicBool::new(false));
+        let tracker = Arc::new(ModifierTracker::new());
+        let (worker, _wake) = ProcessWorker::spawn_with_command_config(
+            exe,
+            vec![
+                "--exact".into(),
+                "worker::process::tests::mock_worker_child_entry".into(),
+                "--nocapture".into(),
+            ],
+            vec![
+                ("WP_TEST_MOCK_WORKER".into(), "1".into()),
+                ("WP_TEST_ALWAYS_HANG".into(), "1".into()),
+            ],
+            frozen,
+            tracker,
+            2,
+            120,
+        )
+        .expect("spawn mock ProcessWorker");
+
+        let started = std::time::Instant::now();
+        match worker.execute(WorkerRequest::Ping, Duration::from_secs(5)) {
+            WorkerResponse::Error(e) => assert_eq!(e.code, ErrorCode::WorkerTimeout),
+            other => panic!("expected WorkerTimeout, got {other:?}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "Ping should obey ping_timeout_ms (120ms) rather than 5s caller timeout, elapsed={:?}",
+            started.elapsed()
+        );
+
+        let started_health = std::time::Instant::now();
+        let err = worker
+            .ping_health()
+            .expect_err("ping_health should enforce ping_timeout_ms");
+        assert_eq!(err.code, ErrorCode::WorkerTimeout);
+        assert!(started_health.elapsed() < Duration::from_millis(1000));
     }
 }

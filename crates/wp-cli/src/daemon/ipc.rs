@@ -27,6 +27,7 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
+use wp_core::config::RuntimeConfig;
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::protocol::{DaemonRequest, DaemonResponse, SessionAction, SessionStatus};
 
@@ -110,11 +111,15 @@ fn handle_session_control_fast(
     invalidate_pending: &AtomicBool,
     status_cache: &Mutex<StatusSnapshot>,
     engine: &Mutex<DaemonEngine>,
+    hud_notifier: Option<&super::hud::HudNotifier>,
 ) -> SessionStatus {
     match action {
         SessionAction::Pause => {
             manual_paused.store(true, Ordering::Release);
             takeover.trigger_manual_pause();
+            if let Some(n) = hud_notifier {
+                n.notify();
+            }
         }
         SessionAction::Resume => {
             takeover.resume();
@@ -131,10 +136,16 @@ fn handle_session_control_fast(
                 sc.active_snapshot_id = None;
                 sc.active_epoch = sc.active_epoch.saturating_add(1);
             }
+            if let Some(n) = hud_notifier {
+                n.notify();
+            }
         }
         SessionAction::Shutdown => {
             shutdown_flag.store(true, Ordering::Release);
             takeover.wake_worker();
+            if let Some(n) = hud_notifier {
+                n.notify();
+            }
         }
         SessionAction::Status => {}
     }
@@ -160,17 +171,77 @@ fn handle_session_control_fast(
         policy_profile: snap.policy_profile,
         worker_pid: snap.worker_pid,
         worker_restarts: snap.worker_restarts,
+        worker_exhausted: snap.worker_exhausted,
+        flight_recorder_enabled: snap.flight_recorder_enabled,
+        flight_events_count: snap.flight_events_count,
+        hud_enabled: snap.hud_enabled,
     }
 }
 
+/// Optional startup flags for `run_daemon_server_with_options`.
+#[derive(Debug, Clone, Default)]
+pub struct DaemonRunOptions {
+    pub record_failures: bool,
+    pub flight_dir: Option<PathBuf>,
+    pub hud: bool,
+}
+
 /// Run the concurrent DACL-locked Named Pipe daemon loop until `shutdown` or `idle_secs`.
+#[allow(dead_code)]
 pub fn run_daemon_server(pipe_name: &str, journal_path: PathBuf, idle_secs: u64) -> Result<(), WpError> {
-    let engine_raw = DaemonEngine::new(journal_path)?;
+    run_daemon_server_with_options(pipe_name, journal_path, idle_secs, DaemonRunOptions::default())
+}
+
+/// Run the concurrent DACL-locked Named Pipe daemon loop with explicit runtime options.
+pub fn run_daemon_server_with_options(
+    pipe_name: &str,
+    journal_path: PathBuf,
+    idle_secs: u64,
+    opts: DaemonRunOptions,
+) -> Result<(), WpError> {
+    let mut config = RuntimeConfig::load_default();
+    if opts.record_failures {
+        config.flight_recorder.enabled = true;
+    }
+    if let Some(dir) = opts.flight_dir {
+        config.flight_recorder.output_dir = Some(dir.to_string_lossy().to_string());
+    }
+    let mut engine_raw = DaemonEngine::with_config(journal_path, config)?;
+    let hud_on = opts.hud || super::hud::hud_env_enabled();
+    engine_raw.set_hud_enabled(hud_on);
+
     let takeover = engine_raw.takeover_controller();
     let manual_paused = engine_raw.manual_paused_flag();
     let shutdown_flag = engine_raw.shutdown_flag();
     let invalidate_pending = engine_raw.invalidate_pending_flag();
     let status_cache = Arc::new(Mutex::new(engine_raw.status_snapshot()));
+
+    let mut hud_notifier: Option<super::hud::HudNotifier> = None;
+    let _hud_handle = if hud_on {
+        match super::hud::spawn_hud_thread(super::hud::HudStateSource {
+            takeover: Arc::clone(&takeover),
+            manual_paused: Arc::clone(&manual_paused),
+            status_cache: Arc::clone(&status_cache),
+        }) {
+            Ok(handle) => {
+                let notifier = handle.notifier();
+                engine_raw.set_hud_notifier(Some(notifier.clone()));
+                hud_notifier = Some(notifier);
+                Some(handle)
+            }
+            Err(e) => {
+                eprintln!("[wp-daemon] warning: HUD overlay unavailable: {e}");
+                engine_raw.set_hud_enabled(false);
+                if let Ok(mut sc) = status_cache.lock() {
+                    sc.hud_enabled = false;
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let engine = Arc::new(Mutex::new(engine_raw));
 
     ModifierGuard::install_panic_hook(takeover.modifier_tracker());
@@ -240,6 +311,7 @@ pub fn run_daemon_server(pipe_name: &str, journal_path: PathBuf, idle_secs: u64)
         let ip = Arc::clone(&invalidate_pending);
         let sc = Arc::clone(&status_cache);
         let la = Arc::clone(&last_active_ms);
+        let hn = hud_notifier.clone();
         let pname = pipe_name.to_string();
 
         std::thread::spawn(move || {
@@ -251,7 +323,14 @@ pub fn run_daemon_server(pipe_name: &str, journal_path: PathBuf, idle_secs: u64)
                     Ok(DaemonRequest::SessionControl { action }) => {
                         wake_on_shutdown = matches!(action, SessionAction::Shutdown);
                         DaemonResponse::SessionStatus(handle_session_control_fast(
-                            action, &tk, &mp, &sd, &ip, &sc, &eng,
+                            action,
+                            &tk,
+                            &mp,
+                            &sd,
+                            &ip,
+                            &sc,
+                            &eng,
+                            hn.as_ref(),
                         ))
                     }
                     Ok(req) => {
@@ -259,6 +338,9 @@ pub fn run_daemon_server(pipe_name: &str, journal_path: PathBuf, idle_secs: u64)
                         let resp = guard.handle(req);
                         if let Ok(mut cache) = sc.lock() {
                             *cache = guard.status_snapshot();
+                        }
+                        if let Some(ref n) = hn {
+                            n.notify();
                         }
                         if guard.should_shutdown() {
                             sd.store(true, Ordering::Release);

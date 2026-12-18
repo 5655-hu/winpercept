@@ -1147,6 +1147,10 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         policy_profile: "standard".into(),
         worker_pid: Some(4343),
         worker_restarts: 1,
+        worker_exhausted: false,
+        flight_recorder_enabled: false,
+        flight_events_count: 0,
+        hud_enabled: false,
     };
     let back_st: SessionStatus = serde_json::from_str(&serde_json::to_string(&status).unwrap()).unwrap();
     assert_eq!(back_st.policy_profile, "standard");
@@ -1288,6 +1292,10 @@ fn phase3_error_dispositions_and_protocol_frames_roundtrip() {
     assert_eq!(
         ErrorCode::WorkerCrashed.default_disposition(),
         ErrorDisposition::SafeRetry
+    );
+    assert_eq!(
+        ErrorCode::WorkerRestartExhausted.default_disposition(),
+        ErrorDisposition::Fatal
     );
 
     let frame = WorkerFrame::Request {
@@ -1788,12 +1796,14 @@ fn visual_protocol_win_rect_fields_are_backward_compatible() {
 #[test]
 fn budget_default_toml_loads_visual_and_worker_sections() {
     use wp_core::config::{RuntimeConfig, VisualConfig, WorkerConfig};
+    use wp_core::flight::FlightConfig;
 
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let cfg_dir = manifest_dir.join("../../config");
     let cfg = RuntimeConfig::load_from_dir(&cfg_dir).unwrap();
     assert_eq!(cfg.visual, VisualConfig::default());
     assert_eq!(cfg.worker, WorkerConfig::default());
+    assert_eq!(cfg.flight_recorder, FlightConfig::default());
 }
 
 #[test]

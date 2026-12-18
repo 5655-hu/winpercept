@@ -1845,9 +1845,14 @@ class S4ChineseDpiRunner(SuiteDaemonHelper):
         # 5. visual_act clicks '确认提交' -> verified + post-OCR shows '已提交' or 'count=1'
         cap_id = vd3.get("capture_id", "") if isinstance(vd3, dict) else ""
         som_marks = vd3.get("marks", []) if isinstance(vd3, dict) else []
-        submit_mark = next((m for m in som_marks if "确认提交" in str(m.get("text", "")).replace(" ", "")), None)
-        if not submit_mark:
-            submit_mark = next((m for m in som_marks if "确认" in str(m.get("text", "")) or "提交" in str(m.get("text", ""))), None)
+        def _ns_mark(m: dict[str, Any]) -> str:
+            return str(m.get("text", "")).replace(" ", "")
+
+        submit_mark = (
+            next((m for m in som_marks if "确认提交" in _ns_mark(m)), None)
+            or next((m for m in som_marks if "确认" in _ns_mark(m)), None)
+            or next((m for m in som_marks if "提交" in _ns_mark(m) and "待提交" not in _ns_mark(m) and "状态" not in _ns_mark(m)), None)
+        )
         act_verified = False
         post_mutated = False
         if cap_id and submit_mark:
@@ -2021,9 +2026,10 @@ def main() -> int:
     parser.add_argument(
         "--suite",
         default="s1-adversarial",
-        help="Comma-separated suites (s1-adversarial,s2-native,s3-multichannel,s4-chinese-dpi) or 'all'",
+        help="Comma-separated suites (s1-adversarial,s2-native,s3-multichannel,s4-chinese-dpi,ablation-core) or 'all'",
     )
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if any non-skipped gate fails")
+    parser.add_argument("--compare-baselines", action="store_true", help="Enable 3-way baseline comparison for ablation-core")
     parser.add_argument("--bin", default=None, help="Path to winpercept.exe")
     parser.add_argument("--scenario", default=None, help="Path to scenario JSON (single-suite only)")
     parser.add_argument("--json-out", default=None, help="Optional path to write JSON report")
@@ -2034,6 +2040,28 @@ def main() -> int:
         raise RuntimeError(f"Unexpected Win32 INPUT struct size: {ctypes.sizeof(INPUT)} (expected 40)")
 
     raw_suites = [s.strip() for s in args.suite.split(",") if s.strip()]
+    if "ablation-core" in raw_suites:
+        if len(raw_suites) > 1:
+            raise ValueError("'ablation-core' must be run as a single suite")
+        try:
+            from layer_b_ablation import resolve_ablation_bin, run_ablation
+        except ImportError:
+            from eval.layer_b_ablation import resolve_ablation_bin, run_ablation
+
+        project_root = resolve_project_root()
+        bin_path = resolve_ablation_bin(project_root, args.bin)
+        scen_path = Path(args.scenario) if args.scenario else (project_root / "eval/scenarios/ablation_core.json")
+        json_out = Path(args.json_out) if args.json_out else (project_root / "eval/reports/layer_b_latest.json")
+        md_out = project_root / "eval/reports/layer_b_latest.md"
+        report = run_ablation(
+            project_root=project_root,
+            bin_path=bin_path,
+            scenario=json.loads(scen_path.read_text(encoding="utf-8")),
+            json_out=json_out,
+            md_out=md_out,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 1 if (args.strict and not report["overall_passed"]) else 0
     if "all" in raw_suites:
         suites = ["s1-adversarial", "s2-native", "s3-multichannel", "s4-chinese-dpi"]
     else:

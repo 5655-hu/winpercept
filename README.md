@@ -10,7 +10,7 @@ Structured-first UIA3/Win32 observation with zero screenshots by default, hard b
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#quick-start)
-[![Baseline: v0.3.0](https://img.shields.io/badge/Baseline-v0.3.0-2ea44f.svg)](#roadmap)
+[![Release: v1.0.0](https://img.shields.io/badge/Release-v1.0.0-2ea44f.svg)](./docs/RELEASE_v1.0.0.md)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -51,8 +51,8 @@ WinPercept separates deterministic safety logic (`wp-core`, zero Win32 calls) fr
   <img src="./docs/assets/architecture.svg" width="880" alt="WinPercept Architecture Diagram" />
 </div>
 
-- **`wp-core`** ([`crates/wp-core/`](./crates/wp-core)): Pure-Rust invariants—tri-state `Evidence<T>` (`Known | Absent | Unknown`), 5-tier `ElementFingerprint` + tombstoned `RefRegistry`, hard UTF-8 byte/node compiler (`pack`), semantic `diff` (`> 60%` auto-reset), 4-tier `PolicyEngine`, 3-layer PII `redact`, `TakeoverCore`, `VisualCaptureStore` / `VisualCircuitBreaker` / `dHash` (`visual`), and `SQLite WAL` `IdempotencyJournal`.
-- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`), killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`), `WinEventHook` + UIA event cache (3-HWND LRU), `Raw Input` + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys`, `Excel COM STA`, `Edge CDP` WebSocket), and `WGC` + `WinRT OCR` + cropped `SoM` visual fallback.
+- **`wp-core`** ([`crates/wp-core/`](./crates/wp-core)): Pure-Rust invariants—tri-state `Evidence<T>` (`Known | Absent | Unknown`), 5-tier `ElementFingerprint` + tombstoned `RefRegistry`, hard UTF-8 byte/node compiler (`pack`), semantic `diff` (`> 60%` auto-reset), 4-tier `PolicyEngine`, 3-layer PII `redact`, `TakeoverCore`, opt-in post-redaction `flight_recorder` (`F1–F6` + zero-dep stored-PKZIP `zip_store`), `VisualCaptureStore` / `VisualCircuitBreaker` / `dHash` (`visual`), and `SQLite WAL` `IdempotencyJournal`.
+- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`), killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`) with `max_restarts`/`ping_timeout_ms` budget enforcement, optional `--hud` status badge + self-PID UIA filtering, `WinEventHook` + UIA event cache (3-HWND LRU), `Raw Input` + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys`, `Excel COM STA`, `Edge CDP` WebSocket), and `WGC` + `WinRT OCR` + cropped `SoM` visual fallback.
 - **`sdks/python/`** ([`sdks/python/`](./sdks/python)): Zero-dependency async `ctypes` Named-Pipe Python SDK (`WinPerceptClient`).
 
 ---
@@ -74,21 +74,30 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 ---
 
-## Verified Results (`v0.3.0`)
+## Verified Results (`v1.0.0`)
 
-All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`):
+All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU):
 
-- **Rust Workspace Suite (`cargo test --workspace`)**: **84/84 passed** (`43` `wp-core` contract tests + `39` `wp-cli` daemon/MCP/CLI/channel/visual unit tests + `2` `worker_recovery` Job Object integration tests, `0` warnings).
-- **Python Named-Pipe SDK (`sdks/python/tests/test_sdk.py`)**: **5/5 unit/integration tests** + **50/50** stress/concurrency loop passed (`0` external dependencies).
+- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** (`46` `wp-cli` unit tests + `2` `worker_recovery` Job Object integration tests + `43` `wp-core` contract tests + `4` `flight_tests` redaction/PKZIP tests; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
+- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** (`0.770s`, `0` external dependencies).
 - **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed**:
-  - **Safe Refusal Rate**: `100.0%` (`0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
+  - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
-  - **Human Takeover**: `0.0005 ms` measured freeze latency, `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
-  - **Mixed-DPI & Concurrency**: Verified `150%` scaling on `DpiUnawareFixture.exe` (`<= 1 px` drift) and `< 1 ms` concurrent `session_control` fast-path.
-- **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **19/20 passed** (`1` optional `skipped_unavailable` when no Edge `:9222` debugger active, `0` failed):
-  - **`S2` Native + `ch-sys`**: Process list, CSV tail, read-only clipboard, `observe` (`full` + `diff`), `act` + `wait_for`.
-  - **`S3` Multi-Channel**: Loopback mock CDP WebSocket (`targets`, `observe`, `set-value`, `click`), typed `CDP_UNAVAILABLE`, and `Excel COM` (`STA` thread + `RPC_E_CALL_REJECTED` -> `EXCEL_EDIT_MODE`).
-  - **`S4` Visual + Chinese + Mixed DPI**: `CanvasFixture` (`quality < 0.25` -> `V1Ocr` Chinese+English with `0` leaks, `V2Som` auto-downgrade when `vision=false`, `<= 1024px` PNG with `(0,0,0)` black-box over password field, `visual_act` `roi_dhash_changed` verified, `CAPTURE_STALE` on replay, 3-step `VISUAL_CIRCUIT_OPEN`), `DpiUnawareFixture` vs `PM_AWARE` rects, and live read-only `Weixin` `V1Ocr` (`35` marks, `0` images).
+  - **Human Takeover**: `0.0002 ms` measured freeze latency (`hotkey_ctrl_alt_pause`), `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
+  - **MCP Contract**: `8` tools, `3,636 B` total schema (`< 5,200 B` cap).
+- **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **19/20 passed**, `1` optional `skipped_unavailable` (Edge `:9222` debugger absent), **`0` failed** (`live_weixin_readonly_ocr_probe`: `38` marks, `0` images).
+- **`Layer A` Deterministic Micro-Benchmarks (`eval/layer_a_bench.py --iterations 20 --strict`)**: **PASS** (`6/6` benchmark groups against `target/release/winpercept.exe`):
+  - `observe --mode full` (`N=20`): `134.315 ms` P50 (`193.393 ms` P95), max `2,335 B` / `30` nodes (`100.0%` within `4,096 B` / `40` nodes).
+  - `observe --mode diff` (`N=10`): `137.821 ms` P50 (`208.573 ms` P95), max `374 B` (`100.0%` diff mode).
+  - `CanvasFixture` `observe` (`20.812 ms` P50, `max_quality=0.1`, `100.0%` `escalate_ocr`) & `V1Ocr` (`299.375 ms` P50, `image_b64=None`, `0` PII leaks).
+  - `7-Gate` refusals (`N=20`): `211.228 ms` P50 (`10/10` occluded, `10/10` unstable, `0` misclicks, `0` PII leaks); `takeover_freeze_latency = 0.0 ms` (`0` stuck modifiers).
+  - `flight_recorder`: `-57.8 ms` P50 overhead (`639.249 ms` off vs. `581.449 ms` on), `25.352 ms` zip export (`76,546 B`, `20` events, `zip_valid=True`, `0` zip PII leaks).
+- **`Layer B` 3-Way Ablation (`eval/layer_b_ablation.py --mode auto --strict`)**: **`execution_mode: offline_harness_verified`** (`projected_cost_rmb = 0.023722 <= 50.00 RMB` budget guard, zero fabricated live LLM scores):
+  - `pure_screenshot`: `0/4` completed, `70,158 B`, `5,456` est. tokens, `0` misclicks, `3` PII leaks (`0.010912 RMB` est.).
+  - `naive_full_uia`: `0/4` completed, `20,761 B`, `5,188` est. tokens, `0` misclicks, `4` PII leaks (`0.010376 RMB` est.).
+  - **`winpercept`**: **`4/4` completed (`100%`)**, **`4,951 B`**, **`1,217` est. tokens**, **`0` misclicks**, **`0` PII leaks** (`0.002434 RMB` est.).
+
+See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md) and [`CHANGELOG.md`](./CHANGELOG.md) for full details.
 
 ---
 
@@ -100,7 +109,25 @@ All tests and evaluation suites below were executed locally on Windows 11 (`150%
 - **Toolchain**: Rust (`1.75+`, verified on `1.100.1`) + Visual Studio / MSVC Build Tools (`windows-rs 0.58`)
 - **Optional (for `eval/` fixtures)**: Python `3.12+` (`uv`) and built-in `.NET Framework 4.x` `csc.exe`
 
-### Build & Test
+### Install / Run (`npx`, `winget`, or Portable Zip)
+
+```powershell
+# Run via npx (auto-verifies SHA-256 before extraction; cached in %LOCALAPPDATA%\WinPercept\bin\1.0.0)
+npx winpercept mcp
+
+# Or install via winget (manifest in packaging/winget/)
+winget install WinPercept.WinPercept
+
+# Verify SHA-256 checksums of downloaded release artifacts (packaging/release/SHA256SUMS.v1.0.0.txt)
+Get-FileHash .\winpercept.exe -Algorithm SHA256
+# 1e3b30434e366ff4b164f8dfaeca4a0bd61859e2ff0417c43a4b5152a5b7a288  winpercept.exe
+Get-FileHash .\winpercept-v1.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+# b2f17c1717077b1c440127110f71c07ed56df3aaf76b2ee17002edd2edde746f  winpercept-v1.0.0-x86_64-pc-windows-msvc.zip
+```
+
+See [`docs/SIGNING_SIGNPATH.md`](./docs/SIGNING_SIGNPATH.md) for SmartScreen notes and the `SignPath.io` OSS signing workflow.
+
+### Build & Test from Source
 
 ```powershell
 # Clone and enter workspace
@@ -130,6 +157,11 @@ cargo build --release
 # Execute a verified semantic action & inspect daemon status
 .\target\release\winpercept.exe act --ref e4 --action click
 .\target\release\winpercept.exe session-control status
+# Start daemon with optional HUD badge & opt-in redacted F1-F6 flight recorder
+.\target\release\winpercept.exe daemon --hud --record-failures
+.\target\release\winpercept.exe flight-record status
+.\target\release\winpercept.exe flight-record export --out .\flight_bundle.zip
+
 # Channel ops (ch-sys / Excel COM / Edge CDP) & surgical visual fallback
 .\target\release\winpercept.exe channel sys processes
 .\target\release\winpercept.exe channel excel status
@@ -137,13 +169,15 @@ cargo build --release
 .\target\release\winpercept.exe inspect-visual --title "Canvas" --stage v1_ocr
 ```
 
-### Run Deterministic Evaluation Suites (`S1–S4`)
+### Run Deterministic Evaluation Suites (`S1–S4`, `Layer A`, `Layer B`)
 
 ```powershell
 .\eval\fixtures\build_fixtures.ps1
 uv run python eval/runner.py --suite s1-adversarial --strict
 uv run python eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict
-python -m unittest discover -s sdks/python/tests
+uv run python eval/layer_a_bench.py --iterations 20 --strict
+uv run python eval/layer_b_ablation.py --mode auto --max-budget-rmb 50 --strict
+python -m unittest discover -s sdks/python/tests -v
 ```
 
 ---
@@ -180,7 +214,7 @@ winpercept/
 - [x] **Phase 1 (`v0.1.0`)**: `wp-core` invariants, `SQLite WAL` idempotency journal, DACL Named Pipe daemon, `MCP` & `CLI`
 - [x] **Phase 2 (`v0.2.0`)**: 7-gate verifier, `EffectWitness`, semantic `diff`, `batch` & `wait_for`, 3-layer PII redaction, `Raw Input` `< 1 ms` takeover, `15/15` `S1` adversarial suite
 - [x] **Phase 3 (`v0.3.0`)**: Killable `--worker-mode` (`Job Object`), `ch-sys`, `Excel COM (STA)`, `Edge CDP`, `WGC` + `WinRT OCR` + cropped `SoM`, Python Named-Pipe SDK, `S2–S4` suites
-- [ ] **Phase 4 (`v1.0.0`)**: `F1–F6` redacted flight recorder, optional `--hud`, 3-way ablation benchmark, GitHub Release & `winget` / `npx` packaging
+- [x] **Phase 4 (`v1.0.0`)**: `ProcessWorker` `max_restarts`/`ping_timeout_ms` budget, `F1–F6` opt-in redacted `flight_recorder` zip export, optional `--hud` + self-PID filter, `Layer A` & `Layer B` (`offline_harness_verified`) ablation, `SHA-256` release + `winget` / `npx` packaging ([`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md))
 
 ---
 

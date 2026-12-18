@@ -27,7 +27,7 @@ use windows::Win32::UI::HiDpi::{
     LogicalToPhysicalPointForPerMonitorDPI, PhysicalToLogicalPointForPerMonitorDPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetWindowThreadProcessId, IsWindow, WindowFromPoint, GA_ROOT,
+    GetAncestor, GetClassNameW, GetWindowThreadProcessId, IsWindow, WindowFromPoint, GA_ROOT,
 };
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::evidence::Evidence;
@@ -577,6 +577,45 @@ unsafe fn elem_matches_fingerprint(
     true
 }
 
+unsafe fn is_hud_overlay_hwnd(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 64];
+    let len = GetClassNameW(hwnd, &mut buf);
+    if len <= 0 {
+        return false;
+    }
+    let cls = String::from_utf16_lossy(&buf[..len as usize]);
+    cls == "WinPerceptHudOverlay"
+}
+
+unsafe fn is_hud_overlay_element(
+    automation: &IUIAutomation,
+    el: &IUIAutomationElement,
+) -> bool {
+    let walker = automation.ControlViewWalker().ok();
+    let mut cur = el.clone();
+    for level in 0..=4 {
+        if let Ok(cls) = cur.CurrentClassName() {
+            if cls.to_string() == "WinPerceptHudOverlay" {
+                return true;
+            }
+        }
+        if level == 4 {
+            break;
+        }
+        let Some(ref w) = walker else {
+            break;
+        };
+        match w.GetParentElement(&cur) {
+            Ok(parent) => cur = parent,
+            Err(_) => break,
+        }
+    }
+    false
+}
+
 /// **G5 (Occlusion & 5-pt Hit-Test + Same-Window Overlay Guard)** with full `ElementFingerprint`.
 pub(crate) fn check_gate_g5(
     automation: &IUIAutomation,
@@ -621,7 +660,10 @@ pub(crate) fn check_gate_g5(
         for (idx, &pt) in pts.iter().enumerate() {
             let hit_hwnd = WindowFromPoint(pt);
             let hit_root = GetAncestor(hit_hwnd, GA_ROOT);
-            let hwnd_ok = hit_hwnd == target_hwnd || hit_root == target_root;
+            let hwnd_ok = hit_hwnd == target_hwnd
+                || hit_root == target_root
+                || is_hud_overlay_hwnd(hit_hwnd)
+                || is_hud_overlay_hwnd(hit_root);
             if hwnd_ok {
                 hwnd_matches += 1;
                 if idx == 0 {
@@ -635,7 +677,9 @@ pub(crate) fn check_gate_g5(
 
             let mut uia_ok = false;
             if let Ok(el) = automation.ElementFromPoint(pt) {
-                if elem_matches_fingerprint(automation, &el, target_fp, live_rect) {
+                if is_hud_overlay_element(automation, &el)
+                    || elem_matches_fingerprint(automation, &el, target_fp, live_rect)
+                {
                     uia_ok = true;
                 } else if occluder_desc.is_none() {
                     let hit_ct = el.CurrentControlType().unwrap_or(UIA_CustomControlTypeId);
@@ -714,7 +758,11 @@ pub fn hit_test_5pt(
         for &pt in &pts {
             let hit_hwnd = WindowFromPoint(pt);
             let hit_root = GetAncestor(hit_hwnd, GA_ROOT);
-            if hit_hwnd == target_hwnd || hit_root == target_root {
+            if hit_hwnd == target_hwnd
+                || hit_root == target_root
+                || is_hud_overlay_hwnd(hit_hwnd)
+                || is_hud_overlay_hwnd(hit_root)
+            {
                 hwnd_matches += 1;
             } else if occluder_title.is_none() {
                 if let Ok(occ) = crate::win::inspect_hwnd(hit_root) {
@@ -723,18 +771,22 @@ pub fn hit_test_5pt(
             }
 
             if let Ok(el) = automation.ElementFromPoint(pt) {
-                let hit_rect = el.CurrentBoundingRectangle().unwrap_or_default();
-                let hit_name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-                let same_bounds = rect_within_tol(hit_rect, r, 4);
-                let name_ok = expected_name
-                    .map(|en| !en.is_empty() && hit_name == en)
-                    .unwrap_or(false);
-                if same_bounds && (expected_name.is_none() || name_ok || hit_name.is_empty())
-                    || (name_ok && hit_rect.right > hit_rect.left)
-                {
+                if is_hud_overlay_element(&automation, &el) {
                     uia_matches += 1;
-                } else if occluder_title.is_none() && !hit_name.is_empty() {
-                    occluder_title = Some(hit_name);
+                } else {
+                    let hit_rect = el.CurrentBoundingRectangle().unwrap_or_default();
+                    let hit_name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                    let same_bounds = rect_within_tol(hit_rect, r, 4);
+                    let name_ok = expected_name
+                        .map(|en| !en.is_empty() && hit_name == en)
+                        .unwrap_or(false);
+                    if same_bounds && (expected_name.is_none() || name_ok || hit_name.is_empty())
+                        || (name_ok && hit_rect.right > hit_rect.left)
+                    {
+                        uia_matches += 1;
+                    } else if occluder_title.is_none() && !hit_name.is_empty() {
+                        occluder_title = Some(hit_name);
+                    }
                 }
             }
 

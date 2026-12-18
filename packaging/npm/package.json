@@ -1,0 +1,38 @@
+{
+  "name": "winpercept",
+  "version": "1.0.0",
+  "description": "Fail-closed Windows AI perception runtime (zero screenshots by default) with 8-tool MCP server and CLI.",
+  "license": "Apache-2.0",
+  "author": "WinPercept Contributors",
+  "homepage": "https://github.com/winpercept/winpercept",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/winpercept/winpercept.git"
+  },
+  "keywords": [
+    "windows",
+    "uia",
+    "automation",
+    "mcp",
+    "ai-agent",
+    "ocr",
+    "accessibility"
+  ],
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "winpercept": "bin/winpercept.js"
+  },
+  "files": [
+    "bin/winpercept.js",
+    "README.md"
+  ],
+  "dependencies": {}
+}

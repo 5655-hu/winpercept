@@ -9,6 +9,7 @@ use crate::evidence::Evidence;
 use crate::identity::ElementFingerprint;
 use crate::visual::{VisualMark, VisualStage};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 fn absent_string_evidence() -> Evidence<String> {
     Evidence::Absent
@@ -722,6 +723,32 @@ pub enum DaemonRequest {
     InspectVisual(InspectVisualRequest),
     VisualAct(VisualActRequest),
     ChannelOp(ChannelRequest),
+    FlightRecord {
+        action: FlightRecordAction,
+        #[serde(default)]
+        out_path: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlightRecordAction {
+    Status,
+    Enable,
+    Disable,
+    Export,
+    Clear,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlightRecordReceipt {
+    pub enabled: bool,
+    pub events_count: usize,
+    #[serde(default)]
+    pub taxonomy_counts: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_path: Option<String>,
+    pub bytes_written: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -733,7 +760,7 @@ pub enum SessionAction {
     Shutdown,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionStatus {
     pub daemon_pid: u32,
     pub paused: bool,
@@ -758,6 +785,14 @@ pub struct SessionStatus {
     pub worker_pid: Option<u32>,
     #[serde(default)]
     pub worker_restarts: u64,
+    #[serde(default)]
+    pub worker_exhausted: bool,
+    #[serde(default)]
+    pub flight_recorder_enabled: bool,
+    #[serde(default)]
+    pub flight_events_count: usize,
+    #[serde(default)]
+    pub hud_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -772,5 +807,6 @@ pub enum DaemonResponse {
     SessionStatus(SessionStatus),
     InspectVisual(InspectVisualReceipt),
     ChannelOp(ChannelResponse),
+    FlightRecord(FlightRecordReceipt),
     Error(WpError),
 }

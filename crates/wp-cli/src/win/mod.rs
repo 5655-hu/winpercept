@@ -153,6 +153,12 @@ pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
     }
 }
 
+pub(crate) fn should_exclude_self_window(pid: u32, self_pid: u32, class_name: &str) -> bool {
+    pid == self_pid
+        || class_name == "WinPerceptHudOverlay"
+        || class_name == "WinPerceptRawInputMsgWindow"
+}
+
 pub fn list_visible_windows() -> Result<Vec<WindowSummary>, WpError> {
     let mut list: Vec<WindowSummary> = Vec::new();
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -164,6 +170,9 @@ pub fn list_visible_windows() -> Result<Vec<WindowSummary>, WpError> {
             return BOOL(1);
         }
         if let Ok(info) = inspect_hwnd(hwnd) {
+            if should_exclude_self_window(info.pid, std::process::id(), &info.class_name) {
+                return BOOL(1);
+            }
             if info.rect.width() > 50 && info.rect.height() > 50 {
                 let vec = &mut *(lparam.0 as *mut Vec<WindowSummary>);
                 vec.push(info);
@@ -185,7 +194,16 @@ pub fn list_visible_windows() -> Result<Vec<WindowSummary>, WpError> {
 
 pub fn resolve_window_target(target: &WindowTarget) -> Result<WindowSummary, WpError> {
     match target {
-        WindowTarget::Hwnd(h) => inspect_hwnd(HWND(*h as usize as *mut _)),
+        WindowTarget::Hwnd(h) => {
+            let info = inspect_hwnd(HWND(*h as usize as *mut _))?;
+            if should_exclude_self_window(info.pid, std::process::id(), &info.class_name) {
+                return Err(WpError::new(
+                    ErrorCode::WindowNotFound,
+                    format!("hwnd 0x{h:X} belongs to WinPercept internal/HUD window"),
+                ));
+            }
+            Ok(info)
+        }
         WindowTarget::TitleContains(needle) => {
             let needle_l = needle.to_lowercase();
             let list = list_visible_windows()?;
@@ -1308,4 +1326,27 @@ pub fn execute_action(
         detail,
         witness,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_exclude_self_window;
+
+    #[test]
+    fn win_self_pid_and_hud_class_are_filtered() {
+        let self_pid = 1001;
+        assert!(should_exclude_self_window(self_pid, self_pid, "AnyClass"));
+        assert!(should_exclude_self_window(
+            2002,
+            self_pid,
+            "WinPerceptHudOverlay"
+        ));
+        assert!(should_exclude_self_window(
+            2002,
+            self_pid,
+            "WinPerceptRawInputMsgWindow"
+        ));
+        assert!(!should_exclude_self_window(2002, self_pid, "TrapFixture"));
+        assert!(!should_exclude_self_window(2002, self_pid, "Button"));
+    }
 }

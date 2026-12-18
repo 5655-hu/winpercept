@@ -1,0 +1,40 @@
+{
+  "overall_passed": true,
+  "strict": true,
+  "bin_path": "<REPO>\\target\\release\\winpercept.exe",
+  "fps": 5.0,
+  "elapsed_s": 6.22,
+  "demo_exit_code": 0,
+  "video_path": "<REPO>\\demo\\artifacts\\winpercept_v1_demo_rehearsal.mp4",
+  "video_bytes": 331718,
+  "frame_count": 30,
+  "screenshots": {
+    "act1_safety_hud_active": {
+      "path": "<REPO>\\demo\\artifacts\\screenshots\\act1_safety_hud_active.png",
+      "bytes": 509055,
+      "width": 2560,
+      "height": 1600
+    },
+    "act2_takeover_hud_red": {
+      "path": "<REPO>\\demo\\artifacts\\screenshots\\act2_takeover_hud_red.png",
+      "bytes": 506338,
+      "width": 2560,
+      "height": 1600
+    },
+    "act3_canvas_ocr_flight": {
+      "path": "<REPO>\\demo\\artifacts\\screenshots\\act3_canvas_ocr_flight.png",
+      "bytes": 578680,
+      "width": 2560,
+      "height": 1600
+    }
+  },
+  "demo_summary": {
+    "misclicks": 0,
+    "pii_leaks": 0,
+    "stuck_modifiers_count": 0,
+    "worker_restarts": 1,
+    "flight_zip_valid": true,
+    "hud_enabled": true,
+    "flight_recorder_enabled": true
+  }
+}

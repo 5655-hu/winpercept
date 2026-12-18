@@ -405,32 +405,73 @@ pub(crate) fn run_winrt_ocr(bgra: &[u8], width: u32, height: u32) -> Result<Vec<
         }
         let Ok(words) = line.Words() else { continue };
         let wcount = words.Size().unwrap_or(0);
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        let mut word_boxes: Vec<(String, Rect)> = Vec::with_capacity(wcount as usize);
         for j in 0..wcount {
             if let Ok(word) = words.GetAt(j) {
+                let wtxt = word
+                    .Text()
+                    .map(|s| s.to_string().trim().to_string())
+                    .unwrap_or_default();
                 if let Ok(r) = word.BoundingRect() {
-                    let x0 = r.X.floor() as i32;
-                    let y0 = r.Y.floor() as i32;
-                    let x1 = (r.X + r.Width).ceil() as i32;
-                    let y1 = (r.Y + r.Height).ceil() as i32;
-                    min_x = min_x.min(x0);
-                    min_y = min_y.min(y0);
-                    max_x = max_x.max(x1);
-                    max_y = max_y.max(y1);
+                    word_boxes.push((
+                        wtxt,
+                        Rect {
+                            left: r.X.floor() as i32,
+                            top: r.Y.floor() as i32,
+                            right: (r.X + r.Width).ceil() as i32,
+                            bottom: (r.Y + r.Height).ceil() as i32,
+                        },
+                    ));
                 }
             }
         }
-        if min_x > max_x || min_y > max_y {
-            continue;
-        }
-        let left = min_x.clamp(0, max_w);
-        let top = min_y.clamp(0, max_h);
-        let right = max_x.clamp(0, max_w);
-        let bottom = max_y.clamp(0, max_h);
+        out.extend(split_ocr_words(&word_boxes, &text, max_w, max_h));
+    }
+    Ok(out)
+}
+
+/// Split an OCR line into separate horizontal segments when adjacent words are
+/// separated by a wide gap (for example two side-by-side buttons on one row).
+pub(crate) fn split_ocr_words(
+    words: &[(String, Rect)],
+    fallback_text: &str,
+    max_w: i32,
+    max_h: i32,
+) -> Vec<OcrLineBox> {
+    let valid: Vec<&(String, Rect)> = words
+        .iter()
+        .filter(|(_, r)| r.right > r.left && r.bottom > r.top)
+        .collect();
+    if valid.is_empty() {
+        return Vec::new();
+    }
+    let max_word_h = valid.iter().map(|(_, r)| r.bottom - r.top).max().unwrap_or(0);
+    let gap_threshold = ((max_word_h as f32) * 1.35).round().max(24.0) as i32;
+
+    let mut segments: Vec<OcrLineBox> = Vec::new();
+    let mut seg_words: Vec<String> = Vec::new();
+    let mut cur = valid[0].1;
+    if !valid[0].0.is_empty() {
+        seg_words.push(valid[0].0.clone());
+    }
+
+    let push_seg = |segs: &mut Vec<OcrLineBox>, words_buf: &mut Vec<String>, r: Rect| {
+        let left = r.left.clamp(0, max_w);
+        let top = r.top.clamp(0, max_h);
+        let right = r.right.clamp(0, max_w);
+        let bottom = r.bottom.clamp(0, max_h);
         if right <= left || bottom <= top {
-            continue;
+            words_buf.clear();
+            return;
         }
-        out.push(OcrLineBox {
+        let joined = words_buf.join(" ");
+        words_buf.clear();
+        let text = if joined.is_empty() {
+            fallback_text.to_string()
+        } else {
+            joined
+        };
+        segs.push(OcrLineBox {
             text,
             rect_in_roi: Rect {
                 left,
@@ -439,6 +480,47 @@ pub(crate) fn run_winrt_ocr(bgra: &[u8], width: u32, height: u32) -> Result<Vec<
                 bottom,
             },
         });
+    };
+
+    for (wtxt, wr) in valid.into_iter().skip(1) {
+        if wr.left - cur.right > gap_threshold {
+            push_seg(&mut segments, &mut seg_words, cur);
+            cur = *wr;
+        } else {
+            cur = Rect {
+                left: cur.left.min(wr.left),
+                top: cur.top.min(wr.top),
+                right: cur.right.max(wr.right),
+                bottom: cur.bottom.max(wr.bottom),
+            };
+        }
+        if !wtxt.is_empty() {
+            seg_words.push(wtxt.clone());
+        }
     }
-    Ok(out)
+    push_seg(&mut segments, &mut seg_words, cur);
+    segments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_ocr_words_splits_wide_horizontal_gaps_and_keeps_phrases() {
+        let words = vec![
+            ("确".into(), Rect { left: 246, top: 371, right: 278, bottom: 410 }),
+            ("认".into(), Rect { left: 282, top: 371, right: 314, bottom: 410 }),
+            ("提".into(), Rect { left: 318, top: 371, right: 350, bottom: 410 }),
+            ("交".into(), Rect { left: 354, top: 371, right: 386, bottom: 410 }),
+            ("导".into(), Rect { left: 540, top: 371, right: 572, bottom: 410 }),
+            ("出".into(), Rect { left: 576, top: 371, right: 608, bottom: 410 }),
+        ];
+        let segs = split_ocr_words(&words, "确 认 提 交 导 出", 1000, 800);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[0].text, "确 认 提 交");
+        assert_eq!(segs[0].rect_in_roi.right, 386);
+        assert_eq!(segs[1].text, "导 出");
+        assert_eq!(segs[1].rect_in_roi.left, 540);
+    }
 }

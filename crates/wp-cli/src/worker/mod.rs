@@ -29,6 +29,22 @@ pub trait WorkerClient: Send + Sync {
     fn restart_count(&self) -> u64 {
         0
     }
+
+    fn is_exhausted(&self) -> bool {
+        false
+    }
+
+    #[allow(dead_code)]
+    fn ping_health(&self) -> Result<u32, WpError> {
+        match self.execute(WorkerRequest::Ping, Duration::from_millis(1500)) {
+            WorkerResponse::Pong { pid } => Ok(pid),
+            WorkerResponse::Error(e) => Err(e),
+            _ => Err(WpError::new(
+                ErrorCode::InternalError,
+                "unexpected worker response for Ping",
+            )),
+        }
+    }
 }
 
 /// Shared wakeup handle backed by `WatchCache`'s `Condvar` (in-process) and/or

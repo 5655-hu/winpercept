@@ -48,6 +48,7 @@ pub enum ErrorCode {
     VisualCircuitOpen,
     CaptureStale,
     WorkerCrashed,
+    WorkerRestartExhausted,
 }
 
 impl ErrorCode {
@@ -76,7 +77,9 @@ impl ErrorCode {
             | Self::VisualCircuitOpen => ErrorDisposition::NeedUserApproval,
             Self::UserTakeoverActive => ErrorDisposition::UserTakeover,
             Self::ActionUnsupported | Self::CaptureStale => ErrorDisposition::FallbackVisual,
-            Self::InvalidRequest | Self::InternalError => ErrorDisposition::Fatal,
+            Self::InvalidRequest | Self::InternalError | Self::WorkerRestartExhausted => {
+                ErrorDisposition::Fatal
+            }
         }
     }
 }
