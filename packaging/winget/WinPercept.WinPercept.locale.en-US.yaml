@@ -1,0 +1,22 @@
+PackageIdentifier: WinPercept.WinPercept
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: WinPercept Contributors
+PublisherUrl: https://github.com/winpercept/winpercept
+PublisherSupportUrl: https://github.com/winpercept/winpercept/issues
+PackageName: WinPercept
+PackageUrl: https://github.com/winpercept/winpercept
+License: Apache-2.0
+LicenseUrl: https://github.com/winpercept/winpercept/blob/main/LICENSE
+ShortDescription: Fail-closed Windows AI perception runtime (zero screenshots by default) with 8-tool MCP server and CLI.
+Tags:
+- ai-agent
+- automation
+- cli
+- mcp
+- ocr
+- uia
+- windows
+ReleaseNotesUrl: https://github.com/winpercept/winpercept/releases/tag/v1.0.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

@@ -2,12 +2,16 @@
 //! semantic `diff`, `EffectWitness` dispatch, `batch`/`wait_for`, and takeover control.
 
 mod batch_wait;
+pub mod hud;
 pub mod ipc;
 pub mod takeover_win32;
 #[cfg(test)]
 mod tests;
 
-pub use ipc::{call_or_spawn_daemon, default_journal_path, default_pipe_name, run_daemon_server};
+pub use ipc::{
+    call_or_spawn_daemon, default_journal_path, default_pipe_name,
+    run_daemon_server_with_options, DaemonRunOptions,
+};
 
 pub(crate) fn scrub_wp_error(mut err: wp_core::error::WpError) -> wp_core::error::WpError {
     err.message = wp_core::redact::scrub_secrets(&err.message);
@@ -30,6 +34,7 @@ use wp_core::config::RuntimeConfig;
 use wp_core::diff::compute_and_commit_diff;
 use wp_core::error::{ActionStatus, ErrorCode, WpError};
 use wp_core::evidence::Evidence;
+use wp_core::flight::{classify_outcome, sanitize_json_value, FlightEnvMeta, FlightRecorder};
 use wp_core::identity::RefRegistry;
 use wp_core::journal::{IdempotencyJournal, JournalCheck};
 use wp_core::pack::{
@@ -39,8 +44,8 @@ use wp_core::pack::{
 use wp_core::policy::{PolicyEngine, PolicyProfile};
 use wp_core::protocol::{
     ActRequest, ActionReceipt, CdpOp, ChannelRequest, DaemonRequest, DaemonResponse, ExcelOp,
-    FlatNode, InspectVisualReceipt, InspectVisualRequest, ObserveMode, ObserveReceipt,
-    QueryReceipt, Rect, SessionAction, SessionStatus, SysOp, VisualActRequest,
+    FlatNode, FlightRecordAction, InspectVisualReceipt, InspectVisualRequest, ObserveMode,
+    ObserveReceipt, QueryReceipt, Rect, SessionAction, SessionStatus, SysOp, VisualActRequest,
     VisualActionRequest, VisualCaptureRequest, WindowSummary, WindowTarget, WorkerRequest,
     WorkerResponse,
 };
@@ -68,6 +73,10 @@ pub(crate) struct StatusSnapshot {
     pub policy_profile: String,
     pub worker_pid: Option<u32>,
     pub worker_restarts: u64,
+    pub worker_exhausted: bool,
+    pub flight_recorder_enabled: bool,
+    pub flight_events_count: usize,
+    pub hud_enabled: bool,
 }
 
 /// Core stateful engine owned by `wp-daemon` (also usable directly for in-process testing).
@@ -86,9 +95,13 @@ pub struct DaemonEngine {
     visual_store: VisualCaptureStore,
     capture_win_rects: HashMap<String, Rect>,
     visual_breaker: VisualCircuitBreaker,
+    flight: FlightRecorder,
+    hud_enabled: bool,
+    hud_notifier: Option<hud::HudNotifier>,
 }
 
 impl DaemonEngine {
+    #[allow(dead_code)]
     pub fn new(journal_path: PathBuf) -> Result<Self, WpError> {
         Self::with_config(journal_path, RuntimeConfig::load_default())
     }
@@ -101,9 +114,10 @@ impl DaemonEngine {
         let use_isolated = config.worker.isolated_worker
             && std::env::var_os("WINPERCEPT_IN_PROCESS_WORKER").is_none();
         let (worker, wake): (Box<dyn WorkerClient>, WorkerWakeHandle) = if use_isolated {
-            let (w, wk) = ProcessWorker::spawn_with_control(
+            let (w, wk) = ProcessWorker::spawn_with_config(
                 Arc::clone(&frozen),
                 Arc::clone(&modifier_tracker),
+                &config.worker,
             )?;
             (Box::new(w), wk)
         } else {
@@ -126,6 +140,7 @@ impl DaemonEngine {
             config.visual.max_dhash_distance,
         );
         let visual_breaker = VisualCircuitBreaker::new(config.visual.max_consecutive_visual);
+        let flight = FlightRecorder::new(config.flight_recorder.clone());
         Ok(Self {
             worker,
             registry: RefRegistry::new(),
@@ -141,6 +156,9 @@ impl DaemonEngine {
             visual_store,
             capture_win_rects: HashMap::new(),
             visual_breaker,
+            flight,
+            hud_enabled: false,
+            hud_notifier: None,
         })
     }
 
@@ -158,6 +176,7 @@ impl DaemonEngine {
             config.visual.max_dhash_distance,
         );
         let visual_breaker = VisualCircuitBreaker::new(config.visual.max_consecutive_visual);
+        let flight = FlightRecorder::new(config.flight_recorder.clone());
         Self {
             worker,
             registry: RefRegistry::new(),
@@ -173,6 +192,9 @@ impl DaemonEngine {
             visual_store,
             capture_win_rects: HashMap::new(),
             visual_breaker,
+            flight,
+            hud_enabled: false,
+            hud_notifier: None,
         }
     }
 
@@ -198,6 +220,20 @@ impl DaemonEngine {
 
     pub(crate) fn invalidate_pending_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.invalidate_pending)
+    }
+
+    pub(crate) fn set_hud_enabled(&mut self, enabled: bool) {
+        self.hud_enabled = enabled;
+    }
+
+    pub(crate) fn set_hud_notifier(&mut self, notifier: Option<hud::HudNotifier>) {
+        self.hud_notifier = notifier;
+    }
+
+    pub(crate) fn notify_hud(&self) {
+        if let Some(ref n) = self.hud_notifier {
+            n.notify();
+        }
     }
 
     pub(crate) fn worker_client(&self) -> &dyn WorkerClient {
@@ -236,6 +272,10 @@ impl DaemonEngine {
             policy_profile: self.policy.profile().as_str().to_string(),
             worker_pid: self.worker.worker_pid(),
             worker_restarts: self.worker.restart_count(),
+            worker_exhausted: self.worker.is_exhausted(),
+            flight_recorder_enabled: self.flight.is_enabled(),
+            flight_events_count: self.flight.events_count(),
+            hud_enabled: self.hud_enabled,
         }
     }
 
@@ -393,18 +433,225 @@ impl DaemonEngine {
                 max_bytes,
                 max_nodes,
                 mode,
-            } => self.handle_observe(target, max_bytes, max_nodes, mode),
+            } => {
+                let resp = self.handle_observe(target, max_bytes, max_nodes, mode);
+                self.record_daemon_outcome("observe", &resp);
+                self.notify_hud();
+                resp
+            }
             DaemonRequest::Query {
                 snapshot_id,
                 filter,
             } => self.handle_query(snapshot_id, filter),
-            DaemonRequest::Act(act_req) => self.handle_act(act_req),
-            DaemonRequest::Batch(batch_req) => batch_wait::handle_batch(self, batch_req),
-            DaemonRequest::WaitFor(wf_req) => batch_wait::handle_wait_for(self, wf_req),
-            DaemonRequest::SessionControl { action } => self.handle_session_control(action),
-            DaemonRequest::ChannelOp(ch_req) => self.handle_channel_op(ch_req),
-            DaemonRequest::InspectVisual(vis_req) => self.handle_inspect_visual(vis_req),
-            DaemonRequest::VisualAct(va_req) => self.handle_visual_act(va_req),
+            DaemonRequest::Act(act_req) => {
+                let resp = self.handle_act(act_req);
+                self.record_daemon_outcome("act", &resp);
+                self.notify_hud();
+                resp
+            }
+            DaemonRequest::Batch(batch_req) => {
+                let resp = batch_wait::handle_batch(self, batch_req);
+                self.record_daemon_outcome("batch", &resp);
+                self.notify_hud();
+                resp
+            }
+            DaemonRequest::WaitFor(wf_req) => {
+                let resp = batch_wait::handle_wait_for(self, wf_req);
+                self.record_daemon_outcome("wait_for", &resp);
+                self.notify_hud();
+                resp
+            }
+            DaemonRequest::SessionControl { action } => {
+                let resp = self.handle_session_control(action);
+                if !matches!(action, SessionAction::Status) {
+                    self.notify_hud();
+                }
+                resp
+            }
+            DaemonRequest::ChannelOp(ch_req) => {
+                let resp = self.handle_channel_op(ch_req);
+                self.record_daemon_outcome("channel_op", &resp);
+                resp
+            }
+            DaemonRequest::InspectVisual(vis_req) => {
+                let resp = self.handle_inspect_visual(vis_req);
+                self.record_daemon_outcome("inspect_visual", &resp);
+                self.notify_hud();
+                resp
+            }
+            DaemonRequest::VisualAct(va_req) => {
+                let resp = self.handle_visual_act(va_req);
+                self.record_daemon_outcome("visual_act", &resp);
+                self.notify_hud();
+                resp
+            }
+            DaemonRequest::FlightRecord { action, out_path } => {
+                let resp = self.handle_flight_record(action, out_path);
+                self.notify_hud();
+                resp
+            }
+        }
+    }
+
+    fn env_meta(&self) -> FlightEnvMeta {
+        FlightEnvMeta {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            policy_profile: self.policy.profile().as_str().to_string(),
+            daemon_pid: std::process::id(),
+            worker_pid: self.worker.worker_pid(),
+            dpi_awareness: "per_monitor_aware_v2".to_string(),
+        }
+    }
+
+    fn handle_flight_record(
+        &mut self,
+        action: FlightRecordAction,
+        out_path: Option<String>,
+    ) -> DaemonResponse {
+        match action {
+            FlightRecordAction::Status => DaemonResponse::FlightRecord(self.flight.status_receipt()),
+            FlightRecordAction::Enable => {
+                self.flight.set_enabled(true);
+                DaemonResponse::FlightRecord(self.flight.status_receipt())
+            }
+            FlightRecordAction::Disable => {
+                self.flight.set_enabled(false);
+                DaemonResponse::FlightRecord(self.flight.status_receipt())
+            }
+            FlightRecordAction::Clear => {
+                self.flight.clear();
+                DaemonResponse::FlightRecord(self.flight.status_receipt())
+            }
+            FlightRecordAction::Export => {
+                let ts = now_ms();
+                let dest = if let Some(raw) = out_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    PathBuf::from(raw)
+                } else if let Some(dir) = self.flight.auto_export_dir() {
+                    dir.join(format!("{ts}_000000_manual.zip"))
+                } else if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                    PathBuf::from(local)
+                        .join("WinPercept")
+                        .join("flights")
+                        .join(format!("flight_{ts}.zip"))
+                } else {
+                    std::env::temp_dir()
+                        .join("WinPercept")
+                        .join("flights")
+                        .join(format!("flight_{ts}.zip"))
+                };
+                match self.flight.export_zip(&dest, &self.env_meta()) {
+                    Ok(receipt) => DaemonResponse::FlightRecord(receipt),
+                    Err(e) => DaemonResponse::Error(scrub_wp_error(e)),
+                }
+            }
+        }
+    }
+
+    fn record_daemon_outcome(&mut self, op: &str, resp: &DaemonResponse) {
+        if !self.flight.is_enabled() {
+            return;
+        }
+        let (taxonomy, error_code, summary, is_failure, payload) = match resp {
+            DaemonResponse::Observe(o) => {
+                let tax = classify_outcome(None, None, o.escalate_ocr, o.nodes_truncated);
+                let sum = format!(
+                    "observe mode={} bytes={} nodes={} escalate_ocr={}",
+                    o.mode_used, o.bytes_used, o.nodes_emitted, o.escalate_ocr
+                );
+                let val = serde_json::to_value(o).unwrap_or(serde_json::Value::Null);
+                (tax, None, sum, false, val)
+            }
+            DaemonResponse::Act(a) => {
+                let ec = a.error.as_ref().map(|e| e.code);
+                let tax = classify_outcome(ec, Some(a.status), false, 0);
+                let sum = format!(
+                    "{op} status={:?} channel={} detail={}",
+                    a.status, a.channel, a.detail
+                );
+                let fail = matches!(
+                    a.status,
+                    ActionStatus::Refused | ActionStatus::Unknown | ActionStatus::NeedsHuman
+                );
+                let val = serde_json::to_value(a).unwrap_or(serde_json::Value::Null);
+                (tax, ec, sum, fail, val)
+            }
+            DaemonResponse::Batch(b) => {
+                let ec = b.error.as_ref().map(|e| e.code);
+                let tax = classify_outcome(ec, Some(b.status), false, 0);
+                let sum = format!(
+                    "batch status={:?} completed={}/{}",
+                    b.status, b.completed_steps, b.total_steps
+                );
+                let fail = matches!(
+                    b.status,
+                    ActionStatus::Refused | ActionStatus::Unknown | ActionStatus::NeedsHuman
+                );
+                let val = serde_json::to_value(b).unwrap_or(serde_json::Value::Null);
+                (tax, ec, sum, fail, val)
+            }
+            DaemonResponse::WaitFor(w) => {
+                let ec = w.error.as_ref().map(|e| e.code);
+                let st = if w.satisfied {
+                    ActionStatus::Verified
+                } else {
+                    ActionStatus::Refused
+                };
+                let tax = classify_outcome(ec, Some(st), false, 0);
+                let sum = format!(
+                    "wait_for cond={} satisfied={} elapsed_ms={}",
+                    w.condition, w.satisfied, w.elapsed_ms
+                );
+                let fail = !w.satisfied || w.error.is_some();
+                let val = serde_json::to_value(w).unwrap_or(serde_json::Value::Null);
+                (tax, ec, sum, fail, val)
+            }
+            DaemonResponse::InspectVisual(v) => {
+                let tax = classify_outcome(None, None, false, 0);
+                let sum = format!(
+                    "inspect_visual stage={} marks={} bytes={}",
+                    v.stage.as_str(),
+                    v.marks.len(),
+                    v.bytes_used
+                );
+                let val = serde_json::to_value(v).unwrap_or(serde_json::Value::Null);
+                (tax, None, sum, false, val)
+            }
+            DaemonResponse::ChannelOp(c) => {
+                let st = if c.ok {
+                    ActionStatus::Verified
+                } else {
+                    ActionStatus::Refused
+                };
+                let tax = classify_outcome(None, Some(st), false, 0);
+                let sum = format!("channel_op ok={} summary={}", c.ok, c.summary);
+                let val = serde_json::to_value(c).unwrap_or(serde_json::Value::Null);
+                (tax, None, sum, !c.ok, val)
+            }
+            DaemonResponse::Error(e) => {
+                let ec = Some(e.code);
+                let tax = classify_outcome(ec, Some(ActionStatus::Refused), false, 0);
+                let sum = format!("{op} error={:?} msg={}", e.code, e.message);
+                let val = serde_json::to_value(e).unwrap_or(serde_json::Value::Null);
+                (tax, ec, sum, true, val)
+            }
+            _ => return,
+        };
+
+        let ts = now_ms();
+        let seq = self
+            .flight
+            .record_event(ts, op, taxonomy, error_code, &summary, payload);
+        if is_failure {
+            if let Some(seq) = seq {
+                let tag = error_code
+                    .map(|c| format!("{c:?}"))
+                    .unwrap_or_else(|| op.to_string());
+                if let Some(dest) = self.flight.build_auto_export_path(ts, seq, &tag) {
+                    let _ = self.flight.export_zip(&dest, &self.env_meta());
+                }
+            }
         }
     }
 
@@ -440,6 +687,7 @@ impl DaemonEngine {
         {
             WorkerResponse::Channel(mut resp) => {
                 resp.summary = scrub_secrets(&resp.summary);
+                sanitize_json_value(&mut resp.data);
                 DaemonResponse::ChannelOp(resp)
             }
             WorkerResponse::Error(e) => DaemonResponse::Error(scrub_wp_error(e)),
@@ -555,6 +803,15 @@ impl DaemonEngine {
             } else {
                 cfg.max_bytes
             };
+            if self.flight.is_enabled() {
+                self.flight.record_tree_pair(
+                    now_ms(),
+                    window.hwnd,
+                    &snapshot_id,
+                    root.clone(),
+                    &diff_res.compact_text,
+                );
+            }
 
             return DaemonResponse::Observe(ObserveReceipt {
                 snapshot_id,
@@ -597,6 +854,15 @@ impl DaemonEngine {
             timed_out
         );
         let packed = pack_compact(&header, &flat, &cfg);
+        if self.flight.is_enabled() {
+            self.flight.record_tree_pair(
+                now_ms(),
+                window.hwnd,
+                &snapshot_id,
+                root,
+                &packed.text,
+            );
+        }
 
         DaemonResponse::Observe(ObserveReceipt {
             snapshot_id,
@@ -708,6 +974,10 @@ impl DaemonEngine {
             policy_profile: snap.policy_profile,
             worker_pid: snap.worker_pid,
             worker_restarts: snap.worker_restarts,
+            worker_exhausted: snap.worker_exhausted,
+            flight_recorder_enabled: snap.flight_recorder_enabled,
+            flight_events_count: snap.flight_events_count,
+            hud_enabled: snap.hud_enabled,
         })
     }
 
@@ -1217,5 +1487,105 @@ impl DaemonEngine {
             }
         }
         DaemonResponse::Act(receipt)
+    }
+}
+
+#[cfg(test)]
+mod flight_daemon_tests {
+    use super::*;
+    use wp_core::protocol::{ChannelKind, ChannelResponse};
+
+    struct ChannelSecretMockWorker;
+
+    impl WorkerClient for ChannelSecretMockWorker {
+        fn execute(&self, req: WorkerRequest, _timeout: Duration) -> WorkerResponse {
+            match req {
+                WorkerRequest::Channel { .. } => WorkerResponse::Channel(ChannelResponse {
+                    channel: ChannelKind::Sys,
+                    ok: true,
+                    summary: "ok sk-test1234567890abcdefghijklmnop".into(),
+                    data: serde_json::json!({
+                        "tail": "line1\nkey=sk-test1234567890abcdefghijklmnop",
+                        "password": "secret_value"
+                    }),
+                    elapsed_ms: 1.0,
+                }),
+                _ => WorkerResponse::Error(WpError::new(ErrorCode::RefNotFound, "not found")),
+            }
+        }
+    }
+
+    #[test]
+    fn daemon_flight_recorder_scrubs_channel_data_and_auto_exports_on_failure() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "wp_daemon_flight_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let mut cfg = RuntimeConfig::default();
+        cfg.flight_recorder.output_dir = Some(tmp_dir.to_string_lossy().to_string());
+        let frozen = Arc::new(AtomicBool::new(false));
+        let tracker = Arc::new(ModifierTracker::new());
+        let (_w, wake) =
+            InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
+        let tk = Arc::new(TakeoverController::new(250, 40, frozen, tracker, wake));
+        let journal = IdempotencyJournal::open_in_memory().unwrap();
+        let mut eng = DaemonEngine::with_worker(
+            journal,
+            cfg,
+            Box::new(ChannelSecretMockWorker),
+            tk,
+        );
+
+        // Disabled by default -> status shows false and 0 events.
+        let DaemonResponse::SessionStatus(st0) = eng.handle(DaemonRequest::SessionControl {
+            action: SessionAction::Status,
+        }) else {
+            panic!("expected SessionStatus");
+        };
+        assert!(!st0.flight_recorder_enabled);
+        assert_eq!(st0.flight_events_count, 0);
+
+        // ChannelOp scrubs ChannelResponse.data even when flight recorder is off.
+        let DaemonResponse::ChannelOp(ch) = eng.handle(DaemonRequest::ChannelOp(
+            ChannelRequest::Sys(SysOp::ListProcesses),
+        )) else {
+            panic!("expected ChannelOp");
+        };
+        assert_eq!(ch.data["password"], "[REDACTED:SECRET]");
+        assert!(!ch.data["tail"].as_str().unwrap().contains("sk-test"));
+
+        // Enable flight recorder -> failure auto-exports zip to output_dir.
+        let DaemonResponse::FlightRecord(en) = eng.handle(DaemonRequest::FlightRecord {
+            action: FlightRecordAction::Enable,
+            out_path: None,
+        }) else {
+            panic!("expected FlightRecord");
+        };
+        assert!(en.enabled);
+
+        let DaemonResponse::Error(err) = eng.handle(DaemonRequest::Act(ActRequest {
+            ref_id: "missing_ref".into(),
+            action: wp_core::protocol::ActionKind::Click,
+            idempotency_key: None,
+            allow_pointer_fallback: false,
+            expect: None,
+            settle_ms: None,
+            consent_token: None,
+            force_pointer: false,
+        })) else {
+            panic!("expected Error");
+        };
+        assert_eq!(err.code, ErrorCode::RefNotFound);
+
+        let zips: Vec<_> = std::fs::read_dir(&tmp_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("zip"))
+            .collect();
+        assert_eq!(zips.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -27,3 +27,8 @@ som_max_marks = 25
 isolated_worker = true
 max_restarts = 8
 ping_timeout_ms = 1500
+
+[flight_recorder]
+enabled = false
+max_events = 256
+output_dir = ""

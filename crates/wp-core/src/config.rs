@@ -3,6 +3,7 @@
 //! Zero external crate dependencies (`V3` + ReDoS-free).
 
 use crate::error::{ErrorCode, WpError};
+use crate::flight::FlightConfig;
 use crate::policy::PolicyProfile;
 use crate::protocol::BudgetConfig;
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,8 @@ pub struct RuntimeConfig {
     pub visual: VisualConfig,
     #[serde(default)]
     pub worker: WorkerConfig,
+    #[serde(default)]
+    pub flight_recorder: FlightConfig,
     pub profile: PolicyProfile,
     pub safety: SafetyConfig,
     pub takeover: TakeoverConfig,
@@ -166,6 +169,7 @@ impl Default for RuntimeConfig {
             daemon: DaemonConfig::default(),
             visual: VisualConfig::default(),
             worker: WorkerConfig::default(),
+            flight_recorder: FlightConfig::default(),
             profile: PolicyProfile::Standard,
             safety: SafetyConfig::default(),
             takeover: TakeoverConfig::default(),
@@ -545,6 +549,18 @@ impl RuntimeConfig {
                 ("worker", "isolated_worker") => self.worker.isolated_worker = val.as_bool(&key)?,
                 ("worker", "max_restarts") => self.worker.max_restarts = val.as_u64(&key)?,
                 ("worker", "ping_timeout_ms") => self.worker.ping_timeout_ms = val.as_u64(&key)?,
+                ("flight_recorder", "enabled") => self.flight_recorder.enabled = val.as_bool(&key)?,
+                ("flight_recorder", "max_events") => {
+                    self.flight_recorder.max_events = val.as_usize(&key)?
+                }
+                ("flight_recorder", "output_dir") => {
+                    let s = val.as_str(&key)?;
+                    self.flight_recorder.output_dir = if s.trim().is_empty() {
+                        None
+                    } else {
+                        Some(s)
+                    };
+                }
                 _ => {}
             }
         }

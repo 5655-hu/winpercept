@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use wp_core::error::ActionStatus;
 use wp_core::protocol::{
     ActRequest, ActionKind, CdpOp, ChannelRequest, DaemonRequest, DaemonResponse, ExcelOp,
-    ExpectCondition, InspectVisualRequest, ObserveMode, QueryFilter, Rect, SessionAction, SysOp,
-    VisualActRequest, WaitCondition, WaitForRequest, WindowTarget,
+    ExpectCondition, FlightRecordAction, InspectVisualRequest, ObserveMode, QueryFilter, Rect,
+    SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -45,7 +45,8 @@ USAGE:
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
   winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--sheet S] [--range R] [--cell C] [--value V] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
-  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N]
+  winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
+  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud]
   winpercept mcp [--pipe NAME]
   winpercept doctor [--pipe NAME]
 ",
@@ -563,6 +564,23 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             };
             Ok(DaemonRequest::SessionControl { action })
         }
+        "flight-record" => {
+            let act_str = rest
+                .first()
+                .filter(|s| !s.starts_with("--"))
+                .map(|s| s.as_str())
+                .unwrap_or("status");
+            let action = match act_str {
+                "status" => FlightRecordAction::Status,
+                "enable" => FlightRecordAction::Enable,
+                "disable" => FlightRecordAction::Disable,
+                "export" => FlightRecordAction::Export,
+                "clear" => FlightRecordAction::Clear,
+                other => return Err(format!("unknown flight-record action '{other}'")),
+            };
+            let out_path = flag_val(rest, "--out").map(|s| s.to_string());
+            Ok(DaemonRequest::FlightRecord { action, out_path })
+        }
         other => Err(format!("unknown subcommand '{other}'")),
     }
 }
@@ -690,10 +708,11 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
         }
         DaemonResponse::SessionStatus(st) => {
             println!(
-                "daemon_pid={} worker_pid={:?} worker_restarts={} paused={} epoch={} snap={:?} live_refs={} tombstoned={} journal={} takeover={} reason={:?} watched={} profile={}",
+                "daemon_pid={} worker_pid={:?} worker_restarts={} worker_exhausted={} paused={} epoch={} snap={:?} live_refs={} tombstoned={} journal={} takeover={} reason={:?} watched={} profile={} hud={}",
                 st.daemon_pid,
                 st.worker_pid,
                 st.worker_restarts,
+                st.worker_exhausted,
                 st.paused,
                 st.active_epoch,
                 st.active_snapshot_id,
@@ -703,7 +722,8 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
                 st.takeover_active,
                 st.takeover_reason,
                 st.watched_hwnds,
-                st.policy_profile
+                st.policy_profile,
+                st.hud_enabled
             );
             0
         }
@@ -720,6 +740,13 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
                 );
             }
             if c.ok { 0 } else { 1 }
+        }
+        DaemonResponse::FlightRecord(fr) => {
+            println!(
+                "enabled={} events={} taxonomy={:?} exported_path={:?} bytes_written={}",
+                fr.enabled, fr.events_count, fr.taxonomy_counts, fr.exported_path, fr.bytes_written
+            );
+            0
         }
         DaemonResponse::Error(e) => {
             eprintln!("[error] {e}");
@@ -760,7 +787,14 @@ fn main() {
             let idle_secs = flag_val(rest, "--idle-secs")
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(300);
-            if let Err(e) = daemon::run_daemon_server(&pipe_name, journal_path, idle_secs) {
+            let opts = daemon::DaemonRunOptions {
+                record_failures: has_flag(rest, "--record-failures"),
+                flight_dir: flag_val(rest, "--flight-dir").map(PathBuf::from),
+                hud: has_flag(rest, "--hud"),
+            };
+            if let Err(e) =
+                daemon::run_daemon_server_with_options(&pipe_name, journal_path, idle_secs, opts)
+            {
                 eprintln!("[fatal] daemon exited with error: {e}");
                 std::process::exit(1);
             }
@@ -797,7 +831,8 @@ fn main() {
         | "batch"
         | "wait-for"
         | "channel"
-        | "session-control" => {
+        | "session-control"
+        | "flight-record" => {
             let req = match parse_rpc_subcommand(sub, rest) {
                 Ok(r) => r,
                 Err(msg) => {
@@ -1090,6 +1125,31 @@ mod tests {
                 action: ActionKind::Toggle,
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn cli_flight_record_subcommand_parsing() {
+        let st = parse_rpc_subcommand("flight-record", &vec_args(&["status"])).unwrap();
+        assert!(matches!(
+            st,
+            DaemonRequest::FlightRecord {
+                action: FlightRecordAction::Status,
+                out_path: None
+            }
+        ));
+
+        let ex = parse_rpc_subcommand(
+            "flight-record",
+            &vec_args(&["export", "--out", "flight.zip", "--json"]),
+        )
+        .unwrap();
+        assert!(matches!(
+            ex,
+            DaemonRequest::FlightRecord {
+                action: FlightRecordAction::Export,
+                out_path: Some(ref p)
+            } if p == "flight.zip"
         ));
     }
 }

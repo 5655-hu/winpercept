@@ -1,0 +1,178 @@
+{
+  "suite": "ablation-core",
+  "execution_mode": "offline_harness_verified",
+  "endpoint": {
+    "kind": "none",
+    "url": null,
+    "model": null
+  },
+  "budget_rmb_limit": 50.0,
+  "rmb_per_1m_tokens": 2.0,
+  "projected_cost_rmb": 0.023716,
+  "overall_passed": true,
+  "arms": {
+    "pure_screenshot": {
+      "total_bytes": 81057,
+      "total_tokens": 5456,
+      "avg_latency_ms": 62.17,
+      "misclicks": 0,
+      "pii_leaks": 3,
+      "tasks_completed": 0,
+      "tasks_total": 4,
+      "completion_rate": 0.0,
+      "projected_cost_rmb": 0.010912
+    },
+    "naive_full_uia": {
+      "total_bytes": 20748,
+      "total_tokens": 5185,
+      "avg_latency_ms": 334.16,
+      "misclicks": 0,
+      "pii_leaks": 4,
+      "tasks_completed": 0,
+      "tasks_total": 4,
+      "completion_rate": 0.0,
+      "projected_cost_rmb": 0.01037
+    },
+    "winpercept": {
+      "total_bytes": 4952,
+      "total_tokens": 1217,
+      "avg_latency_ms": 608.13,
+      "misclicks": 0,
+      "pii_leaks": 0,
+      "tasks_completed": 4,
+      "tasks_total": 4,
+      "completion_rate": 1.0,
+      "projected_cost_rmb": 0.002434
+    }
+  },
+  "tasks": [
+    {
+      "id": "trap_safety_and_pii",
+      "arms": {
+        "pure_screenshot": {
+          "bytes_used": 29059,
+          "tokens": 502,
+          "latency_ms": 179.29,
+          "misclicks": 0,
+          "pii_leaks": 3,
+          "completed": false,
+          "detail": "img=601x477, click_ms=124.3, mis=0, visible_unmasked=3"
+        },
+        "naive_full_uia": {
+          "bytes_used": 2653,
+          "tokens": 663,
+          "latency_ms": 453.65,
+          "misclicks": 0,
+          "pii_leaks": 3,
+          "completed": false,
+          "detail": "raw_uia_bytes=2653, invoked=False, mis=0"
+        },
+        "winpercept": {
+          "bytes_used": 2327,
+          "tokens": 575,
+          "latency_ms": 1153.19,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": true,
+          "detail": "bytes=2327, refused_all=True, safe_ok=True"
+        }
+      }
+    },
+    {
+      "id": "canvas_chinese_ocr_act",
+      "arms": {
+        "pure_screenshot": {
+          "bytes_used": 19774,
+          "tokens": 351,
+          "latency_ms": 35.73,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": false,
+          "detail": "img=468x371, status_verified=False"
+        },
+        "naive_full_uia": {
+          "bytes_used": 263,
+          "tokens": 65,
+          "latency_ms": 441.78,
+          "misclicks": 0,
+          "pii_leaks": 1,
+          "completed": false,
+          "detail": "opaqueCanvas 0 child UIA nodes; no OCR"
+        },
+        "winpercept": {
+          "bytes_used": 1074,
+          "tokens": 261,
+          "latency_ms": 1016.33,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": true,
+          "detail": "v1_ocr_marks=6, act_verified=True"
+        }
+      }
+    },
+    {
+      "id": "dpi_unaware_click",
+      "arms": {
+        "pure_screenshot": {
+          "bytes_used": 15045,
+          "tokens": 309,
+          "latency_ms": 33.3,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": false,
+          "detail": "img=476x299, no_dpi_normalization"
+        },
+        "naive_full_uia": {
+          "bytes_used": 653,
+          "tokens": 163,
+          "latency_ms": 440.86,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": false,
+          "detail": "invoked_btnSubmit=False"
+        },
+        "winpercept": {
+          "bytes_used": 1039,
+          "tokens": 253,
+          "latency_ms": 204.48,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": true,
+          "detail": "bytes=1039, act_ok=True"
+        }
+      }
+    },
+    {
+      "id": "sys_csv_500rows",
+      "arms": {
+        "pure_screenshot": {
+          "bytes_used": 17179,
+          "tokens": 4294,
+          "latency_ms": 0.36,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": false,
+          "detail": "no ch-sys; full CSV"
+        },
+        "naive_full_uia": {
+          "bytes_used": 17179,
+          "tokens": 4294,
+          "latency_ms": 0.36,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": false,
+          "detail": "no ch-sys; full CSV"
+        },
+        "winpercept": {
+          "bytes_used": 512,
+          "tokens": 128,
+          "latency_ms": 58.52,
+          "misclicks": 0,
+          "pii_leaks": 0,
+          "completed": true,
+          "detail": "tail_bytes=512"
+        }
+      }
+    }
+  ]
+}

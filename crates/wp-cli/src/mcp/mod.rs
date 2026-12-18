@@ -841,6 +841,17 @@ where
                         }
                     }))
                 }
+                Ok(DaemonResponse::FlightRecord(fr)) => {
+                    let text = serde_json::to_string(&fr).unwrap_or_default();
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": false
+                        }
+                    }))
+                }
                 Err(e) => Some(tool_error_response(id, &e)),
             }
         }

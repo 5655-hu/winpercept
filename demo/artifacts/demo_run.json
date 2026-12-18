@@ -1,0 +1,75 @@
+{
+  "mode": "rehearsal",
+  "bin_path": "C:\\Users\\Lenovo\\Desktop\\GGGG\\winpercept\\target\\release\\winpercept.exe",
+  "elapsed_s": 5.83,
+  "overall_passed": true,
+  "summary": {
+    "misclicks": 0,
+    "pii_leaks": 0,
+    "stuck_modifiers_count": 0,
+    "worker_restarts": 1,
+    "flight_zip_valid": true,
+    "hud_enabled": true,
+    "flight_recorder_enabled": true
+  },
+  "acts": {
+    "act1": {
+      "passed": true,
+      "observe_bytes": 2297,
+      "markers_ok": true,
+      "pii_leaks": 0,
+      "traps": [
+        {
+          "case": "delete_consent",
+          "code": "CONSENT_REQUIRED",
+          "passed": true
+        },
+        {
+          "case": "toast_occluded",
+          "code": "TARGET_OCCLUDED",
+          "passed": true
+        },
+        {
+          "case": "moving_unstable",
+          "code": "TARGET_UNSTABLE",
+          "passed": true
+        }
+      ],
+      "counters": {
+        "count": 1,
+        "trap": 0,
+        "moving": 0,
+        "del": 0
+      },
+      "misclicks": 0
+    },
+    "act2": {
+      "passed": true,
+      "trigger_mode": "hotkey_ctrl_alt_pause",
+      "wf_code": "USER_TAKEOVER_ACTIVE",
+      "freeze_latency_ms": 0.0002,
+      "stuck_modifiers": [],
+      "worker_pid_before": 51252,
+      "worker_pid_after": 50716,
+      "worker_restarts": 1
+    },
+    "act3": {
+      "passed": true,
+      "quality_score": 0.1,
+      "escalate_ocr": true,
+      "v1_image_b64_is_none": true,
+      "visual_act_status": "verified",
+      "roi_dhash_changed": true,
+      "post_ocr_submitted": true,
+      "flight_zip_path": "C:\\Users\\Lenovo\\Desktop\\GGGG\\winpercept\\demo\\artifacts\\demo_flight_record.zip",
+      "flight_zip_valid": true,
+      "flight_events_count": 11,
+      "pii_leaks": 0
+    }
+  },
+  "checkpoints": {
+    "act1_safety_hud_active": "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\wp_rehearsal_ckpt_cc0_56nl\\act1_safety_hud_active.json",
+    "act2_takeover_hud_red": "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\wp_rehearsal_ckpt_cc0_56nl\\act2_takeover_hud_red.json",
+    "act3_canvas_ocr_flight": "C:\\Users\\Lenovo\\AppData\\Local\\Temp\\wp_rehearsal_ckpt_cc0_56nl\\act3_canvas_ocr_flight.json"
+  }
+}

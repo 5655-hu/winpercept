@@ -1,0 +1,15 @@
+PackageIdentifier: WinPercept.WinPercept
+PackageVersion: 1.0.0
+Platform:
+- Windows.Desktop
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: winpercept.exe
+  PortableCommandAlias: winpercept
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/winpercept/winpercept/releases/download/v1.0.0/winpercept-v1.0.0-x86_64-pc-windows-msvc.zip
+  InstallerSha256: B2F17C1717077B1C440127110F71C07ED56DF3AAF76B2EE17002EDD2EDDE746F
+ManifestType: installer
+ManifestVersion: 1.6.0

@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#快速开始)
-[![Baseline: v0.3.0](https://img.shields.io/badge/Baseline-v0.3.0-2ea44f.svg)](#开发路线图)
+[![Release: v1.0.0](https://img.shields.io/badge/Release-v1.0.0-2ea44f.svg)](./docs/RELEASE_v1.0.0.md)
 
 [English](./README.md) | **简体中文**
 
@@ -51,8 +51,8 @@ WinPercept 通过可序列化的 `WorkerRequest` / `WorkerResponse` 边界，将
   <img src="./docs/assets/architecture.svg" width="880" alt="WinPercept 架构图" />
 </div>
 
-- **`wp-core`**（[`crates/wp-core/`](./crates/wp-core)）：纯 Rust 不变量底座——三态证据 `Evidence<T>`（`Known | Absent | Unknown`）、五层控件指纹与墓碑 `RefRegistry`、硬 UTF-8 字节/节点编译器（`pack`）、语义 `diff`（`> 60%` 自动重置）、4 级策略引擎 `PolicyEngine`、三层隐私脱敏 `redact`、`TakeoverCore`、视觉凭据与熔断模块 `visual`（`VisualCaptureStore` / `VisualCircuitBreaker` / `dHash`）及 `SQLite WAL` 幂等日志。
-- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）的可强杀 `--worker-mode` 子进程隔离、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）、`Raw Input` + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（`ch-sys`、`Excel COM STA`、`Edge CDP` WebSocket），以及 `WGC` + `WinRT OCR` + 局部 `SoM` 视觉兜底。
+- **`wp-core`**（[`crates/wp-core/`](./crates/wp-core)）：纯 Rust 不变量底座——三态证据 `Evidence<T>`（`Known | Absent | Unknown`）、五层控件指纹与墓碑 `RefRegistry`、硬 UTF-8 字节/节点编译器（`pack`）、语义 `diff`（`> 60%` 自动重置）、4 级策略引擎 `PolicyEngine`、三层隐私脱敏 `redact`、`TakeoverCore`、按需脱敏飞行黑匣子 `flight_recorder`（`F1–F6` + 零依赖纯 Rust 存储型 PKZIP `zip_store`）、视觉凭据与熔断模块 `visual`（`VisualCaptureStore` / `VisualCircuitBreaker` / `dHash`）及 `SQLite WAL` 幂等日志。
+- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）且带 `max_restarts`/`ping_timeout_ms` 预算控制的 `--worker-mode` 子进程隔离、可选 `--hud` 状态角标与自 PID UIA 过滤、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）、`Raw Input` + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（`ch-sys`、`Excel COM STA`、`Edge CDP` WebSocket），以及 `WGC` + `WinRT OCR` + 局部 `SoM` 视觉兜底。
 - **`sdks/python/`**（[`sdks/python/`](./sdks/python)）：零外部依赖的异步 `ctypes` 命名管道 Python SDK（`WinPerceptClient`）。
 
 ---
@@ -74,21 +74,30 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 ---
 
-## 实测数据（`v0.3.0`）
+## 实测数据（`v1.0.0`）
 
-以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`）环境下实测通过：
+以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下实测通过：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：**84/84 全部通过**（`43` 个 `wp-core` 契约测试 + `39` 个 `wp-cli` 守护进程/MCP/CLI/多通道/视觉单元测试 + `2` 个 `worker_recovery` Job Object 集成测试，`0` 警告）。
-- **Python 命名管道 SDK（`sdks/python/tests/test_sdk.py`）**：**5/5 单元与集成测试** + **50/50** 并发压测全部通过（零外部依赖）。
+- **Rust 工作区测试（`cargo test --workspace`）**：**95/95 全部通过**（`46` 个 `wp-cli` 单元测试 + `2` 个 `worker_recovery` Job Object 集成测试 + `43` 个 `wp-core` 契约测试 + `4` 个 `flight_tests` 脱敏与 PKZIP 测试；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：**5/5 全部通过**（`0.770s`，零外部依赖）。
 - **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**：
-  - **安全拒止率**：`100.0%`（弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
-  - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]` 隐私软件、常见密钥与 Luhn 银行卡号 `0` 泄露。
-  - **硬件接管与防卡键**：实测冻结延迟 `0.0005 ms`，`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入鼠标事件（`hDevice == 0`）。
-  - **混合 DPI 与并发**：`DpiUnawareFixture.exe` 在 `150%` 缩放下命中偏移 `<= 1 px`，并发 `session_control` 快速通道 `< 1 ms`。
-- **`S2–S4` 多通道、视觉兜底与国产/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：**19/20 通过**（仅 `1` 项可选 Edge `:9222` 探针在未开调试端口时跳过，`0` 失败）：
-  - **`S2` 原生 + `ch-sys`**：进程枚举、CSV 尾部读取、只读剪贴板、`observe`（`full` + `diff`）、`act` + `wait_for`。
-  - **`S3` 多通道**：回环 Mock CDP WebSocket（`targets`/`observe`/`set-value`/`click`）、未连接报错 `CDP_UNAVAILABLE` 及 `Excel COM`（`STA` 线程 + `RPC_E_CALL_REJECTED` -> `EXCEL_EDIT_MODE`）。
-  - **`S4` 视觉 + 中文 + 混合 DPI**：`CanvasFixture`（`quality < 0.25` -> `V1Ocr` 中英双语零泄露提取、未授权视觉模型时 `V2Som` 自动降级、`<= 1024px` PNG 密码框 `(0,0,0)` 纯黑打码、`visual_act` 点击后 `roi_dhash_changed` 验证、重放报 `CAPTURE_STALE`、3 步触发 `VISUAL_CIRCUIT_OPEN`）、`DpiUnawareFixture` 坐标映射，以及本地微信只读 `V1Ocr` 实测（`35` 处识别标记、`0` 图片外发）。
+  - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
+  - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
+  - **硬件接管与防卡键**：实测冻结延迟 `0.0002 ms`（`hotkey_ctrl_alt_pause`），`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入事件（`hDevice == 0`）。
+  - **MCP 工具契约**：`8` 个工具，Schema 总计 `3,636 B`（`< 5,200 B` 上限）。
+- **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：**19/20 通过**，`1` 项可选 Edge `:9222` 探针在调试端口未开启时跳过，**`0` 失败**（微信只读 `V1Ocr` 实测 `38` 处识别标记、`0` 图片外发）。
+- **`Layer A` 确定性微基准（`eval/layer_a_bench.py --iterations 20 --strict`）**：**PASS**（`target/release/winpercept.exe` 全部 `6/6` 基准组通过）：
+  - `observe --mode full`（`N=20`）：P50 `134.315 ms`（P95 `193.393 ms`），峰值 `2,335 B` / `30` 节点（`100.0%` 符合 `4,096 B` / `40` 节点上限）。
+  - `observe --mode diff`（`N=10`）：P50 `137.821 ms`（P95 `208.573 ms`），峰值 `374 B`（`100.0%` 语义 Diff 模式）。
+  - `CanvasFixture` `observe`（P50 `20.812 ms`，`max_quality=0.1`，`100.0%` 触发 `escalate_ocr`）与 `V1Ocr`（P50 `299.375 ms`，`image_b64=None`，`0` 泄露）。
+  - `7-Gate` 安全拒止（`N=20`）：P50 `211.228 ms`（遮挡 `10/10` 拒止、移动 `10/10` 拒止、`0` 误点、`0` 泄露）；`takeover_freeze_latency = 0.0 ms`（`0` 卡键）。
+  - `flight_recorder` 开销：开启后 P50 增量 `-57.8 ms`（关闭 `639.249 ms` vs. 开启 `581.449 ms`），zip 导出耗时 `25.352 ms`（`76,546 B`，`20` 条事件，`zip_valid=True`，`0` 隐私泄露）。
+- **`Layer B` 三方消融对比（`eval/layer_b_ablation.py --mode auto --strict`）**：**`execution_mode: offline_harness_verified`**（`projected_cost_rmb = 0.023722 <= 50.00 RMB` 预算保护，真实本地 Windows 靶标实测对比，绝不编造离线 LLM 分数）：
+  - `pure_screenshot`：`0/4` 完成，`70,158 B`，预估 `5,456` Tokens，`0` 次误点，`3` 次 PII 泄露（预估 `0.010912 RMB`）。
+  - `naive_full_uia`：`0/4` 完成，`20,761 B`，预估 `5,188` Tokens，`0` 次误点，`4` 次 PII 泄露（预估 `0.010376 RMB`）。
+  - **`winpercept`**：**`4/4` 全部完成（`100%`）**，**`4,951 B`**，预估 **`1,217` Tokens**，**`0` 次误点**，**`0` 次 PII 泄露**（预估 `0.002434 RMB`）。
+
+详见 [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md) 与 [`CHANGELOG.md`](./CHANGELOG.md)。
 
 ---
 
@@ -100,7 +109,25 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 - **编译环境**：Rust（`1.75+`，已验证 `1.100.1`）+ Visual Studio / MSVC Build Tools（`windows-rs 0.58`）
 - **可选（用于运行 `eval/` 夹具测试）**：Python `3.12+`（`uv`）与系统自带 `.NET Framework 4.x` `csc.exe`
 
-### 编译与运行测试
+### 直接运行与安装（`npx`、`winget` 与便携压缩包）
+
+```powershell
+# 通过 npx 直接启动（解压前自动校验 SHA-256，缓存至 %LOCALAPPDATA%\WinPercept\bin\1.0.0）
+npx winpercept mcp
+
+# 或通过 winget 清单安装（位于 packaging/winget/）
+winget install WinPercept.WinPercept
+
+# 校验下载产物的 SHA-256（对照 packaging/release/SHA256SUMS.v1.0.0.txt）
+Get-FileHash .\winpercept.exe -Algorithm SHA256
+# 1e3b30434e366ff4b164f8dfaeca4a0bd61859e2ff0417c43a4b5152a5b7a288  winpercept.exe
+Get-FileHash .\winpercept-v1.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+# b2f17c1717077b1c440127110f71c07ed56df3aaf76b2ee17002edd2edde746f  winpercept-v1.0.0-x86_64-pc-windows-msvc.zip
+```
+
+SmartScreen 说明及 `SignPath.io` 开源签名流水线详见 [`docs/SIGNING_SIGNPATH.md`](./docs/SIGNING_SIGNPATH.md)。
+
+### 从源码编译与运行测试
 
 ```powershell
 # 克隆并进入项目目录
@@ -130,6 +157,11 @@ cargo build --release
 # 执行带安全门禁与后验的动作，并查看会话状态
 .\target\release\winpercept.exe act --ref e4 --action click
 .\target\release\winpercept.exe session-control status
+# 启动带可选 HUD 状态角标与脱敏 F1-F6 飞行黑匣子的守护进程
+.\target\release\winpercept.exe daemon --hud --record-failures
+.\target\release\winpercept.exe flight-record status
+.\target\release\winpercept.exe flight-record export --out .\flight_bundle.zip
+
 # 多通道（ch-sys / Excel COM / Edge CDP）与局部视觉兜底
 .\target\release\winpercept.exe channel sys processes
 .\target\release\winpercept.exe channel excel status
@@ -137,13 +169,15 @@ cargo build --release
 .\target\release\winpercept.exe inspect-visual --title "Canvas" --stage v1_ocr
 ```
 
-### 运行确定性评测集（`S1–S4`）
+### 运行确定性评测集（`S1–S4`、`Layer A`、`Layer B`）
 
 ```powershell
 .\eval\fixtures\build_fixtures.ps1
 uv run python eval/runner.py --suite s1-adversarial --strict
 uv run python eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict
-python -m unittest discover -s sdks/python/tests
+uv run python eval/layer_a_bench.py --iterations 20 --strict
+uv run python eval/layer_b_ablation.py --mode auto --max-budget-rmb 50 --strict
+python -m unittest discover -s sdks/python/tests -v
 ```
 
 ---
@@ -180,7 +214,7 @@ winpercept/
 - [x] **Phase 1（`v0.1.0`）**：`wp-core` 不变量、`SQLite WAL` 幂等日志、DACL 命名管道守护进程、`MCP` 与 `CLI`
 - [x] **Phase 2（`v0.2.0`）**：7 重前检、`EffectWitness`、语义 `diff`、`batch` 与 `wait_for`、三层脱敏、`Raw Input` `< 1 ms` 接管、`15/15` `S1` 对抗测试集
 - [x] **Phase 3（`v0.3.0`）**：可强杀 `--worker-mode`（`Job Object`）、`ch-sys`、`Excel COM (STA)`、`Edge CDP`、`WGC` + `WinRT OCR` + 局部 `SoM`、Python SDK、`S2–S4` 评测集
-- [ ] **Phase 4（`v1.0.0`）**：脱敏飞行黑匣子 `F1–F6`、可选 `--hud` 状态角标、三方消融对比评测、GitHub Release 与 `winget` / `npx` 打包
+- [x] **Phase 4（`v1.0.0`）**：`ProcessWorker` `max_restarts`/`ping_timeout_ms` 预算控制、按需脱敏 `flight_recorder` `F1–F6` zip 导出、可选 `--hud` 与自 PID 过滤、`Layer A` 与 `Layer B`（`offline_harness_verified`）消融评测、`SHA-256` 发行校验及 `winget` / `npx` 打包（[`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)）
 
 ---
 
