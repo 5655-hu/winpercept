@@ -1076,10 +1076,12 @@ pub fn execute_action(
     let pre_state = read_live_state(&live.elem, hwnd_raw);
     let events_cursor = watch_cache.latest_seq();
 
-    // Helper for physical pointer G5 + G6 verification
+    // Helper for physical pointer G5 + G6 verification.
+    // Re-check WatchCache after G1/G3/G4/G5 so LOCATIONCHANGE events arriving mid-action still trigger G6.
     let run_pointer_gates = || -> Result<Rect, WpError> {
         gates::check_gate_g5(&automation, hwnd_raw, fingerprint, live_rect)?;
-        gates::check_gate_g6(&live.elem, live_rect, needs_g6_stability, takeover_flag)
+        let needs_now = needs_g6_stability || watch_cache.needs_stability_check(hwnd_raw);
+        gates::check_gate_g6(&live.elem, live_rect, needs_now, takeover_flag)
     };
 
     let (channel, mut detail) = match action {

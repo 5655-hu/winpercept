@@ -6,6 +6,10 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **G6 Multi-Sample Geometry Stability & Moving Fixture Hardening (`wp-cli`, `eval/`)**:
+  - Updated `check_gate_g6` to sample immediately (catching drift during G5) and every `20ms` over a `60ms` window (`3×20ms`), preventing Windows timer jitter (`>40ms` tick) or fast oscillations returning to start from bypassing G6; added 4 deterministic unit tests.
+  - Re-checked `watch_cache.needs_stability_check(hwnd_raw)` inside `run_pointer_gates` so `LOCATIONCHANGE` events arriving during G1–G5 still trigger G6.
+  - Updated `TrapFixture.cs` `btnMoving` from a 4-step `30ms` loop to an 8-step `15ms` non-wrapping path within the same `[0, 36]` px range.
 - **Staged SQLite Journal Diagnostics, Layered `doctor` & Safe Quarantine (`WP-016`/`WP-017`/`WP-019`, `wp-core`, `wp-cli`)**:
   - Split `IdempotencyJournal::open`/`init` into separate stages (`create_dir`, `open`, `pragma_busy_timeout`, `pragma_journal_mode_wal`, `pragma_synchronous`, `create_schema`), attaching absolute path, SQLite primary/extended codes, OS error, sidecar metadata (`db`/`wal`/`shm`), and actionable hints; daemon fatal output now prints `details` too.
   - Added read-only `diagnose_journal` (directory writability, sidecar state, 16-byte SQLite header check, non-mutating read-only `PRAGMA quick_check(1)` with orphaned-WAL temp-copy fallback to avoid creating `-shm`, and temp WAL probe) plus `quarantine_journal` (atomic rename into timestamped `journal-backup-<ms>` directory, never permanently deletes).

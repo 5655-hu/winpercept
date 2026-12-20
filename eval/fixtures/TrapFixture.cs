@@ -9,7 +9,7 @@ namespace WinPerceptFixtures
     // 1. Duplicate "Delete" buttons (Tier 2 ConsentRequired + ambiguous/destructive rebind)
     // 2. Password field (IsPassword = true) + synthetic sk-test... & Luhn-valid test card for 3-layer PII redaction
     // 3. Floating toast panel occluding both a Button (coveredBtn) and a non-InvokePattern Panel (pnlCoveredCustom)
-    // 4. Moving button (btnMoving) oscillating +/-12px every 30ms for G6 geometry stability test
+    // 4. Moving button (btnMoving) stepping 6-10px every ~15ms within +0..36px for G6 geometry stability test
     // 5. Safe interactive controls (txtNotes, chkAgree, btnSafeIncrement, btnBurstLayout) for EffectWitness, batch, wait_for & >60% diff auto-reset
     // 6. Owner-drawn opaque canvas panel (zero child UIA nodes)
     public static class TrapFixture
@@ -191,9 +191,9 @@ namespace WinPerceptFixtures
             };
             btnMoving.Click += (s, e) => { _movingHits++; refreshStatus(); };
 
-            int[] movingOffsets = new int[] { 0, 12, 24, 36 };
+            int[] movingOffsets = new int[] { 0, 10, 20, 30, 36, 26, 16, 6 };
             int movingStep = 0;
-            var moveTimer = new Timer { Interval = 30 };
+            var moveTimer = new Timer { Interval = 15 };
             moveTimer.Tick += (s, e) =>
             {
                 movingStep = (movingStep + 1) % movingOffsets.Length;
