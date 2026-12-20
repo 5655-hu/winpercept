@@ -804,9 +804,59 @@ pub fn hit_test_5pt(
     Ok((hwnd_matches, uia_matches, occluder_title, max_drift_x, max_drift_y))
 }
 
-/// **G6 (2-Sample Geometry Stability)**: if watched HWND saw `LOCATIONCHANGE` within `200ms`
-/// OR is unwatched, sleeps `40ms` and re-samples `CurrentBoundingRectangle`; refuses `> 2px` drift
-/// with `TargetUnstable`.
+const G6_SAMPLE_INTERVAL_MS: u64 = 20;
+const G6_SAMPLE_STEPS: usize = 3;
+const G6_MAX_DRIFT_PX: i32 = 2;
+
+fn max_rect_drift(a: Rect, b: Rect) -> i32 {
+    (a.left - b.left)
+        .abs()
+        .max((a.top - b.top).abs())
+        .max((a.right - b.right).abs())
+        .max((a.bottom - b.bottom).abs())
+}
+
+fn verify_g6_stability_with<S, F>(
+    initial_rect: Rect,
+    mut sleep_fn: S,
+    mut sample_fn: F,
+) -> Result<Rect, WpError>
+where
+    S: FnMut(u64) -> Result<(), WpError>,
+    F: FnMut() -> Rect,
+{
+    let total_ms = G6_SAMPLE_INTERVAL_MS * G6_SAMPLE_STEPS as u64;
+    let check_sample = |rect: Rect, elapsed_ms: u64| -> Result<(), WpError> {
+        let max_drift = max_rect_drift(rect, initial_rect);
+        if max_drift > G6_MAX_DRIFT_PX {
+            return Err(WpError::new(
+                ErrorCode::TargetUnstable,
+                format!(
+                    "target control geometry drifted {max_drift}px (>{G6_MAX_DRIFT_PX}px) within {elapsed_ms}ms/{total_ms}ms stability window"
+                ),
+            ));
+        }
+        Ok(())
+    };
+
+    // Sample immediately (catches drift that occurred during G5 with zero extra sleep).
+    let mut latest = sample_fn();
+    check_sample(latest, 0)?;
+
+    // Multi-sample across 60ms (3x20ms) so timer jitter (>40ms tick) or fast oscillations
+    // that wrap back to initial_rect cannot bypass G6.
+    for step in 1..=G6_SAMPLE_STEPS {
+        sleep_fn(G6_SAMPLE_INTERVAL_MS)?;
+        latest = sample_fn();
+        check_sample(latest, G6_SAMPLE_INTERVAL_MS * step as u64)?;
+    }
+
+    Ok(latest)
+}
+
+/// **G6 (Multi-Sample Geometry Stability)**: if watched HWND saw `LOCATIONCHANGE` within `200ms`
+/// OR is unwatched, samples `CurrentBoundingRectangle` immediately and every `20ms` over a `60ms`
+/// window; refuses `> 2px` drift with `TargetUnstable`.
 pub(crate) fn check_gate_g6(
     elem: &IUIAutomationElement,
     initial_rect: Rect,
@@ -817,30 +867,98 @@ pub(crate) fn check_gate_g6(
         return Ok(initial_rect);
     }
 
-    sleep_check_takeover(40, takeover_flag)?;
+    verify_g6_stability_with(
+        initial_rect,
+        |ms| sleep_check_takeover(ms, takeover_flag),
+        || {
+            let r = unsafe { elem.CurrentBoundingRectangle().unwrap_or_default() };
+            Rect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            }
+        },
+    )
+}
 
-    let r2 = unsafe { elem.CurrentBoundingRectangle().unwrap_or_default() };
-    let rect2 = Rect {
-        left: r2.left,
-        top: r2.top,
-        right: r2.right,
-        bottom: r2.bottom,
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let max_drift = (rect2.left - initial_rect.left)
-        .abs()
-        .max((rect2.top - initial_rect.top).abs())
-        .max((rect2.right - initial_rect.right).abs())
-        .max((rect2.bottom - initial_rect.bottom).abs());
-
-    if max_drift > 2 {
-        return Err(WpError::new(
-            ErrorCode::TargetUnstable,
-            format!(
-                "target control geometry drifted {max_drift}px (>2px) over 40ms stability window"
-            ),
-        ));
+    fn rect_at(left: i32) -> Rect {
+        Rect {
+            left,
+            top: 70,
+            right: left + 150,
+            bottom: 108,
+        }
     }
 
-    Ok(rect2)
+    #[test]
+    fn g6_accepts_stable_and_small_jitter() {
+        let mut samples = [rect_at(635), rect_at(636), rect_at(637), rect_at(635)].into_iter();
+        let mut sleeps = Vec::new();
+        let got = verify_g6_stability_with(
+            rect_at(635),
+            |ms| {
+                sleeps.push(ms);
+                Ok(())
+            },
+            || samples.next().expect("sample"),
+        )
+        .expect("<=2px drift should pass");
+        assert_eq!(got, rect_at(635));
+        assert_eq!(sleeps, vec![20, 20, 20]);
+    }
+
+    #[test]
+    fn g6_rejects_immediate_drift_without_sleeping() {
+        let mut slept = false;
+        let err = verify_g6_stability_with(
+            rect_at(635),
+            |_| {
+                slept = true;
+                Ok(())
+            },
+            || rect_at(647),
+        )
+        .expect_err("drift before sleep must refuse");
+        assert_eq!(err.code, ErrorCode::TargetUnstable);
+        assert!(!slept);
+    }
+
+    #[test]
+    fn g6_rejects_midpoint_oscillation_that_returns_to_start() {
+        let mut samples = [rect_at(635), rect_at(647), rect_at(635), rect_at(635)].into_iter();
+        let mut sleeps = Vec::new();
+        let err = verify_g6_stability_with(
+            rect_at(635),
+            |ms| {
+                sleeps.push(ms);
+                Ok(())
+            },
+            || samples.next().expect("sample"),
+        )
+        .expect_err("midpoint drift must refuse even if endpoint matches");
+        assert_eq!(err.code, ErrorCode::TargetUnstable);
+        assert_eq!(sleeps, vec![20]);
+    }
+
+    #[test]
+    fn g6_rejects_late_drift_on_final_sample() {
+        let mut samples = [rect_at(635), rect_at(635), rect_at(635), rect_at(645)].into_iter();
+        let mut sleeps = Vec::new();
+        let err = verify_g6_stability_with(
+            rect_at(635),
+            |ms| {
+                sleeps.push(ms);
+                Ok(())
+            },
+            || samples.next().expect("sample"),
+        )
+        .expect_err("late drift at 60ms must refuse");
+        assert_eq!(err.code, ErrorCode::TargetUnstable);
+        assert_eq!(sleeps, vec![20, 20, 20]);
+    }
 }
