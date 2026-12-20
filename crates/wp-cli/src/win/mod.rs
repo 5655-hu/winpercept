@@ -54,9 +54,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, GA_ROOT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::evidence::Evidence;
@@ -135,6 +136,14 @@ pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
             _ => "UNKNOWN",
         };
 
+        let fg = GetForegroundWindow();
+        let fg_root = if fg.0.is_null() {
+            HWND::default()
+        } else {
+            GetAncestor(fg, GA_ROOT)
+        };
+        let is_foreground = !fg.0.is_null() && (hwnd == fg || (!fg_root.0.is_null() && hwnd == fg_root));
+
         Ok(WindowSummary {
             hwnd: hwnd.0 as usize as u64,
             pid,
@@ -149,6 +158,7 @@ pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
                 right: r.right,
                 bottom: r.bottom,
             },
+            is_foreground,
         })
     }
 }
@@ -218,6 +228,25 @@ pub fn resolve_window_target(target: &WindowTarget) -> Result<WindowSummary, WpE
                         format!("no visible window matched '{needle}'"),
                     )
                 })
+        }
+        WindowTarget::Foreground => {
+            let fg = unsafe { GetForegroundWindow() };
+            if fg.0.is_null() {
+                return Err(WpError::new(
+                    ErrorCode::WindowNotFound,
+                    "no foreground window found",
+                ));
+            }
+            let fg_root = unsafe { GetAncestor(fg, GA_ROOT) };
+            let target_hwnd = if !fg_root.0.is_null() { fg_root } else { fg };
+            let info = inspect_hwnd(target_hwnd)?;
+            if should_exclude_self_window(info.pid, std::process::id(), &info.class_name) {
+                return Err(WpError::new(
+                    ErrorCode::WindowNotFound,
+                    "foreground window belongs to WinPercept internal/HUD window",
+                ));
+            }
+            Ok(info)
         }
     }
 }

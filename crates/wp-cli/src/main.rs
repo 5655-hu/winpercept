@@ -38,12 +38,12 @@ winpercept v{} — Fail-closed Windows AI perception runtime (zero screenshots b
 
 USAGE:
   winpercept desktop-list [--json]
-  winpercept observe (--title <SUBSTR> | --hwnd <HEX|DEC>) [--mode <full|diff>] [--max-bytes N] [--max-nodes N] [--json]
+  winpercept observe (--title <SUBSTR> | --hwnd <HEX|DEC> | --foreground) [--mode <full|diff>] [--max-bytes N] [--max-nodes N] [--json]
   winpercept query [--role R] [--name S] [--id AID] [--interactive] [--snapshot-id ID] [--limit N] [--json]
-  winpercept inspect-visual (--hwnd <HEX|DEC> | --title <SUBSTR>) [--stage <v1_ocr|v2_som|v4_raw>] [--roi L,T,R,B] [--vision] [--max-bytes N] [--json]
+  winpercept inspect-visual (--hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) [--stage <v1_ocr|v2_som|v4_raw>] [--roi L,T,R,B] [--vision] [--max-bytes N] [--json]
   winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID>) --action <click|double_click|focus|toggle|set_value> [--text T] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
-  winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
+  winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--foreground] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
   winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--sheet S] [--range R] [--cell C] [--value V] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
   winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
@@ -225,6 +225,8 @@ fn parse_optional_window_target(args: &[String]) -> Result<Option<WindowTarget>,
         Ok(Some(WindowTarget::Hwnd(parse_hwnd(h)?)))
     } else if let Some(t) = flag_val(args, "--title") {
         Ok(Some(WindowTarget::TitleContains(t.to_string())))
+    } else if has_flag(args, "--foreground") {
+        Ok(Some(WindowTarget::Foreground))
     } else {
         Ok(None)
     }
@@ -442,7 +444,7 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
         "desktop-list" => Ok(DaemonRequest::DesktopList),
         "observe" => {
             let target = parse_optional_window_target(rest)?.ok_or_else(|| {
-                "observe requires --title <SUBSTR> or --hwnd <HEX|DEC>".to_string()
+                "observe requires --title <SUBSTR>, --hwnd <HEX|DEC>, or --foreground".to_string()
             })?;
             let mode = match flag_val(rest, "--mode") {
                 None | Some("full") => ObserveMode::Full,
@@ -470,7 +472,7 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
         }),
         "inspect-visual" => {
             let target = parse_optional_window_target(rest)?.ok_or_else(|| {
-                "inspect-visual requires --hwnd <HEX|DEC> or --title <SUBSTR>".to_string()
+                "inspect-visual requires --hwnd <HEX|DEC>, --title <SUBSTR>, or --foreground".to_string()
             })?;
             let stage = match flag_val(rest, "--stage") {
                 None | Some("v1_ocr") => VisualStage::V1Ocr,
@@ -634,8 +636,9 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
                 } else {
                     w.process_name.as_str()
                 };
+                let fg_mark = if w.is_foreground { "*" } else { " " };
                 println!(
-                    "0x{:08X} | pid={:<6} | dpi={:<3} ({:<11}) | {:<18} | {:<28} | {}",
+                    "{fg_mark} 0x{:08X} | pid={:<6} | dpi={:<3} ({:<11}) | {:<18} | {:<28} | {}",
                     w.hwnd,
                     w.pid,
                     w.dpi,
@@ -1208,6 +1211,26 @@ mod tests {
                 action: FlightRecordAction::Export,
                 out_path: Some(ref p)
             } if p == "flight.zip"
+        ));
+    }
+
+    #[test]
+    fn cli_foreground_flag_parsing() {
+        let obs = parse_rpc_subcommand("observe", &vec_args(&["--foreground"])).unwrap();
+        assert!(matches!(
+            obs,
+            DaemonRequest::Observe {
+                target: WindowTarget::Foreground,
+                ..
+            }
+        ));
+        let vis = parse_rpc_subcommand("inspect-visual", &vec_args(&["--foreground"])).unwrap();
+        assert!(matches!(
+            vis,
+            DaemonRequest::InspectVisual(InspectVisualRequest {
+                target: WindowTarget::Foreground,
+                ..
+            })
         ));
     }
 }

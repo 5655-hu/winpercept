@@ -800,6 +800,7 @@ fn redact_strips_bidi_and_scrubs_secrets_and_luhn_cards() {
         dpi: 96,
         awareness: "pmv2".into(),
         rect: Rect::default(),
+        is_foreground: false,
     };
     redact_window_summary(&mut ws, true);
     assert_eq!(ws.title, "[REDACTED:SENSITIVE_APP]");
@@ -2377,4 +2378,35 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
         // Standard with exact token -> Allow
         assert!(std_pe.evaluate_channel_op(req, Some(&scope)).is_allowed());
     }
+}
+
+#[test]
+fn window_foreground_compat_and_role_summary_helpers() {
+    use wp_core::pack::summarize_snapshot_roles;
+    use wp_core::protocol::WindowSummary;
+
+    let legacy_json = r#"{"hwnd":10,"pid":2,"process_name":"a.exe","title":"T","class_name":"C","dpi":96,"awareness":"PM_AWARE","rect":{"left":0,"top":0,"right":10,"bottom":10}}"#;
+    let ws: WindowSummary = serde_json::from_str(legacy_json).unwrap();
+    assert!(!ws.is_foreground);
+
+    let fg: WindowTarget = serde_json::from_str(r#""foreground""#).unwrap();
+    assert_eq!(fg, WindowTarget::Foreground);
+    assert_eq!(serde_json::to_string(&fg).unwrap(), r#""foreground""#);
+
+    let mut reg = RefRegistry::new();
+    let mut root = raw_ctrl("window", "App", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
+    root.children.push(raw_ctrl("document", "Input", "", vec![1, 2], true, Rect { left: 0, top: 0, right: 100, bottom: 30 }));
+    root.children.push(raw_ctrl("button", "Send", "", vec![1, 3], true, Rect { left: 100, top: 0, right: 160, bottom: 30 }));
+    root.children.push(raw_ctrl("button", "Attach", "", vec![1, 4], true, Rect { left: 160, top: 0, right: 220, bottom: 30 }));
+    let nodes = fold_and_assign_refs(&root, &mut reg);
+    assert_eq!(summarize_snapshot_roles(&nodes, 3), "button:2, document:1, window:1");
+    let matched = filter_nodes(
+        &nodes,
+        &QueryFilter {
+            role: Some("  Document ".into()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].role, "document");
 }

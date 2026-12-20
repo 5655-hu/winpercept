@@ -39,7 +39,8 @@ use wp_core::identity::RefRegistry;
 use wp_core::journal::{IdempotencyJournal, JournalCheck};
 use wp_core::pack::{
     compute_uia_quality_score, count_raw_nodes, filter_nodes, fold_and_assign_refs,
-    fold_raw_nodes, format_compact_line, pack_compact, sanitize_label, truncate_utf8,
+    fold_raw_nodes, format_compact_line, pack_compact, sanitize_label, summarize_snapshot_roles,
+    truncate_utf8,
 };
 use wp_core::policy::{PolicyEngine, PolicyProfile};
 use wp_core::protocol::{
@@ -366,6 +367,18 @@ impl DaemonEngine {
                         WpError::new(
                             ErrorCode::WindowNotFound,
                             format!("no visible window matched '{needle}'"),
+                        )
+                    })?
+            }
+            Some(WindowTarget::Foreground) => {
+                let wins = self.list_raw_windows()?;
+                wins.into_iter()
+                    .find(|w| w.is_foreground)
+                    .map(|w| w.hwnd)
+                    .ok_or_else(|| {
+                        WpError::new(
+                            ErrorCode::WindowNotFound,
+                            "no visible foreground window found",
                         )
                     })?
             }
@@ -932,6 +945,19 @@ impl DaemonEngine {
         for m in &matches {
             ref_ids.push(m.ref_id.clone());
             text.push_str(&format_compact_line(m));
+        }
+        if matches.is_empty() {
+            if let Some(role) = filter.role.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                let safe_role = sanitize_label(role, 24);
+                let roles = summarize_snapshot_roles(nodes, 6);
+                if roles.is_empty() {
+                    text.push_str("hint: snapshot has no nodes; try inspect_visual\n");
+                } else {
+                    text.push_str(&format!(
+                        "hint: no exact role='{safe_role}' match (available: {roles}); Electron/custom inputs may use document/pane/group/combobox — try name_contains or inspect_visual\n"
+                    ));
+                }
+            }
         }
         DaemonResponse::Query(QueryReceipt {
             snapshot_id: active_id,

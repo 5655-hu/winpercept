@@ -20,7 +20,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "desktop_list",
-            "description": "List visible top-level desktop windows with HWND, PID, process, DPI, and title.",
+            "description": "List visible top-level windows (HWND, PID, process, DPI, fg=1 active, title).",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -35,6 +35,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "hwnd": { "type": "integer", "description": "Exact window HWND (decimal)." },
                     "title_contains": { "type": "string", "description": "Window title or class substring." },
+                    "foreground": { "type": "boolean", "description": "Target the active foreground window." },
                     "max_bytes": { "type": "integer" },
                     "max_nodes": { "type": "integer" },
                     "mode": { "type": "string", "enum": ["full", "diff"] },
@@ -46,7 +47,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "query",
-            "description": "Filter controls in the active snapshot by role, name, or automation_id.",
+            "description": "Filter active snapshot controls; use name_contains if role misses Electron/custom inputs.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -111,6 +112,7 @@ pub fn tool_definitions() -> Value {
                     "condition": { "type": "object", "description": "WaitCondition {kind,...}." },
                     "hwnd": { "type": "integer" },
                     "title_contains": { "type": "string" },
+                    "foreground": { "type": "boolean" },
                     "snapshot_id": { "type": "string" },
                     "timeout_ms": { "type": "integer" }
                 },
@@ -125,6 +127,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "hwnd": { "type": "integer" },
                     "title_contains": { "type": "string" },
+                    "foreground": { "type": "boolean" },
                     "stage": { "type": "string", "enum": ["v1_ocr", "v2_som", "v4_raw"] },
                     "roi": { "type": "object", "description": "{left,top,right,bottom}" },
                     "caller_supports_vision": { "type": "boolean" },
@@ -160,6 +163,14 @@ fn parse_optional_target(args: &Value) -> Result<Option<WindowTarget>, WpError> 
             WpError::new(ErrorCode::InvalidRequest, "'title_contains' must be a string")
         })?;
         return Ok(Some(WindowTarget::TitleContains(t.to_string())));
+    }
+    if let Some(f_val) = args.get("foreground").filter(|v| !v.is_null()) {
+        let fg = f_val.as_bool().ok_or_else(|| {
+            WpError::new(ErrorCode::InvalidRequest, "'foreground' must be a boolean")
+        })?;
+        if fg {
+            return Ok(Some(WindowTarget::Foreground));
+        }
     }
     if let Some(target_val) = args.get("target").filter(|v| !v.is_null()) {
         let parsed: WindowTarget = serde_json::from_value(target_val.clone()).map_err(|e| {
@@ -538,7 +549,7 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
             let target = parse_optional_target(args)?.ok_or_else(|| {
                 WpError::new(
                     ErrorCode::InvalidRequest,
-                    "observe requires either 'hwnd' or 'title_contains'",
+                    "observe requires 'hwnd', 'title_contains', or 'foreground': true",
                 )
             })?;
             let mode = match args.get("mode") {
@@ -619,7 +630,7 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
             let target = parse_optional_target(args)?.ok_or_else(|| {
                 WpError::new(
                     ErrorCode::InvalidRequest,
-                    "inspect_visual requires either 'hwnd' or 'title_contains'",
+                    "inspect_visual requires 'hwnd', 'title_contains', or 'foreground': true",
                 )
             })?;
             let stage = match args.get("stage") {
@@ -811,9 +822,10 @@ where
                         } else {
                             w.process_name.as_str()
                         };
+                        let fg_tag = if w.is_foreground { " fg=1" } else { "" };
                         text.push_str(&format!(
-                            "hwnd={} (0x{:X}) pid={} proc={} dpi={}({}) cls={} \"{}\"\n",
-                            w.hwnd, w.hwnd, w.pid, proc_label, w.dpi, w.awareness, w.class_name, w.title
+                            "hwnd={} (0x{:X}) pid={} proc={} dpi={}({}){} cls={} \"{}\"\n",
+                            w.hwnd, w.hwnd, w.pid, proc_label, w.dpi, w.awareness, fg_tag, w.class_name, w.title
                         ));
                     }
                     Some(json!({
@@ -1323,5 +1335,83 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn mcp_supports_foreground_target_and_desktop_list_marker() {
+        let obs = parse_tool_call("observe", &json!({ "foreground": true })).unwrap();
+        assert!(matches!(
+            obs,
+            DaemonRequest::Observe {
+                target: WindowTarget::Foreground,
+                ..
+            }
+        ));
+        let vis = parse_tool_call("inspect_visual", &json!({ "foreground": true })).unwrap();
+        assert!(matches!(
+            vis,
+            DaemonRequest::InspectVisual(InspectVisualRequest {
+                target: WindowTarget::Foreground,
+                ..
+            })
+        ));
+        let wf = parse_tool_call(
+            "wait_for",
+            &json!({ "foreground": true, "condition": { "kind": "ui_idle" } }),
+        )
+        .unwrap();
+        assert!(matches!(
+            wf,
+            DaemonRequest::WaitFor(WaitForRequest {
+                target: Some(WindowTarget::Foreground),
+                ..
+            })
+        ));
+        assert_eq!(
+            parse_tool_call("observe", &json!({ "foreground": "yes" }))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+        assert_eq!(
+            parse_tool_call("observe", &json!({ "foreground": false }))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
+
+        let dl = handle_jsonrpc(
+            r#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"desktop_list","arguments":{}}}"#,
+            |_| {
+                Ok(DaemonResponse::DesktopList(vec![
+                    wp_core::protocol::WindowSummary {
+                        hwnd: 100,
+                        pid: 1,
+                        process_name: "bg.exe".into(),
+                        title: "Bg".into(),
+                        class_name: "Win".into(),
+                        dpi: 96,
+                        awareness: "PM_AWARE".into(),
+                        rect: Rect::default(),
+                        is_foreground: false,
+                    },
+                    wp_core::protocol::WindowSummary {
+                        hwnd: 200,
+                        pid: 2,
+                        process_name: "fg.exe".into(),
+                        title: "Active".into(),
+                        class_name: "Win".into(),
+                        dpi: 144,
+                        awareness: "PM_AWARE".into(),
+                        rect: Rect::default(),
+                        is_foreground: true,
+                    },
+                ]))
+            },
+        )
+        .unwrap();
+        let text = dl["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("proc=bg.exe dpi=96(PM_AWARE) cls="));
+        assert!(text.contains("proc=fg.exe dpi=144(PM_AWARE) fg=1 cls="));
     }
 }
