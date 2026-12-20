@@ -426,8 +426,23 @@ pub(crate) fn write_pipe_all(pipe: HANDLE, mut data: &[u8]) -> Result<(), WpErro
     Ok(())
 }
 
+/// Non-spawning probe querying an already-running `wp-daemon` on `pipe_name`.
+pub fn probe_daemon_status(pipe_name: &str) -> Result<SessionStatus, WpError> {
+    let req = DaemonRequest::SessionControl {
+        action: SessionAction::Status,
+    };
+    match send_with_busy_retry(pipe_name, &req, 2, 250)? {
+        DaemonResponse::SessionStatus(st) => Ok(st),
+        DaemonResponse::Error(e) => Err(e),
+        _ => Err(WpError::new(
+            ErrorCode::InternalError,
+            "unexpected response to daemon status probe",
+        )),
+    }
+}
+
 /// Send one `DaemonRequest` over the Named Pipe, retrying `ERROR_PIPE_BUSY` (`WaitNamedPipeW`)
-/// up to 3 attempts before auto-spawning `wp-daemon`.
+/// up to 3 attempts before auto-spawning `wp-daemon` (surfacing early daemon exit stderr immediately).
 pub fn call_or_spawn_daemon(pipe_name: &str, req: &DaemonRequest) -> Result<DaemonResponse, WpError> {
     if let Ok(resp) = send_with_busy_retry(pipe_name, req, 3, 1000) {
         return Ok(resp);
@@ -439,14 +454,31 @@ pub fn call_or_spawn_daemon(pipe_name: &str, req: &DaemonRequest) -> Result<Daem
             format!("failed to locate current_exe for daemon spawn: {e}"),
         )
     })?;
-    Command::new(exe)
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let err_log_path = std::env::temp_dir().join(format!(
+        "wp-daemon-spawn-{}-{nonce}.err",
+        std::process::id()
+    ));
+    let stderr_stdio = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&err_log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+
+    let mut child = Command::new(exe)
         .args(["daemon", "--pipe", pipe_name])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr_stdio)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| {
+            let _ = std::fs::remove_file(&err_log_path);
             WpError::new(
                 ErrorCode::InternalError,
                 format!("failed to spawn wp-daemon: {e}"),
@@ -457,10 +489,29 @@ pub fn call_or_spawn_daemon(pipe_name: &str, req: &DaemonRequest) -> Result<Daem
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(60));
         if let Ok(resp) = send_with_busy_retry(pipe_name, req, 2, 250) {
+            let _ = std::fs::remove_file(&err_log_path);
             return Ok(resp);
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            // One last probe in case a sibling daemon won the pipe race.
+            if let Ok(resp) = send_with_busy_retry(pipe_name, req, 2, 250) {
+                let _ = std::fs::remove_file(&err_log_path);
+                return Ok(resp);
+            }
+            let raw_err = std::fs::read_to_string(&err_log_path).unwrap_or_default();
+            let _ = std::fs::remove_file(&err_log_path);
+            let trimmed = wp_core::redact::scrub_secrets(raw_err.trim());
+            let snippet = wp_core::pack::truncate_utf8(&trimmed, 1024);
+            let msg = if snippet.is_empty() {
+                format!("wp-daemon exited early ({status}) before serving {pipe_name}")
+            } else {
+                format!("wp-daemon exited early ({status}) before serving {pipe_name}: {snippet}")
+            };
+            return Err(WpError::new(ErrorCode::InternalError, msg));
         }
     }
 
+    let _ = std::fs::remove_file(&err_log_path);
     Err(WpError::new(
         ErrorCode::WorkerTimeout,
         format!("timed out connecting to wp-daemon at {pipe_name}"),

@@ -9,7 +9,7 @@ pub mod takeover_win32;
 mod tests;
 
 pub use ipc::{
-    call_or_spawn_daemon, default_journal_path, default_pipe_name,
+    call_or_spawn_daemon, default_journal_path, default_pipe_name, probe_daemon_status,
     run_daemon_server_with_options, DaemonRunOptions,
 };
 

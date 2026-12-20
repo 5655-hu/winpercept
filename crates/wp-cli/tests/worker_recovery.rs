@@ -259,3 +259,106 @@ fn real_daemon_recovers_killed_worker_mode_child_and_serves_desktop_list() {
         let _ = c.wait();
     }
 }
+
+#[test]
+fn doctor_json_diagnoses_corrupt_journal_and_quarantines_with_confirmation() {
+    let bin = env!("CARGO_BIN_EXE_winpercept");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_dir = std::env::temp_dir().join(format!("wp_doc_test_{}-{}", std::process::id(), nonce));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let _dir_guard = TempDirGuard(temp_dir.clone());
+    let pipe_name = format!(r"\\.\pipe\winpercept-doc-test-{}-{}", std::process::id(), nonce);
+    let journal_path = temp_dir.join("journal.db");
+    let wal_path = temp_dir.join("journal.db-wal");
+    std::fs::write(&journal_path, b"CORRUPT_HEADER_BYTES_0123456789").unwrap();
+    std::fs::write(&wal_path, b"STALE_WAL").unwrap();
+
+    // 1. doctor --json diagnoses corrupt journal independently without hanging.
+    let doc = Command::new(bin)
+        .args([
+            "--pipe",
+            &pipe_name,
+            "doctor",
+            "--journal",
+            &journal_path.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("run doctor --json");
+    assert_eq!(doc.status.code(), Some(1));
+    let val: serde_json::Value = serde_json::from_slice(&doc.stdout).expect("valid doctor json");
+    assert_eq!(val["ok"], false);
+    assert!(val["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "sqlite_header" && c["status"] == "fail"));
+
+    // 2. --quarantine-journal without --yes refuses fail-closed (exit 2).
+    let ref_out = Command::new(bin)
+        .args([
+            "doctor",
+            "--quarantine-journal",
+            "--journal",
+            &journal_path.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("run doctor quarantine without --yes");
+    assert_eq!(ref_out.status.code(), Some(2));
+    assert!(journal_path.exists());
+
+    // 3. --quarantine-journal --yes backs up db + wal cleanly; doctor then passes.
+    let q_out = Command::new(bin)
+        .args([
+            "doctor",
+            "--quarantine-journal",
+            "--journal",
+            &journal_path.to_string_lossy(),
+            "--yes",
+            "--json",
+        ])
+        .output()
+        .expect("run doctor quarantine with --yes");
+    assert_eq!(q_out.status.code(), Some(0));
+    let qval: serde_json::Value = serde_json::from_slice(&q_out.stdout).expect("valid quarantine json");
+    assert_eq!(qval["ok"], true);
+    assert_eq!(qval["moved_files"].as_array().unwrap().len(), 2);
+    assert!(!journal_path.exists() && !wal_path.exists());
+
+    let doc_ok = Command::new(bin)
+        .args([
+            "--pipe",
+            &pipe_name,
+            "doctor",
+            "--journal",
+            &journal_path.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("run doctor after quarantine");
+    assert_eq!(doc_ok.status.code(), Some(0));
+    let ok_val: serde_json::Value = serde_json::from_slice(&doc_ok.stdout).expect("valid ok json");
+    assert_eq!(ok_val["ok"], true);
+
+    // 4. daemon with directory journal exits immediately with stage/sidecar details on stderr.
+    let dir_j = temp_dir.join("dir_journal");
+    std::fs::create_dir_all(&dir_j).unwrap();
+    let d_fail = Command::new(bin)
+        .args([
+            "--pipe",
+            &pipe_name,
+            "daemon",
+            "--journal",
+            &dir_j.to_string_lossy(),
+        ])
+        .output()
+        .expect("run daemon with dir journal");
+    assert_eq!(d_fail.status.code(), Some(1));
+    let err_txt = String::from_utf8_lossy(&d_fail.stderr);
+    assert!(err_txt.contains("stage=create_dir"));
+    assert!(err_txt.contains("sidecars=["));
+}
