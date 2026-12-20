@@ -2410,3 +2410,62 @@ fn window_foreground_compat_and_role_summary_helpers() {
     assert_eq!(matched.len(), 1);
     assert_eq!(matched[0].role, "document");
 }
+
+#[test]
+fn journal_diagnostics_error_context_and_quarantine() {
+    use wp_core::journal::{diagnose_journal, quarantine_journal, IdempotencyJournal};
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("wp_jtest_{}_{nonce}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+
+    // 1. Directory passed as journal path fails with stage/path context.
+    let dir_as_db = base.join("dir_db");
+    std::fs::create_dir_all(&dir_as_db).unwrap();
+    let err = IdempotencyJournal::open(&dir_as_db).err().expect("dir must fail");
+    assert!(err.message.contains("stage=create_dir"));
+    assert!(err.message.contains("dir_db"));
+    assert!(err.details.as_deref().unwrap_or("").contains("sidecars=["));
+    let ddiag = diagnose_journal(&dir_as_db, true);
+    assert!(!ddiag.ok);
+    assert!(ddiag.checks.iter().any(|c| c.name == "journal_files" && c.status == "fail"));
+
+    // 2. Corrupt header detected by diagnose_journal and open error includes sqlite code.
+    let corrupt_db = base.join("corrupt.db");
+    std::fs::write(&corrupt_db, b"NOT_A_VALID_SQLITE_HEADER_123456").unwrap();
+    let cdiag = diagnose_journal(&corrupt_db, false);
+    assert!(!cdiag.ok);
+    assert!(cdiag.checks.iter().any(|c| c.name == "sqlite_header" && c.status == "fail"));
+    let cerr = IdempotencyJournal::open(&corrupt_db).err().expect("corrupt db must fail");
+    assert!(cerr.message.contains("sqlite_code="));
+    assert!(cerr.message.contains("corrupt.db"));
+
+    // 3. Quarantine moves db + wal + shm atomically without deleting bytes, enabling clean reopen.
+    let q_db = base.join("quarantine.db");
+    let q_wal = base.join("quarantine.db-wal");
+    let q_shm = base.join("quarantine.db-shm");
+    std::fs::write(&q_db, b"DB_BYTES_1234567").unwrap();
+    std::fs::write(&q_wal, b"WAL_BYTES").unwrap();
+    std::fs::write(&q_shm, b"SHM_BYTES").unwrap();
+    let qrep = quarantine_journal(&q_db).unwrap();
+    assert!(qrep.ok);
+    assert_eq!(qrep.moved_files.len(), 3);
+    assert!(!q_db.exists() && !q_wal.exists() && !q_shm.exists());
+    let bdir = std::path::PathBuf::from(qrep.backup_dir.unwrap());
+    assert_eq!(std::fs::read(bdir.join("quarantine.db")).unwrap(), b"DB_BYTES_1234567");
+    assert_eq!(std::fs::read(bdir.join("quarantine.db-wal")).unwrap(), b"WAL_BYTES");
+    assert_eq!(std::fs::read(bdir.join("quarantine.db-shm")).unwrap(), b"SHM_BYTES");
+
+    let fresh = IdempotencyJournal::open(&q_db).unwrap();
+    assert_eq!(fresh.count(), 0);
+    drop(fresh);
+    let hdiag = diagnose_journal(&q_db, true);
+    assert!(hdiag.ok);
+    assert!(hdiag.checks.iter().any(|c| c.name == "wal_mode_probe" && c.status == "ok"));
+    assert!(hdiag.checks.iter().any(|c| c.name == "sqlite_quick_check" && c.status == "ok"));
+
+    let _ = std::fs::remove_dir_all(&base);
+}

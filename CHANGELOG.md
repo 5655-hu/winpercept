@@ -6,6 +6,12 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Staged SQLite Journal Diagnostics, Layered `doctor` & Safe Quarantine (`WP-016`/`WP-017`/`WP-019`, `wp-core`, `wp-cli`)**:
+  - Split `IdempotencyJournal::open`/`init` into separate stages (`create_dir`, `open`, `pragma_busy_timeout`, `pragma_journal_mode_wal`, `pragma_synchronous`, `create_schema`), attaching absolute path, SQLite primary/extended codes, OS error, sidecar metadata (`db`/`wal`/`shm`), and actionable hints; daemon fatal output now prints `details` too.
+  - Added read-only `diagnose_journal` (directory writability, sidecar state, 16-byte SQLite header check, non-mutating read-only `PRAGMA quick_check(1)` with orphaned-WAL temp-copy fallback to avoid creating `-shm`, and temp WAL probe) plus `quarantine_journal` (atomic rename into timestamped `journal-backup-<ms>` directory, never permanently deletes).
+  - Upgraded `winpercept doctor` to run layered storage, disk-space (`GetDiskFreeSpaceExW`), and non-spawning pipe probes (`--json` outputs structured `checks` array without extra text), plus `winpercept doctor --quarantine-journal [--journal <PATH>] --yes` (fail-closed without `--yes`, refuses while default daemon is live).
+  - Updated `call_or_spawn_daemon` to capture spawned daemon stderr into a temp file and surface early fatal exits immediately instead of returning `WorkerTimeout` after 2.5s.
+  - Allowed `--pipe <NAME>` before the subcommand as well as after (`WP-019`).
 - **Foreground Window Marker (`WP-004`, `wp-core`, `wp-cli`, `sdks/python/`)**: Added backward-compatible `WindowSummary.is_foreground` (`#[serde(default)]`, computed via `GetForegroundWindow` + `GetAncestor(GA_ROOT)`), rendered as `fg=1` in MCP `desktop_list`, `*` in CLI `desktop-list`, and `is_foreground: bool = False` in the Python SDK.
 - **Direct Foreground Targeting (`WP-002`, `wp-core`, `wp-cli`)**: Added `WindowTarget::Foreground` (`foreground: true` in MCP `observe` / `inspect_visual` / `wait_for`, `--foreground` in CLI) while keeping empty `observe({})` fail-closed with `INVALID_REQUEST`.
 - **Electron/Custom Input Query Hint (`WP-003`, `wp-core`, `wp-cli`)**: Trimmed whitespace in `filter_nodes` role matching and added `summarize_snapshot_roles` so `query` returns a compact role summary hint when an exact `role` query yields `0` matches (without altering container quality scoring).

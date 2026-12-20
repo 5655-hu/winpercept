@@ -49,7 +49,8 @@ USAGE:
   winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
   winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud] [--allow-read-root DIR] [--allow-clipboard-read]
   winpercept mcp [--pipe NAME]
-  winpercept doctor [--pipe NAME]
+  winpercept doctor [--pipe NAME] [--journal PATH] [--quarantine-journal [--yes]] [--json]
+Global: --pipe <NAME> may be placed before or after the subcommand.
 ",
         env!("CARGO_PKG_VERSION")
     );
@@ -770,6 +771,237 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
     }
 }
 
+fn parse_cli_entry<'a>(
+    args: &'a [String],
+) -> Result<(Option<&'a str>, &'a str, &'a [String]), String> {
+    let mut i = 1usize;
+    let mut leading_pipe: Option<&'a str> = None;
+    while i < args.len() && args[i] == "--pipe" {
+        let val = args
+            .get(i + 1)
+            .ok_or_else(|| "missing value after --pipe".to_string())?;
+        leading_pipe = Some(val.as_str());
+        i += 2;
+    }
+    let sub = args
+        .get(i)
+        .ok_or_else(|| "missing subcommand after global options".to_string())?;
+    Ok((leading_pipe, sub.as_str(), &args[i + 1..]))
+}
+
+fn query_free_disk_bytes(path: &std::path::Path) -> Option<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut target = if path.is_dir() {
+        path
+    } else {
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."))
+    };
+    while !target.exists() {
+        match target.parent() {
+            Some(p) if !p.as_os_str().is_empty() => target = p,
+            _ => return None,
+        }
+    }
+    let wide = HSTRING::from(target.as_os_str());
+    let mut free_avail = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(&wide, Some(&mut free_avail), None, None).ok()?;
+    }
+    Some(free_avail)
+}
+
+fn same_win_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+fn run_doctor(pipe_name: &str, rest: &[String], as_json: bool) -> i32 {
+    use wp_core::journal::{
+        describe_journal_files, diagnose_journal, quarantine_journal, DiagnosticCheck,
+    };
+
+    let journal_path = flag_val(rest, "--journal")
+        .map(PathBuf::from)
+        .unwrap_or_else(daemon::default_journal_path);
+    let wants_quarantine = has_flag(rest, "--quarantine-journal");
+    let confirmed = has_flag(rest, "--yes");
+
+    if wants_quarantine {
+        if !confirmed {
+            let files: Vec<_> = describe_journal_files(&journal_path)
+                .into_iter()
+                .filter(|f| f.exists)
+                .map(|f| f.path)
+                .collect();
+            let payload = serde_json::json!({
+                "ok": false,
+                "quarantine_required_confirmation": true,
+                "journal": journal_path.display().to_string(),
+                "files_to_move": files,
+                "message": "refusing to quarantine journal without --yes; old idempotency_key replay history will be preserved in backup dir and will NOT migrate",
+                "command": format!("winpercept doctor --quarantine-journal --journal \"{}\" --yes", journal_path.display()),
+            });
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+            } else {
+                eprintln!("[refused] pass --yes to back up and quarantine journal files:");
+                for f in &files {
+                    eprintln!("  - {f}");
+                }
+                eprintln!("note: old idempotency_key replay history will NOT migrate to the new journal.");
+                eprintln!(
+                    "run: winpercept doctor --quarantine-journal --journal \"{}\" --yes",
+                    journal_path.display()
+                );
+            }
+            return 2;
+        }
+        if same_win_path(&journal_path, &daemon::default_journal_path())
+            && daemon::probe_daemon_status(pipe_name).is_ok()
+        {
+            let msg = format!(
+                "daemon is currently running on {pipe_name}; stop it first with 'winpercept session-control shutdown --pipe \"{pipe_name}\"' before quarantining the default journal"
+            );
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({ "ok": false, "error": msg }))
+                        .unwrap_or_default()
+                );
+            } else {
+                eprintln!("[error] {msg}");
+            }
+            return 1;
+        }
+        return match quarantine_journal(&journal_path) {
+            Ok(report) => {
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                } else {
+                    println!("quarantine ok={}", report.ok);
+                    if let Some(dir) = report.backup_dir {
+                        println!("backup_dir: {dir}");
+                    }
+                    for m in report.moved_files {
+                        println!("  moved: {m}");
+                    }
+                    println!("note: {}", report.note);
+                }
+                0
+            }
+            Err(e) => {
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&e).unwrap_or_default());
+                } else {
+                    eprintln!("[error] {e}");
+                    if let Some(d) = e.details {
+                        eprintln!("[details] {d}");
+                    }
+                }
+                1
+            }
+        };
+    }
+
+    let jdiag = diagnose_journal(&journal_path, true);
+    let mut checks = Vec::new();
+    let exe_str = env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "unknown".into());
+    checks.push(DiagnosticCheck::ok(
+        "binary",
+        format!("winpercept v{} ({exe_str})", env!("CARGO_PKG_VERSION")),
+    ));
+    checks.extend(jdiag.checks.clone());
+
+    if let Some(free_bytes) = query_free_disk_bytes(&journal_path) {
+        let free_mb = free_bytes / (1024 * 1024);
+        if free_bytes < 5 * 1024 * 1024 {
+            checks.push(DiagnosticCheck::fail(
+                "disk_space",
+                format!("critically low free disk space: {free_mb} MiB"),
+                "free disk space or move journal via --journal <PATH>",
+            ));
+        } else if free_bytes < 50 * 1024 * 1024 {
+            checks.push(DiagnosticCheck::warn(
+                "disk_space",
+                format!("low free disk space: {free_mb} MiB"),
+                "consider freeing space for SQLite WAL growth",
+            ));
+        } else {
+            checks.push(DiagnosticCheck::ok(
+                "disk_space",
+                format!("{free_mb} MiB free"),
+            ));
+        }
+    }
+
+    let daemon_status = match daemon::probe_daemon_status(pipe_name) {
+        Ok(st) => {
+            checks.push(DiagnosticCheck::ok(
+                "daemon_pipe",
+                format!(
+                    "connected to {pipe_name} (daemon_pid={} worker_pid={:?} profile={})",
+                    st.daemon_pid, st.worker_pid, st.policy_profile
+                ),
+            ));
+            Some(st)
+        }
+        Err(e) => {
+            let storage_failed = checks.iter().any(|c| c.status == "fail");
+            if storage_failed {
+                checks.push(DiagnosticCheck::fail(
+                    "daemon_pipe",
+                    format!("daemon not reachable at {pipe_name}: {}", e.message),
+                    "fix failing storage/disk checks above before starting daemon",
+                ));
+            } else {
+                checks.push(DiagnosticCheck::warn(
+                    "daemon_pipe",
+                    format!("no active daemon at {pipe_name} ({})", e.message),
+                    "normal if idle; next command or 'winpercept daemon' will start it",
+                ));
+            }
+            None
+        }
+    };
+
+    let ok = checks.iter().all(|c| c.status != "fail");
+    let report = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "pipe": pipe_name,
+        "journal": jdiag.path,
+        "ok": ok,
+        "files": jdiag.files,
+        "checks": checks,
+        "daemon_status": daemon_status,
+    });
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+    } else {
+        println!("winpercept v{}", env!("CARGO_PKG_VERSION"));
+        println!("pipe   : {pipe_name}");
+        println!("journal: {}", jdiag.path);
+        for c in &checks {
+            let tag = match c.status.as_str() {
+                "ok" => "OK",
+                "warn" => "WARN",
+                _ => "FAIL",
+            };
+            println!("[{tag}] {}: {}", c.name, c.message);
+            if let Some(ref h) = c.hint {
+                println!("      hint: {h}");
+            }
+        }
+    }
+
+    if ok { 0 } else { 1 }
+}
+
 fn main() {
     win::init_process_dpi();
 
@@ -787,9 +1019,16 @@ fn main() {
         return;
     }
 
-    let sub = args[1].as_str();
-    let rest = &args[2..];
+    let (leading_pipe, sub, rest) = match parse_cli_entry(&args) {
+        Ok(parsed) => parsed,
+        Err(msg) => {
+            eprintln!("[error] {msg}");
+            print_help();
+            std::process::exit(2);
+        }
+    };
     let pipe_name = flag_val(rest, "--pipe")
+        .or(leading_pipe)
         .map(|s| s.to_string())
         .unwrap_or_else(daemon::default_pipe_name);
     let as_json = has_flag(rest, "--json");
@@ -813,6 +1052,9 @@ fn main() {
                 daemon::run_daemon_server_with_options(&pipe_name, journal_path, idle_secs, opts)
             {
                 eprintln!("[fatal] daemon exited with error: {e}");
+                if let Some(ref d) = e.details {
+                    eprintln!("[fatal] details: {d}");
+                }
                 std::process::exit(1);
             }
         }
@@ -823,21 +1065,7 @@ fn main() {
             }
         }
         "doctor" => {
-            println!("winpercept v{}", env!("CARGO_PKG_VERSION"));
-            println!("pipe   : {pipe_name}");
-            println!("journal: {}", daemon::default_journal_path().display());
-            match daemon::call_or_spawn_daemon(
-                &pipe_name,
-                &DaemonRequest::SessionControl {
-                    action: SessionAction::Status,
-                },
-            ) {
-                Ok(resp) => std::process::exit(emit_response(&resp, as_json)),
-                Err(e) => {
-                    eprintln!("[error] doctor failed: {e}");
-                    std::process::exit(1);
-                }
-            }
+            std::process::exit(run_doctor(&pipe_name, rest, as_json));
         }
         "desktop-list"
         | "observe"
@@ -1232,5 +1460,17 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn cli_accepts_global_pipe_before_subcommand() {
+        let args = vec_args(&["winpercept.exe", "--pipe", r"\\.\pipe\wp-a", "observe", "--foreground"]);
+        let (lead, sub, rest) = parse_cli_entry(&args).unwrap();
+        assert_eq!(lead, Some(r"\\.\pipe\wp-a"));
+        assert_eq!(sub, "observe");
+        assert_eq!(rest, &vec_args(&["--foreground"])[..]);
+
+        let bad = vec_args(&["winpercept.exe", "--pipe"]);
+        assert!(parse_cli_entry(&bad).is_err());
     }
 }
