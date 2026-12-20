@@ -254,7 +254,11 @@ pub fn pack_compact(header: &str, nodes: &[FlatNode], config: &BudgetConfig) -> 
 
 /// Filter nodes on demand for the `query` tool without re-sending the whole tree.
 pub fn filter_nodes<'a>(nodes: &'a [FlatNode], filter: &QueryFilter) -> Vec<&'a FlatNode> {
-    let role_needle = filter.role.as_deref().map(|r| r.to_lowercase());
+    let role_needle = filter
+        .role
+        .as_deref()
+        .map(|r| r.trim().to_lowercase())
+        .filter(|r| !r.is_empty());
     let name_needle = filter.name_contains.as_deref().map(|n| n.to_lowercase());
     let aid_needle = filter.automation_id.as_deref().map(|a| a.to_lowercase());
     let limit = filter.limit.unwrap_or(20).max(1);
@@ -284,6 +288,25 @@ pub fn filter_nodes<'a>(nodes: &'a [FlatNode], filter: &QueryFilter) -> Vec<&'a 
         })
         .take(limit)
         .collect()
+}
+
+/// Summarize the top distinct roles in a snapshot (sorted by count desc, role asc).
+pub fn summarize_snapshot_roles(nodes: &[FlatNode], max_roles: usize) -> String {
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for n in nodes {
+        let key = n.role.trim().to_lowercase();
+        if !key.is_empty() {
+            *counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    let mut pairs: Vec<(String, usize)> = counts.into_iter().collect();
+    pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    pairs
+        .into_iter()
+        .take(max_roles)
+        .map(|(role, count)| format!("{role}:{count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn format_compact_line(n: &FlatNode) -> String {

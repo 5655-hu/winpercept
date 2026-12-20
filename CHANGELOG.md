@@ -3,6 +3,14 @@
 All notable changes to **WinPercept** are documented in this file.
 WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles into a single native Windows binary (`winpercept.exe`) plus a zero-dependency Python Named-Pipe SDK (`sdks/python/`).
 
+## [Unreleased]
+
+### Changed & Fixed
+- **Foreground Window Marker (`WP-004`, `wp-core`, `wp-cli`, `sdks/python/`)**: Added backward-compatible `WindowSummary.is_foreground` (`#[serde(default)]`, computed via `GetForegroundWindow` + `GetAncestor(GA_ROOT)`), rendered as `fg=1` in MCP `desktop_list`, `*` in CLI `desktop-list`, and `is_foreground: bool = False` in the Python SDK.
+- **Direct Foreground Targeting (`WP-002`, `wp-core`, `wp-cli`)**: Added `WindowTarget::Foreground` (`foreground: true` in MCP `observe` / `inspect_visual` / `wait_for`, `--foreground` in CLI) while keeping empty `observe({})` fail-closed with `INVALID_REQUEST`.
+- **Electron/Custom Input Query Hint (`WP-003`, `wp-core`, `wp-cli`)**: Trimmed whitespace in `filter_nodes` role matching and added `summarize_snapshot_roles` so `query` returns a compact role summary hint when an exact `role` query yields `0` matches (without altering container quality scoring).
+- **Docs Alignment (`WP-008`)**: Updated `README.md`, `README.zh-CN.md`, and `sdks/python/README.md` with current verified test counts (`108/108` Rust, `6/6` Python SDK).
+
 ## [1.1.1] - 2026-12-19
 
 ### Security & Hardening

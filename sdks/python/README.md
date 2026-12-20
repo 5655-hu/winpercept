@@ -57,7 +57,7 @@ if __name__ == "__main__":
 
 ## Running Tests
 
-Verified `5/5` tests passing (`0.770s`) against `winpercept.exe v1.0.0`:
+Verified `6/6` tests passing (`0.707s`) against `winpercept.exe v1.1.1`:
 
 ```powershell
 uv run python -m unittest discover -s sdks/python/tests -v

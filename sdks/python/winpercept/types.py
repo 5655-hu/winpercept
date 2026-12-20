@@ -113,6 +113,7 @@ class WindowSummary:
     dpi: int
     awareness: str
     rect: Rect
+    is_foreground: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> WindowSummary:
@@ -125,6 +126,7 @@ class WindowSummary:
             dpi=int(data.get("dpi", 96)),
             awareness=str(data.get("awareness", "")),
             rect=Rect.from_dict(data["rect"]),
+            is_foreground=bool(data.get("is_foreground", False)),
         )
 
 

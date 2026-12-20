@@ -76,6 +76,9 @@ impl WorkerClient for MockWorker {
                         .iter()
                         .find(|w| w.title.to_lowercase().contains(&s.to_lowercase()))
                         .cloned(),
+                    WindowTarget::Foreground => {
+                        st.windows.iter().find(|w| w.is_foreground).cloned()
+                    }
                 };
                 match win {
                     Some(window) => WorkerResponse::WindowTree {
@@ -313,6 +316,7 @@ fn sample_state() -> Arc<Mutex<MockState>> {
                 dpi: 96,
                 awareness: "PM_AWARE".into(),
                 rect: Rect { left: 0, top: 0, right: 800, bottom: 600 },
+                is_foreground: true,
             },
             WindowSummary {
                 hwnd: 0x200,
@@ -323,6 +327,7 @@ fn sample_state() -> Arc<Mutex<MockState>> {
                 dpi: 96,
                 awareness: "PM_AWARE".into(),
                 rect: Rect { left: 0, top: 0, right: 600, bottom: 400 },
+                is_foreground: false,
             },
         ],
         tree: root,
@@ -1277,6 +1282,7 @@ fn daemon_inspect_visual_propagates_policy_and_privacy_errors_on_uncached_hwnd()
                 right: 600,
                 bottom: 400,
             },
+            is_foreground: false,
         });
         g.windows.push(WindowSummary {
             hwnd: 0x400,
@@ -1292,6 +1298,7 @@ fn daemon_inspect_visual_propagates_policy_and_privacy_errors_on_uncached_hwnd()
                 right: 600,
                 bottom: 400,
             },
+            is_foreground: false,
         });
     }
     let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
@@ -1325,4 +1332,41 @@ fn daemon_inspect_visual_propagates_policy_and_privacy_errors_on_uncached_hwnd()
     };
     assert_eq!(priv_err.code, ErrorCode::PrivacyAppBlocked);
     assert_eq!(st.lock().unwrap().capture_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn daemon_observe_foreground_and_query_zero_role_hint() {
+    let st = sample_state();
+    {
+        let mut g = st.lock().unwrap();
+        g.tree.children.retain(|n| n.role != "edit");
+        g.tree.children.push(raw_node("document", "Chat input", "", vec![1, 5], false));
+    }
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+
+    let DaemonResponse::Observe(obs) = eng.handle(DaemonRequest::Observe {
+        target: WindowTarget::Foreground,
+        max_bytes: None,
+        max_nodes: None,
+        mode: ObserveMode::Full,
+    }) else {
+        panic!("expected Observe for foreground window");
+    };
+    assert_eq!(obs.window.hwnd, 0x100);
+    assert!(obs.window.is_foreground);
+
+    // Unmatched role="Edit" emits a compact hint naming available roles.
+    let DaemonResponse::Query(q) = eng.handle(DaemonRequest::Query {
+        snapshot_id: Some(obs.snapshot_id.clone()),
+        filter: wp_core::protocol::QueryFilter {
+            role: Some("Edit".into()),
+            ..Default::default()
+        },
+    }) else {
+        panic!("expected Query receipt");
+    };
+    assert_eq!(q.total_matches, 0);
+    assert!(q.compact_text.contains("no exact role='Edit' match"));
+    assert!(q.compact_text.contains("document:1"));
+    assert!(q.compact_text.contains("name_contains"));
 }

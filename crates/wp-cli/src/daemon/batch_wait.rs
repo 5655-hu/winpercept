@@ -40,6 +40,7 @@ fn match_window_target(win: &WindowSummary, target: &WindowTarget) -> bool {
             let n = needle.to_lowercase();
             win.title.to_lowercase().contains(&n) || win.class_name.to_lowercase().contains(&n)
         }
+        WindowTarget::Foreground => win.is_foreground,
     }
 }
 

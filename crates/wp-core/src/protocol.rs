@@ -86,6 +86,8 @@ pub struct WindowSummary {
     pub dpi: u32,
     pub awareness: String,
     pub rect: Rect,
+    #[serde(default)]
+    pub is_foreground: bool,
 }
 
 /// Raw UIA tree node produced by a Windows worker and passed across the `WorkerResponse` boundary.
@@ -201,6 +203,7 @@ pub struct UiEventRecord {
 pub enum WindowTarget {
     Hwnd(u64),
     TitleContains(String),
+    Foreground,
 }
 
 /// Phase 3 routing channel identifier.
