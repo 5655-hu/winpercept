@@ -835,6 +835,10 @@ pub struct SessionStatus {
     pub takeover_reason: Option<String>,
     #[serde(default)]
     pub takeover_events_count: u64,
+    #[serde(default)]
+    pub takeover_episode_count: u64,
+    #[serde(default)]
+    pub takeover_events_in_episode: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_freeze_latency_ms: Option<f64>,
     #[serde(default)]

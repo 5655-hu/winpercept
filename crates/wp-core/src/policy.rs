@@ -273,8 +273,16 @@ impl PolicyEngine {
             ));
         }
 
-        let target_destructive = bound.is_destructive
-            || self.is_destructive(&bound.fingerprint.name, &bound.fingerprint.automation_id);
+        // Pure selection/display items (e.g. Explorer file listitem "delete-me") should not
+        // require destructive consent merely to select or focus. Double-click (open/execute),
+        // toggle, set_value, and all command/button/menu/custom/unknown roles remain gated.
+        let selection_only_item = matches!(
+            bound.fingerprint.role.as_str(),
+            "listitem" | "treeitem" | "dataitem" | "tabitem" | "text"
+        ) && matches!(action, ActionKind::Click | ActionKind::Focus);
+        let target_destructive = !selection_only_item
+            && (bound.is_destructive
+                || self.is_destructive(&bound.fingerprint.name, &bound.fingerprint.automation_id));
         let tier = self.classify_action(process_name, title, target_destructive);
 
         if tier == RiskTier::BlockedAuthSecurity && self.profile != PolicyProfile::VmSandbox {

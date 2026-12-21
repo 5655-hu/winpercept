@@ -1306,8 +1306,24 @@ pub fn execute_action(
     if !settle.events.is_empty() {
         signals.push(format!("uia_events:{}", settle.events.len()));
     }
-    if !post_state.accessible && !settle.events.is_empty() {
+    let window_closed = unsafe {
+        !windows::Win32::UI::WindowsAndMessaging::IsWindow(HWND(hwnd_raw as usize as *mut _))
+            .as_bool()
+    };
+    if window_closed {
+        signals.push("window_closed".into());
+        has_direct_readback_signal = true;
+    } else if !post_state.accessible && (!settle.events.is_empty() || channel == "uia_invoke") {
         signals.push("element_closed_or_navigated".into());
+    }
+    if detail == "ValuePattern::SetValue immediate_readback_match=false"
+        && signals
+            .iter()
+            .any(|s| s == "element_closed_or_navigated" || s == "window_closed")
+    {
+        detail =
+            "ValuePattern::SetValue submitted (element closed/navigated before immediate readback)"
+                .to_string();
     }
 
     let (verified, confidence) = if let Some(cond) = expect {

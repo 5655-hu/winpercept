@@ -140,6 +140,8 @@ pub struct TakeoverCore {
     pub frozen: bool,
     pub reason: Option<TakeoverReason>,
     pub events_count: u64,
+    pub episode_count: u64,
+    pub events_in_episode: u64,
     pub last_freeze_latency_ms: Option<f64>,
     pub mouse_window: SlidingMouseWindow,
     pub ctrl_down: bool,
@@ -152,6 +154,8 @@ impl TakeoverCore {
             frozen: false,
             reason: None,
             events_count: 0,
+            episode_count: 0,
+            events_in_episode: 0,
             last_freeze_latency_ms: None,
             mouse_window: SlidingMouseWindow::new(window_ms, threshold_units),
             ctrl_down: false,
@@ -170,6 +174,10 @@ impl TakeoverCore {
             self.reason = Some(reason);
         }
         self.events_count += 1;
+        if !was_frozen {
+            self.episode_count += 1;
+        }
+        self.events_in_episode += 1;
         !was_frozen
     }
 
@@ -180,6 +188,7 @@ impl TakeoverCore {
     pub fn resume(&mut self) {
         self.frozen = false;
         self.reason = None;
+        self.events_in_episode = 0;
         self.ctrl_down = false;
         self.alt_down = false;
         self.mouse_window.reset();

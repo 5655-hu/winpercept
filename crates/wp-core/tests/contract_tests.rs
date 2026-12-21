@@ -1650,6 +1650,8 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         takeover_active: false,
         takeover_reason: None,
         takeover_events_count: 0,
+        takeover_episode_count: 0,
+        takeover_events_in_episode: 0,
         last_freeze_latency_ms: Some(12.5),
         watched_hwnds: 1,
         policy_profile: "standard".into(),
@@ -3329,4 +3331,89 @@ fn excel_consent_scope_binds_workbook_when_provided() {
     );
     assert_ne!(s_a, s_legacy);
     assert_ne!(s_a, s_b);
+}
+
+#[test]
+fn wp031_takeover_episode_counts_and_wp037_listitem_click_policy() {
+    use wp_core::evidence::Evidence;
+    use wp_core::identity::{BoundRef, ElementFingerprint};
+    use wp_core::policy::{PolicyDecision, PolicyEngine};
+    use wp_core::protocol::{ActionKind, Rect};
+    use wp_core::takeover::{TakeoverCore, TakeoverReason};
+
+    // WP-031: repeated triggers within one freeze count as 1 episode; resume clears in-episode count.
+    let mut core = TakeoverCore::new(250, 40);
+    assert!(core.trigger(TakeoverReason::PhysicalKeyboard));
+    assert!(!core.trigger(TakeoverReason::PhysicalKeyboard));
+    assert!(!core.trigger(TakeoverReason::PhysicalKeyboard));
+    assert_eq!(core.events_count, 3);
+    assert_eq!(core.episode_count, 1);
+    assert_eq!(core.events_in_episode, 3);
+    core.resume();
+    assert_eq!(core.events_count, 3);
+    assert_eq!(core.episode_count, 1);
+    assert_eq!(core.events_in_episode, 0);
+    assert!(core.trigger(TakeoverReason::PhysicalMouse));
+    assert_eq!(core.events_count, 4);
+    assert_eq!(core.episode_count, 2);
+    assert_eq!(core.events_in_episode, 1);
+
+    // WP-037: selecting a listitem named "delete-me" is allowed, while double_click or button "Delete" requires consent.
+    let policy = PolicyEngine::from_config(&wp_core::config::RuntimeConfig::default());
+    let make_bound = |role: &str, name: &str| BoundRef {
+        ref_id: "e1".into(),
+        snapshot_id: "snap_1".into(),
+        epoch: 1,
+        hwnd: 1,
+        is_password: false,
+        is_destructive: true,
+        fingerprint: ElementFingerprint {
+            runtime_id: Evidence::Known(vec![1, 2]),
+            automation_id: Evidence::Absent,
+            role: role.into(),
+            name: Evidence::Known(name.into()),
+            path: "0".into(),
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 24,
+            },
+        },
+    };
+    let li = make_bound("listitem", "delete-me");
+    assert!(matches!(
+        policy.evaluate_act(
+            "explorer.exe",
+            "Folder",
+            "snap_1",
+            &li,
+            &ActionKind::Click,
+            None
+        ),
+        PolicyDecision::Allow
+    ));
+    assert!(matches!(
+        policy.evaluate_act(
+            "explorer.exe",
+            "Folder",
+            "snap_1",
+            &li,
+            &ActionKind::DoubleClick,
+            None
+        ),
+        PolicyDecision::RequireConsent { .. }
+    ));
+    let btn = make_bound("button", "Delete");
+    assert!(matches!(
+        policy.evaluate_act(
+            "explorer.exe",
+            "Folder",
+            "snap_1",
+            &btn,
+            &ActionKind::Click,
+            None
+        ),
+        PolicyDecision::RequireConsent { .. }
+    ));
 }
