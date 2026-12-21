@@ -156,6 +156,7 @@ fn handle_session_control_fast(
     let (takeover_active, takeover_reason, takeover_events_count, last_freeze_latency_ms) =
         takeover.snapshot_status();
     let (takeover_episode_count, takeover_events_in_episode) = takeover.episode_counts();
+    let takeover_mouse_telemetry = Some(takeover.mouse_telemetry());
     let paused = manual_paused.load(Ordering::Acquire) || takeover_active;
 
     SessionStatus {
@@ -171,6 +172,7 @@ fn handle_session_control_fast(
         takeover_events_count,
         takeover_episode_count,
         takeover_events_in_episode,
+        takeover_mouse_telemetry,
         last_freeze_latency_ms,
         watched_hwnds: snap.watched_hwnds,
         policy_profile: snap.policy_profile,

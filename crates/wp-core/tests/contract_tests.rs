@@ -1652,6 +1652,7 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         takeover_events_count: 0,
         takeover_episode_count: 0,
         takeover_events_in_episode: 0,
+        takeover_mouse_telemetry: None,
         last_freeze_latency_ms: Some(12.5),
         watched_hwnds: 1,
         policy_profile: "standard".into(),

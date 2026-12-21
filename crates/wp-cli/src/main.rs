@@ -1208,6 +1208,25 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
                 st.policy_profile,
                 st.hud_enabled
             );
+            if let Some(ref mt) = st.takeover_mouse_telemetry {
+                if mt.total_samples > 0 {
+                    println!(
+                        "mouse_telemetry samples={} rel={} abs={} total_manhattan={} max_step={} net=({},{}) flips=({},{}) devs={} window={}ms threshold={}",
+                        mt.total_samples,
+                        mt.rel_samples,
+                        mt.abs_samples,
+                        mt.total_manhattan,
+                        mt.max_step_manhattan,
+                        mt.net_dx,
+                        mt.net_dy,
+                        mt.sign_flips_x,
+                        mt.sign_flips_y,
+                        mt.distinct_devices,
+                        mt.window_ms,
+                        mt.threshold_units
+                    );
+                }
+            }
             0
         }
         DaemonResponse::InspectVisual(v) => {

@@ -6,6 +6,10 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Takeover Raw Mouse Displacement Telemetry (`wp-core`, `wp-cli`)**:
+  - Added bounded, privacy-safe `TakeoverMouseTelemetry` (`takeover_mouse_telemetry` on `SessionStatus`, `#[serde(default)]`) with summary counters (`total_samples`, `total_manhattan`, `max_step_manhattan`, `rel_samples`, `abs_samples`, `sign_flips_x`, `sign_flips_y`, `distinct_devices`, `net_dx`, `net_dy`), locked `first_trigger_sample`, and a 64-entry ring buffer (`recent_samples`) tagged with opaque `hDevice` handles (`device_id`) so repeated `physical_mouse` freezes can be distinguished from optical jitter, high-polling sensor noise, or absolute-coordinate mapping without weakening takeover safety.
+  - Added compact `mouse_telemetry ...` summary output to `winpercept session-control status` text mode when samples exist (full ring buffer in `--json` and MCP `session_control { action: "status" }`).
+  - Added unit test coverage for oscillating jitter signature, trigger lock, ring-buffer capping, `resume()` reset, and absolute-coordinate delta tracking.
 - **Default-On On-Screen HUD Indicator & Screen-Edge Highlight Border (`wp-cli`)**:
   - Upgraded `WinPerceptHudOverlay` (`daemon/hud.rs`) from an opt-in badge to default-on for interactive desktop sessions (auto-disabled when `CI=1` / `GITHUB_ACTIONS=true` or via `--no-hud` / `WINPERCEPT_HUD=0`), so MCP and CLI auto-spawned daemons display visible control feedback without manual flags.
   - Added a 4-edge click-through work-area highlight border (`WinPerceptHudOverlay` class, automatically excluded by `should_exclude_self_window` / `is_hud_overlay_hwnd` / `is_hud_overlay_element`) and an upgraded two-line status pill (`RUNNING` / `ACTIVE` / `PAUSED` / `TAKEOVER`, `Ctrl+Alt+Pause stop` hint).
