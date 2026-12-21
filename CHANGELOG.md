@@ -6,13 +6,17 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Win11 Notepad Pure-Reordering Self-Healing (`WP-048`, `wp-cli`) & CI Node 24 Upgrade (`ci.yml`)**:
+  - Isolated `WP-048` via live timing matrix (`Win32 EDIT` `batch60`: `20/20` PASS; Win11 Notepad `11.2607.14.0` under `hkl=0x8040804`: reordered even at `perchar_5ms` `7/8`, while `ValuePattern::SetValue` passed `20/20` and persisted UTF-8/Chinese/CRLF to disk).
+  - Added `is_pure_reordering()` and fail-closed `try_recover_type_text_via_set_value()` (`win/mod.rs`): when `type_text` (`clear_first=true`) produces a pure character reordering (exact same normalized Unicode multiset, no takeover, writable `ValuePattern`), WinPercept repairs the text via `ValuePattern::SetValue` and re-verifies readback (`channel=send_input_type_text+uia_value_recovery`, `type_text_reordered_recovered` + `value_readback_match`). Missing/extra/substituted characters or unsupported/read-only controls remain `accepted_unverified` (`value_readback_mismatch`).
+  - Upgraded `.github/workflows/ci.yml` actions (`checkout`, `setup-python`, `setup-node`, `upload-artifact`) from `@v4`/`@v5` to `@v6` (`node24`-native) to eliminate Node.js 20 deprecation warnings.
 - **Excel Mandatory Workbook Binding & Read-Only Write Guard (`WP-045`, `wp-core`, `wp-cli`)**:
   - Required explicit non-empty `workbook` on `ExcelOp::WriteCell` / `ExcelOp::WriteRange` under `PolicyProfile::Standard` (`INVALID_REQUEST` when omitted/blank, closing both single-process workbook-switch and dual-instance ROT-failover consent TOCTOU while keeping `VmSandbox` permissive).
-  - Refused `write_cell` / `write_range` on read-only Excel workbooks (`ReadOnly=true`).
+  - Refused `write_cell` / `write_range` on read-only Excel workbooks (`ReadOnly=true`). Verified live (`29/29`: single-instance dual-workbook `14/14`, dual-instance ROT failover `9/9`, read-only refusal `6/6`).
 - **CDP Origin + Navigation (`loaderId`) Consent Binding & Alias Rejection (`WP-047`, `OBS-018`, `wp-core`, `wp-cli`, `eval/`)**:
   - Rejected mutable aliases (`first`/`active`) on mutating CDP ops under `PolicyProfile::Standard`.
   - Probed live `(origin, loaderId)` via `Page.getFrameTree` (zero JS side effects), bound mutating CDP consent tokens to `:origin=<sha256>:nav=<loaderId>`, and added `CdpPageGuard` so workers re-verify `origin` and `loaderId` on the **same WebSocket** immediately before `Runtime.evaluate`.
-  - Explicitly marked CDP DOM mutations with `is_trusted: false` in `ChannelResponse.data` and summary (`OBS-018`), and noted `WP-048` boundary test findings (single-batch 60-event `SendInput` can also reorder characters in Win11 Notepad; `OBS-019` readback guard remains active and downgrades all mismatches).
+  - Explicitly marked CDP DOM mutations with `is_trusted: false` in `ChannelResponse.data` and summary (`OBS-018`). Verified live on headless Edge 159 (`18/18`, including cross-origin navigation and same-origin `Page.reload` rejection).
 - **Takeover Raw Mouse Displacement Telemetry (`wp-core`, `wp-cli`)**:
   - Added bounded, privacy-safe `TakeoverMouseTelemetry` (`takeover_mouse_telemetry` on `SessionStatus`, `#[serde(default)]`) with summary counters (`total_samples`, `total_manhattan`, `max_step_manhattan`, `rel_samples`, `abs_samples`, `sign_flips_x`, `sign_flips_y`, `distinct_devices`, `net_dx`, `net_dy`), locked `first_trigger_sample`, and a 64-entry ring buffer (`recent_samples`) tagged with opaque `hDevice` handles (`device_id`) so repeated `physical_mouse` freezes can be distinguished from optical jitter, high-polling sensor noise, or absolute-coordinate mapping without weakening takeover safety.
   - Added compact `mouse_telemetry ...` summary output to `winpercept session-control status` text mode when samples exist (full ring buffer in `--json` and MCP `session_control { action: "status" }`).
