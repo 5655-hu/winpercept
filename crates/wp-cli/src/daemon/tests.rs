@@ -279,18 +279,33 @@ fn raw_node(role: &str, name: &str, aid: &str, rid: Vec<i32>, pwd: bool) -> RawN
         is_offscreen: Evidence::Known(false),
         is_focusable: Evidence::Known(true),
         is_password: Evidence::Known(pwd),
-        rect: Rect { left: 10, top: 10, right: 110, bottom: 40 },
+        rect: Rect {
+            left: 10,
+            top: 10,
+            right: 110,
+            bottom: 40,
+        },
         children: vec![],
     }
 }
 
-fn make_engine(state: Arc<Mutex<MockState>>, profile: PolicyProfile) -> (DaemonEngine, Arc<TakeoverController>) {
+fn make_engine(
+    state: Arc<Mutex<MockState>>,
+    profile: PolicyProfile,
+) -> (DaemonEngine, Arc<TakeoverController>) {
     let mut cfg = RuntimeConfig::default();
     cfg.profile = profile;
     let frozen = Arc::new(AtomicBool::new(false));
     let tracker = Arc::new(ModifierTracker::new());
-    let (_w, wake) = InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
-    let tk = Arc::new(TakeoverController::new(250, 40, Arc::clone(&frozen), tracker, wake));
+    let (_w, wake) =
+        InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
+    let tk = Arc::new(TakeoverController::new(
+        250,
+        40,
+        Arc::clone(&frozen),
+        tracker,
+        wake,
+    ));
     let worker = Box::new(MockWorker {
         state,
         frozen: Arc::clone(&frozen),
@@ -301,10 +316,19 @@ fn make_engine(state: Arc<Mutex<MockState>>, profile: PolicyProfile) -> (DaemonE
 }
 
 fn sample_state() -> Arc<Mutex<MockState>> {
-    let mut root = raw_node("window", "App sk-test1234567890abcdefghijklmnop", "", vec![1, 1], false);
-    root.children.push(raw_node("edit", "Pass", "txtPwd", vec![1, 2], true));
-    root.children.push(raw_node("button", "Save", "btnSave", vec![1, 3], false));
-    root.children.push(raw_node("button", "Delete", "btnDel", vec![1, 4], false));
+    let mut root = raw_node(
+        "window",
+        "App sk-test1234567890abcdefghijklmnop",
+        "",
+        vec![1, 1],
+        false,
+    );
+    root.children
+        .push(raw_node("edit", "Pass", "txtPwd", vec![1, 2], true));
+    root.children
+        .push(raw_node("button", "Save", "btnSave", vec![1, 3], false));
+    root.children
+        .push(raw_node("button", "Delete", "btnDel", vec![1, 4], false));
     Arc::new(Mutex::new(MockState {
         windows: vec![
             WindowSummary {
@@ -315,7 +339,12 @@ fn sample_state() -> Arc<Mutex<MockState>> {
                 class_name: "Win".into(),
                 dpi: 96,
                 awareness: "PM_AWARE".into(),
-                rect: Rect { left: 0, top: 0, right: 800, bottom: 600 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 800,
+                    bottom: 600,
+                },
                 is_foreground: true,
             },
             WindowSummary {
@@ -326,7 +355,12 @@ fn sample_state() -> Arc<Mutex<MockState>> {
                 class_name: "Win".into(),
                 dpi: 96,
                 awareness: "PM_AWARE".into(),
-                rect: Rect { left: 0, top: 0, right: 600, bottom: 400 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 600,
+                    bottom: 400,
+                },
                 is_foreground: false,
             },
         ],
@@ -424,7 +458,13 @@ fn daemon_policy_consent_and_expect_unmet_maps_to_unknown() {
     assert_eq!(consent_err.code, ErrorCode::ConsentRequired);
     assert_eq!(
         consent_err.details.as_deref(),
-        Some(format!("expected_consent_token={}:{}:click", obs.snapshot_id, del_ref).as_str())
+        Some(
+            format!(
+                "expected_consent_token={}:{}:click",
+                obs.snapshot_id, del_ref
+            )
+            .as_str()
+        )
     );
     assert_eq!(st.lock().unwrap().execute_calls.load(Ordering::SeqCst), 0);
 
@@ -512,7 +552,11 @@ fn daemon_batch_stop_on_error_wait_for_takeover_and_resume_invalidation() {
     assert_eq!(b.completed_steps, 1);
     assert_eq!(b.failed_step_index, Some(1));
     assert_eq!(st.lock().unwrap().execute_calls.load(Ordering::SeqCst), 2);
-    assert!(b.delta_compact.as_ref().map(|s| s.len() <= 1200).unwrap_or(true));
+    assert!(b
+        .delta_compact
+        .as_ref()
+        .map(|s| s.len() <= 1200)
+        .unwrap_or(true));
 
     // Trigger takeover -> wait_for aborts immediately with freeze_latency_ms
     tk.trigger_kill_switch();
@@ -681,15 +725,15 @@ fn daemon_inspect_visual_downgrade_password_rects_and_budget() {
 
     // V2Som with caller_supports_vision=false must downgrade to V1Ocr, keep RefRegistry clean,
     // collect fresh L1 password rects, scrub secrets in marks, and honor max_bytes.
-    let DaemonResponse::InspectVisual(vis) = eng.handle(DaemonRequest::InspectVisual(
-        InspectVisualRequest {
+    let DaemonResponse::InspectVisual(vis) =
+        eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
             target: WindowTarget::Hwnd(0x100),
             stage: VisualStage::V2Som,
             roi: None,
             caller_supports_vision: false,
             max_bytes: Some(90),
-        },
-    )) else {
+        }))
+    else {
         panic!("expected InspectVisual");
     };
     assert_eq!(vis.stage, VisualStage::V1Ocr);
@@ -701,33 +745,38 @@ fn daemon_inspect_visual_downgrade_password_rects_and_budget() {
     assert!(!vis.marks[0].text.contains("sk-test"));
     assert!(vis.marks[0].text.contains("[REDACTED:SECRET]"));
     assert_eq!(
-        st.lock().unwrap().last_capture_req.as_ref().unwrap().password_rects.len(),
-        1
-    );
-
-    // Opaque window where UIA walk fails still falls back cleanly with empty password_rects.
-    st.lock().unwrap().fail_walk_opaque = true;
-    let DaemonResponse::InspectVisual(vis2) = eng.handle(DaemonRequest::InspectVisual(
-        InspectVisualRequest {
-            target: WindowTarget::Hwnd(0x100),
-            stage: VisualStage::V1Ocr,
-            roi: None,
-            caller_supports_vision: false,
-            max_bytes: None,
-        },
-    )) else {
-        panic!("expected InspectVisual");
-    };
-    assert_eq!(vis2.stage, VisualStage::V1Ocr);
-    assert!(
         st.lock()
             .unwrap()
             .last_capture_req
             .as_ref()
             .unwrap()
             .password_rects
-            .is_empty()
+            .len(),
+        1
     );
+
+    // Opaque window where UIA walk fails still falls back cleanly with empty password_rects.
+    st.lock().unwrap().fail_walk_opaque = true;
+    let DaemonResponse::InspectVisual(vis2) =
+        eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x100),
+            stage: VisualStage::V1Ocr,
+            roi: None,
+            caller_supports_vision: false,
+            max_bytes: None,
+        }))
+    else {
+        panic!("expected InspectVisual");
+    };
+    assert_eq!(vis2.stage, VisualStage::V1Ocr);
+    assert!(st
+        .lock()
+        .unwrap()
+        .last_capture_req
+        .as_ref()
+        .unwrap()
+        .password_rects
+        .is_empty());
 }
 
 #[test]
@@ -737,15 +786,15 @@ fn daemon_visual_circuit_breaker_trips_and_resets_on_verified_act_and_resume() {
 
     let mut last_cap = String::new();
     for _ in 0..3 {
-        let DaemonResponse::InspectVisual(v) = eng.handle(DaemonRequest::InspectVisual(
-            InspectVisualRequest {
+        let DaemonResponse::InspectVisual(v) =
+            eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
                 target: WindowTarget::Hwnd(0x100),
                 stage: VisualStage::V2Som,
                 roi: None,
                 caller_supports_vision: true,
                 max_bytes: None,
-            },
-        )) else {
+            }))
+        else {
             panic!("expected V2Som");
         };
         assert_eq!(v.stage, VisualStage::V2Som);
@@ -754,15 +803,15 @@ fn daemon_visual_circuit_breaker_trips_and_resets_on_verified_act_and_resume() {
     }
 
     // 4th consecutive image call trips VisualCircuitOpen BEFORE invoking CaptureVisual.
-    let DaemonResponse::Error(err) = eng.handle(DaemonRequest::InspectVisual(
-        InspectVisualRequest {
+    let DaemonResponse::Error(err) =
+        eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
             target: WindowTarget::Hwnd(0x100),
             stage: VisualStage::V2Som,
             roi: None,
             caller_supports_vision: true,
             max_bytes: None,
-        },
-    )) else {
+        }))
+    else {
         panic!("expected VisualCircuitOpen");
     };
     assert_eq!(err.code, ErrorCode::VisualCircuitOpen);
@@ -782,15 +831,15 @@ fn daemon_visual_circuit_breaker_trips_and_resets_on_verified_act_and_resume() {
     };
     assert_eq!(act_ok.status, ActionStatus::Verified);
 
-    let DaemonResponse::InspectVisual(v4) = eng.handle(DaemonRequest::InspectVisual(
-        InspectVisualRequest {
+    let DaemonResponse::InspectVisual(v4) =
+        eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
             target: WindowTarget::Hwnd(0x100),
             stage: VisualStage::V2Som,
             roi: None,
             caller_supports_vision: true,
             max_bytes: None,
-        },
-    )) else {
+        }))
+    else {
         panic!("expected V2Som after breaker reset");
     };
 
@@ -819,15 +868,15 @@ fn daemon_visual_act_one_use_consent_and_idempotency() {
     let st = sample_state();
     let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
 
-    let DaemonResponse::InspectVisual(vis) = eng.handle(DaemonRequest::InspectVisual(
-        InspectVisualRequest {
+    let DaemonResponse::InspectVisual(vis) =
+        eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
             target: WindowTarget::Hwnd(0x100),
             stage: VisualStage::V2Som,
             roi: None,
             caller_supports_vision: true,
             max_bytes: None,
-        },
-    )) else {
+        }))
+    else {
         panic!("expected InspectVisual");
     };
 
@@ -851,7 +900,10 @@ fn daemon_visual_act_one_use_consent_and_idempotency() {
         cerr.details.as_deref(),
         Some(format!("expected_consent_token={expected_tok}").as_str())
     );
-    assert_eq!(st.lock().unwrap().visual_exec_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        st.lock().unwrap().visual_exec_calls.load(Ordering::SeqCst),
+        0
+    );
 
     // Same capture_id still usable with valid consent_token!
     let DaemonResponse::Act(ok) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
@@ -908,7 +960,10 @@ fn daemon_visual_act_one_use_consent_and_idempotency() {
         panic!("expected IdempotentReplay");
     };
     assert_eq!(replay.status, ActionStatus::IdempotentReplay);
-    assert_eq!(st.lock().unwrap().visual_exec_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        st.lock().unwrap().visual_exec_calls.load(Ordering::SeqCst),
+        1
+    );
 
     // Idempotency key conflict with different payload returns IdempotencyKeyConflict.
     let DaemonResponse::Error(conflict) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
@@ -931,11 +986,9 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     let (mut eng_ro, _) = make_engine(Arc::clone(&st), PolicyProfile::Readonly);
 
     // Read-only sys op allowed under Readonly and summary secrets are scrubbed.
-    let DaemonResponse::ChannelOp(ok_ro) =
-        eng_ro.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
-            ChannelRequest::Sys(SysOp::ListProcesses),
-        )))
-    else {
+    let DaemonResponse::ChannelOp(ok_ro) = eng_ro.handle(DaemonRequest::ChannelOp(
+        ChannelOpRequest::new(ChannelRequest::Sys(SysOp::ListProcesses)),
+    )) else {
         panic!("expected ChannelOp");
     };
     assert!(ok_ro.ok);
@@ -943,13 +996,11 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     assert!(ok_ro.summary.contains("[REDACTED:SECRET]"));
 
     // Mutating channel op denied under Readonly.
-    let DaemonResponse::Error(ro_err) =
-        eng_ro.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
-            ChannelRequest::Sys(SysOp::SetClipboardText {
-                text: "hello".into(),
-            }),
-        )))
-    else {
+    let DaemonResponse::Error(ro_err) = eng_ro.handle(DaemonRequest::ChannelOp(
+        ChannelOpRequest::new(ChannelRequest::Sys(SysOp::SetClipboardText {
+            text: "hello".into(),
+        })),
+    )) else {
         panic!("expected PolicyDenied");
     };
     assert_eq!(ro_err.code, ErrorCode::PolicyDenied);
@@ -962,11 +1013,9 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
         selector: "#submit".into(),
     });
     tk.trigger_kill_switch();
-    let DaemonResponse::Error(tk_err) =
-        eng.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
-            click_req.clone(),
-        )))
-    else {
+    let DaemonResponse::Error(tk_err) = eng.handle(DaemonRequest::ChannelOp(
+        ChannelOpRequest::new(click_req.clone()),
+    )) else {
         panic!("expected UserTakeoverActive");
     };
     assert_eq!(tk_err.code, ErrorCode::UserTakeoverActive);
@@ -976,11 +1025,9 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     });
 
     // Without consent token -> CONSENT_REQUIRED with expected_consent_token.
-    let DaemonResponse::Error(no_tok) =
-        eng.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(
-            click_req.clone(),
-        )))
-    else {
+    let DaemonResponse::Error(no_tok) = eng.handle(DaemonRequest::ChannelOp(
+        ChannelOpRequest::new(click_req.clone()),
+    )) else {
         panic!("expected ConsentRequired without token");
     };
     assert_eq!(no_tok.code, ErrorCode::ConsentRequired);
@@ -990,24 +1037,19 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     );
 
     // Mismatched consent token -> CONSENT_REQUIRED.
-    let DaemonResponse::Error(bad_tok) =
-        eng.handle(DaemonRequest::ChannelOp(
-            ChannelOpRequest::new(click_req.clone())
-                .with_consent_token(Some("channel:cdp:click_selector:9222:first:#other".into())),
-        ))
-    else {
+    let DaemonResponse::Error(bad_tok) = eng.handle(DaemonRequest::ChannelOp(
+        ChannelOpRequest::new(click_req.clone())
+            .with_consent_token(Some("channel:cdp:click_selector:9222:first:#other".into())),
+    )) else {
         panic!("expected ConsentRequired on mismatched token");
     };
     assert_eq!(bad_tok.code, ErrorCode::ConsentRequired);
 
     // Exact consent token -> allowed and dispatched.
-    let DaemonResponse::ChannelOp(cdp_ok) =
-        eng.handle(DaemonRequest::ChannelOp(
-            ChannelOpRequest::new(click_req).with_consent_token(Some(
-                "channel:cdp:click_selector:9222:first:#submit".into(),
-            )),
-        ))
-    else {
+    let DaemonResponse::ChannelOp(cdp_ok) = eng.handle(DaemonRequest::ChannelOp(
+        ChannelOpRequest::new(click_req)
+            .with_consent_token(Some("channel:cdp:click_selector:9222:first:#submit".into())),
+    )) else {
         panic!("expected ChannelOp after exact consent token");
     };
     assert!(cdp_ok.ok);
@@ -1016,10 +1058,7 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
 
 #[test]
 fn daemon_ch_sys_enforces_path_and_clipboard_boundaries() {
-    let base = std::env::temp_dir().join(format!(
-        "wp_daemon_sys_boundary_{}",
-        std::process::id()
-    ));
+    let base = std::env::temp_dir().join(format!("wp_daemon_sys_boundary_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let allowed = base.join("allowed");
     let outside = base.join("outside");
@@ -1060,8 +1099,15 @@ fn daemon_ch_sys_enforces_path_and_clipboard_boundaries() {
     cfg.channels.sys.allow_clipboard_read = true;
     let frozen = Arc::new(AtomicBool::new(false));
     let tracker = Arc::new(ModifierTracker::new());
-    let (_w, wake) = InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
-    let tk = Arc::new(TakeoverController::new(250, 40, Arc::clone(&frozen), tracker, wake));
+    let (_w, wake) =
+        InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
+    let tk = Arc::new(TakeoverController::new(
+        250,
+        40,
+        Arc::clone(&frozen),
+        tracker,
+        wake,
+    ));
     let worker = Box::new(MockWorker {
         state: Arc::clone(&st),
         frozen: Arc::clone(&frozen),
@@ -1192,10 +1238,8 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
 
 #[test]
 fn daemon_flight_recorder_logs_channel_denials_as_f6_without_secret_leak() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "wp_daemon_channel_flight_{}",
-        std::process::id()
-    ));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("wp_daemon_channel_flight_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -1206,8 +1250,15 @@ fn daemon_flight_recorder_logs_channel_denials_as_f6_without_secret_leak() {
     cfg.flight_recorder.output_dir = Some(tmp_dir.to_string_lossy().into_owned());
     let frozen = Arc::new(AtomicBool::new(false));
     let tracker = Arc::new(ModifierTracker::new());
-    let (_w, wake) = InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
-    let tk = Arc::new(TakeoverController::new(250, 40, Arc::clone(&frozen), tracker, wake));
+    let (_w, wake) =
+        InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
+    let tk = Arc::new(TakeoverController::new(
+        250,
+        40,
+        Arc::clone(&frozen),
+        tracker,
+        wake,
+    ));
     let worker = Box::new(MockWorker {
         state: Arc::clone(&st),
         frozen: Arc::clone(&frozen),
@@ -1304,30 +1355,30 @@ fn daemon_inspect_visual_propagates_policy_and_privacy_errors_on_uncached_hwnd()
     let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
 
     // Uncached hwnd with benign process_name but Tier-3 title must fail closed with PolicyDenied.
-    let DaemonResponse::Error(pol_err) = eng.handle(DaemonRequest::InspectVisual(
-        InspectVisualRequest {
+    let DaemonResponse::Error(pol_err) =
+        eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
             target: WindowTarget::Hwnd(0x300),
             stage: VisualStage::V2Som,
             roi: None,
             caller_supports_vision: true,
             max_bytes: None,
-        },
-    )) else {
+        }))
+    else {
         panic!("expected PolicyDenied for uncached Registry Editor title");
     };
     assert_eq!(pol_err.code, ErrorCode::PolicyDenied);
     assert_eq!(st.lock().unwrap().capture_calls.load(Ordering::SeqCst), 0);
 
     // Uncached hwnd with empty process_name but privacy-app title must fail closed with PrivacyAppBlocked.
-    let DaemonResponse::Error(priv_err) = eng.handle(DaemonRequest::InspectVisual(
-        InspectVisualRequest {
+    let DaemonResponse::Error(priv_err) =
+        eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
             target: WindowTarget::Hwnd(0x400),
             stage: VisualStage::V1Ocr,
             roi: None,
             caller_supports_vision: false,
             max_bytes: None,
-        },
-    )) else {
+        }))
+    else {
         panic!("expected PrivacyAppBlocked for uncached KeePass title");
     };
     assert_eq!(priv_err.code, ErrorCode::PrivacyAppBlocked);
@@ -1340,7 +1391,9 @@ fn daemon_observe_foreground_and_query_zero_role_hint() {
     {
         let mut g = st.lock().unwrap();
         g.tree.children.retain(|n| n.role != "edit");
-        g.tree.children.push(raw_node("document", "Chat input", "", vec![1, 5], false));
+        g.tree
+            .children
+            .push(raw_node("document", "Chat input", "", vec![1, 5], false));
     }
     let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
 

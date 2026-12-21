@@ -622,16 +622,24 @@ pub struct ActionReceipt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WaitCondition {
-    WindowOpen { target: WindowTarget },
-    WindowClosed { target: WindowTarget },
-    ControlAppear { filter: QueryFilter },
+    WindowOpen {
+        target: WindowTarget,
+    },
+    WindowClosed {
+        target: WindowTarget,
+    },
+    ControlAppear {
+        filter: QueryFilter,
+    },
     ControlDisappear {
         #[serde(default)]
         ref_id: Option<String>,
         #[serde(default)]
         filter: Option<QueryFilter>,
     },
-    ControlEnabled { ref_id: String },
+    ControlEnabled {
+        ref_id: String,
+    },
     ValueChanged {
         ref_id: String,
         #[serde(default)]

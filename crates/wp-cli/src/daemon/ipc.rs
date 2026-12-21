@@ -2,9 +2,7 @@
 //! `WaitNamedPipeW` (`ERROR_PIPE_BUSY`) retry, and auto-spawn client helper.
 
 use super::{DaemonEngine, StatusSnapshot};
-use crate::daemon::takeover_win32::{
-    spawn_raw_input_thread, ModifierGuard, TakeoverController,
-};
+use crate::daemon::takeover_win32::{spawn_raw_input_thread, ModifierGuard, TakeoverController};
 use std::ffi::c_void;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Write};
@@ -195,8 +193,17 @@ pub struct DaemonRunOptions {
 
 /// Run the concurrent DACL-locked Named Pipe daemon loop until `shutdown` or `idle_secs`.
 #[allow(dead_code)]
-pub fn run_daemon_server(pipe_name: &str, journal_path: PathBuf, idle_secs: u64) -> Result<(), WpError> {
-    run_daemon_server_with_options(pipe_name, journal_path, idle_secs, DaemonRunOptions::default())
+pub fn run_daemon_server(
+    pipe_name: &str,
+    journal_path: PathBuf,
+    idle_secs: u64,
+) -> Result<(), WpError> {
+    run_daemon_server_with_options(
+        pipe_name,
+        journal_path,
+        idle_secs,
+        DaemonRunOptions::default(),
+    )
 }
 
 /// Run the concurrent DACL-locked Named Pipe daemon loop with explicit runtime options.
@@ -411,7 +418,10 @@ pub(crate) fn read_pipe_line(pipe: HANDLE) -> Result<String, WpError> {
         }
     }
     String::from_utf8(buf).map_err(|e| {
-        WpError::new(ErrorCode::InvalidRequest, format!("non-UTF8 pipe payload: {e}"))
+        WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("non-UTF8 pipe payload: {e}"),
+        )
     })
 }
 
@@ -487,7 +497,10 @@ impl Drop for SpawnMutexGuard {
 /// Send one `DaemonRequest` over the Named Pipe, retrying `ERROR_PIPE_BUSY` (`WaitNamedPipeW`)
 /// up to 3 attempts before auto-spawning `wp-daemon` (serialized per pipe via a named mutex,
 /// surfacing early daemon exit stderr immediately).
-pub fn call_or_spawn_daemon(pipe_name: &str, req: &DaemonRequest) -> Result<DaemonResponse, WpError> {
+pub fn call_or_spawn_daemon(
+    pipe_name: &str,
+    req: &DaemonRequest,
+) -> Result<DaemonResponse, WpError> {
     if let Ok(resp) = send_with_busy_retry(pipe_name, req, 3, 1000) {
         return Ok(resp);
     }
@@ -601,17 +614,21 @@ enum SendOnceErr {
 }
 
 fn send_once(pipe_name: &str, req: &DaemonRequest) -> Result<DaemonResponse, SendOnceErr> {
-    let mut file = OpenOptions::new().read(true).write(true).open(pipe_name).map_err(|e| {
-        let wp_err = WpError::new(
-            ErrorCode::InternalError,
-            format!("pipe open failed ({pipe_name}): {e}"),
-        );
-        if e.raw_os_error() == Some(ERROR_PIPE_BUSY_CODE) {
-            SendOnceErr::Busy(wp_err)
-        } else {
-            SendOnceErr::Other(wp_err)
-        }
-    })?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(pipe_name)
+        .map_err(|e| {
+            let wp_err = WpError::new(
+                ErrorCode::InternalError,
+                format!("pipe open failed ({pipe_name}): {e}"),
+            );
+            if e.raw_os_error() == Some(ERROR_PIPE_BUSY_CODE) {
+                SendOnceErr::Busy(wp_err)
+            } else {
+                SendOnceErr::Other(wp_err)
+            }
+        })?;
 
     let mut payload = serde_json::to_string(req).map_err(|e| {
         SendOnceErr::Other(WpError::new(

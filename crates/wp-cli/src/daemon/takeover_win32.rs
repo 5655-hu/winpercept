@@ -8,11 +8,13 @@ use std::sync::{mpsc, Arc, Mutex, Once};
 use std::thread::JoinHandle;
 use std::time::Instant;
 use windows::core::w;
-use windows::Win32::Foundation::{GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYBD_EVENT_FLAGS, MOD_ALT, MOD_CONTROL,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL,
     VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_PAUSE,
     VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
@@ -404,7 +406,8 @@ pub fn spawn_raw_input_thread(
                 Ok(h) => h,
                 Err(e) => {
                     drop(Box::from_raw(state_ptr));
-                    let _ = ready_tx.send(Err(format!("CreateWindowExW(HWND_MESSAGE) failed: {e:?}")));
+                    let _ =
+                        ready_tx.send(Err(format!("CreateWindowExW(HWND_MESSAGE) failed: {e:?}")));
                     return;
                 }
             };
@@ -530,7 +533,13 @@ unsafe fn handle_wm_input(state: &RawInputWindowState, lparam: LPARAM) {
         heap_buf.as_mut_ptr() as *mut u8
     };
 
-    let copied = GetRawInputData(hraw, RID_INPUT, Some(buf_ptr as *mut c_void), &mut size, hdr_size);
+    let copied = GetRawInputData(
+        hraw,
+        RID_INPUT,
+        Some(buf_ptr as *mut c_void),
+        &mut size,
+        hdr_size,
+    );
     if copied == u32::MAX || copied < hdr_size {
         return;
     }

@@ -261,14 +261,15 @@ impl ProcessWorker {
         for (k, v) in child_env {
             cmd.env(k, v);
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| {
-                WpError::new(
-                    ErrorCode::WorkerCrashed,
-                    format!("failed to spawn --worker-mode child ({}): {e}", exe_path.display()),
-                )
-            })?;
+        let mut child = cmd.spawn().map_err(|e| {
+            WpError::new(
+                ErrorCode::WorkerCrashed,
+                format!(
+                    "failed to spawn --worker-mode child ({}): {e}",
+                    exe_path.display()
+                ),
+            )
+        })?;
 
         let pid = child.id();
         let job = match JobObject::new_kill_on_close() {
@@ -289,7 +290,10 @@ impl ProcessWorker {
             WpError::new(ErrorCode::InternalError, "worker child missing piped stdin")
         })?;
         let stdout = child.stdout.take().ok_or_else(|| {
-            WpError::new(ErrorCode::InternalError, "worker child missing piped stdout")
+            WpError::new(
+                ErrorCode::InternalError,
+                "worker child missing piped stdout",
+            )
         })?;
 
         let (tx, rx) = mpsc::channel::<WorkerFrame>();
@@ -710,7 +714,13 @@ pub fn run_worker_io<R: BufRead, W: Write + Send + 'static>(
             let mut watch_cache = WatchCache::new(wake_pair);
             let channels = ChannelRouter::new();
             while let Ok((id, req)) = req_rx.recv() {
-                let resp = dispatch_on_mta(req, &mut watch_cache, &channels, &mta_takeover, &mta_tracker);
+                let resp = dispatch_on_mta(
+                    req,
+                    &mut watch_cache,
+                    &channels,
+                    &mta_takeover,
+                    &mta_tracker,
+                );
                 if reply_tx.send(WorkerReplyFrame { id, resp }).is_err() {
                     break;
                 }
@@ -811,8 +821,11 @@ mod tests {
             }
         }
 
-        run_worker_io(Cursor::new(input.into_bytes()), SharedWriter(Arc::clone(&shared_buf)))
-            .expect("run_worker_io");
+        run_worker_io(
+            Cursor::new(input.into_bytes()),
+            SharedWriter(Arc::clone(&shared_buf)),
+        )
+        .expect("run_worker_io");
 
         let raw = String::from_utf8(shared_buf.lock().unwrap().clone()).unwrap();
         let reply: WorkerReplyFrame = serde_json::from_str(raw.trim()).unwrap();
@@ -853,7 +866,10 @@ mod tests {
                         continue;
                     }
                     match serde_json::from_str::<WorkerFrame>(trimmed) {
-                        Ok(WorkerFrame::Request { id, req: WorkerRequest::Ping }) => {
+                        Ok(WorkerFrame::Request {
+                            id,
+                            req: WorkerRequest::Ping,
+                        }) => {
                             if should_hang {
                                 std::thread::sleep(Duration::from_secs(30));
                             }

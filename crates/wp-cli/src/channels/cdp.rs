@@ -272,9 +272,8 @@ fn fetch_cdp_targets(port: u16) -> Result<Vec<CdpTargetInfo>, WpError> {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(CDP_CONNECT_TIMEOUT_MS)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(CDP_CONNECT_TIMEOUT_MS)));
 
-    let req = format!(
-        "GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-    );
+    let req =
+        format!("GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).map_err(|e| {
         WpError::new(
             ErrorCode::CdpUnavailable,
@@ -340,25 +339,28 @@ fn is_loopback_ws_url(ws_url: &str) -> bool {
 
 fn resolve_target_ws_url(port: u16, target_id: &str) -> Result<String, WpError> {
     let targets = fetch_cdp_targets(port)?;
-    let chosen = if target_id.eq_ignore_ascii_case("active") || target_id.eq_ignore_ascii_case("first")
-    {
-        targets
-            .into_iter()
-            .find(|t| t.kind == "page" && t.web_socket_debugger_url.is_some())
-    } else {
-        targets.into_iter().find(|t| t.id == target_id)
-    }
-    .ok_or_else(|| {
-        WpError::new(
-            ErrorCode::CdpUnavailable,
-            format!("CDP target '{target_id}' not found on 127.0.0.1:{port}"),
-        )
-    })?;
+    let chosen =
+        if target_id.eq_ignore_ascii_case("active") || target_id.eq_ignore_ascii_case("first") {
+            targets
+                .into_iter()
+                .find(|t| t.kind == "page" && t.web_socket_debugger_url.is_some())
+        } else {
+            targets.into_iter().find(|t| t.id == target_id)
+        }
+        .ok_or_else(|| {
+            WpError::new(
+                ErrorCode::CdpUnavailable,
+                format!("CDP target '{target_id}' not found on 127.0.0.1:{port}"),
+            )
+        })?;
 
     let ws_url = chosen.web_socket_debugger_url.ok_or_else(|| {
         WpError::new(
             ErrorCode::CdpUnavailable,
-            format!("CDP target '{}' has no webSocketDebuggerUrl (already attached?)", chosen.id),
+            format!(
+                "CDP target '{}' has no webSocketDebuggerUrl (already attached?)",
+                chosen.id
+            ),
         )
     })?;
     if !is_loopback_ws_url(&ws_url) {

@@ -112,7 +112,9 @@ fn align_nodes(base_nodes: &[FlatNode], fresh_nodes: &[FlatNode]) -> Vec<Option<
         let claims = &base_claims[&bi];
         let unique_for_base = match claims.as_slice() {
             [(_, only_fi)] => *only_fi == fi,
-            [(top, top_fi), (second, _), ..] => *top_fi == fi && *top >= *second + 15 && score == *top,
+            [(top, top_fi), (second, _), ..] => {
+                *top_fi == fi && *top >= *second + 15 && score == *top
+            }
             _ => false,
         };
         if unique_for_base {
@@ -144,7 +146,10 @@ fn describe_modifications(base: &FlatNode, fresh: &FlatNode) -> Vec<String> {
     }
     if base.toggle_state != fresh.toggle_state {
         let s = sanitize_label(fresh.toggle_state.as_str(), 16);
-        changes.push(format!("toggle={}", if s.is_empty() { "absent" } else { &s }));
+        changes.push(format!(
+            "toggle={}",
+            if s.is_empty() { "absent" } else { &s }
+        ));
     }
     if base.is_enabled != fresh.is_enabled {
         changes.push(format!("enabled={}", fresh.is_enabled));

@@ -16,14 +16,14 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomation, IUIAutomationElement, IUIAutomationPropertyChangedEventHandler,
     IUIAutomationPropertyChangedEventHandler_Vtbl, IUIAutomationStructureChangedEventHandler,
     IUIAutomationStructureChangedEventHandler_Vtbl, SetWinEventHook, StructureChangeType,
-    TreeScope_Subtree, UnhookWinEvent, HWINEVENTHOOK, UIA_BoundingRectanglePropertyId,
+    TreeScope_Subtree, UIA_BoundingRectanglePropertyId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_IsEnabledPropertyId, UIA_NamePropertyId,
-    UIA_PROPERTY_ID, UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId,
-    UIA_ValueValuePropertyId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId,
+    UIA_ValueValuePropertyId, UnhookWinEvent, HWINEVENTHOOK, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetAncestor, GetMessageW, PeekMessageW, PostThreadMessageW,
-    TranslateMessage, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_DIALOGSTART,
+    DispatchMessageW, GetAncestor, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_DIALOGSTART,
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MENUPOPUPSTART, GA_ROOT, MSG, PM_NOREMOVE,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT,
 };
@@ -443,10 +443,26 @@ unsafe extern "system" fn winevent_proc(
 
     match event {
         EVENT_SYSTEM_FOREGROUND => {
-            shared.record_event(&wake, hwnd_u64, "foreground", "foreground".into(), false, false, false);
+            shared.record_event(
+                &wake,
+                hwnd_u64,
+                "foreground",
+                "foreground".into(),
+                false,
+                false,
+                false,
+            );
         }
         EVENT_SYSTEM_DIALOGSTART => {
-            shared.record_event(&wake, hwnd_u64, "dialog_start", "dialog_start".into(), false, true, false);
+            shared.record_event(
+                &wake,
+                hwnd_u64,
+                "dialog_start",
+                "dialog_start".into(),
+                false,
+                true,
+                false,
+            );
         }
         EVENT_SYSTEM_MENUPOPUPSTART => {
             shared.record_event(
@@ -528,11 +544,51 @@ impl WinEventThreadHandle {
 
                 let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
                 let hooks = [
-                    SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(winevent_proc), 0, 0, flags),
-                    SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MENUPOPUPSTART, None, Some(winevent_proc), 0, 0, flags),
-                    SetWinEventHook(EVENT_SYSTEM_DIALOGSTART, EVENT_SYSTEM_DIALOGSTART, None, Some(winevent_proc), 0, 0, flags),
-                    SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY, None, Some(winevent_proc), 0, 0, flags),
-                    SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(winevent_proc), 0, 0, flags),
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        None,
+                        Some(winevent_proc),
+                        0,
+                        0,
+                        flags,
+                    ),
+                    SetWinEventHook(
+                        EVENT_SYSTEM_MENUPOPUPSTART,
+                        EVENT_SYSTEM_MENUPOPUPSTART,
+                        None,
+                        Some(winevent_proc),
+                        0,
+                        0,
+                        flags,
+                    ),
+                    SetWinEventHook(
+                        EVENT_SYSTEM_DIALOGSTART,
+                        EVENT_SYSTEM_DIALOGSTART,
+                        None,
+                        Some(winevent_proc),
+                        0,
+                        0,
+                        flags,
+                    ),
+                    SetWinEventHook(
+                        EVENT_OBJECT_DESTROY,
+                        EVENT_OBJECT_DESTROY,
+                        None,
+                        Some(winevent_proc),
+                        0,
+                        0,
+                        flags,
+                    ),
+                    SetWinEventHook(
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        None,
+                        Some(winevent_proc),
+                        0,
+                        0,
+                        flags,
+                    ),
                 ];
 
                 while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
@@ -622,7 +678,8 @@ impl WatchCache {
     fn detach_com_entry(&self, entry: WatchedComEntry) {
         if let Some(ref auto) = self.automation {
             unsafe {
-                let _ = auto.RemoveStructureChangedEventHandler(&entry.element, &entry.struct_handler);
+                let _ =
+                    auto.RemoveStructureChangedEventHandler(&entry.element, &entry.struct_handler);
                 let _ = auto.RemovePropertyChangedEventHandler(&entry.element, &entry.prop_handler);
             }
         }
@@ -690,7 +747,10 @@ impl WatchCache {
             self.automation = crate::win::create_automation().ok();
         }
         let auto = self.automation.as_ref().ok_or_else(|| {
-            WpError::new(ErrorCode::InternalError, "IUIAutomation unavailable for WatchWindow")
+            WpError::new(
+                ErrorCode::InternalError,
+                "IUIAutomation unavailable for WatchWindow",
+            )
         })?;
 
         let win_hwnd = HWND(hwnd as usize as *mut _);
@@ -946,12 +1006,7 @@ impl WatchCache {
 
             let quiet_remaining = if now >= min_deadline {
                 let now_shared = self.shared.now_ms();
-                let last_ev = self
-                    .shared
-                    .inner
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.last_event_ms);
+                let last_ev = self.shared.inner.lock().ok().and_then(|g| g.last_event_ms);
                 match last_ev {
                     Some(ts) => {
                         let since_last = now_shared.saturating_sub(ts);

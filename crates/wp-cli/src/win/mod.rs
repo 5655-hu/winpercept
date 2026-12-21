@@ -9,7 +9,7 @@ pub mod visual;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use windows::core::{IUnknown, Interface, VARIANT, BSTR};
+use windows::core::{IUnknown, Interface, BSTR, VARIANT};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -26,22 +26,22 @@ use windows::Win32::UI::Accessibility::{
     TreeScope_Children, TreeScope_Element, UIA_AppBarControlTypeId, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CalendarControlTypeId,
     UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
-    UIA_CONTROLTYPE_ID, UIA_ControlTypePropertyId, UIA_CustomControlTypeId,
-    UIA_DataGridControlTypeId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeaderControlTypeId,
-    UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
-    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
-    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_ListControlTypeId,
-    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
-    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollBarControlTypeId,
-    UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId, UIA_SliderControlTypeId,
-    UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId, UIA_StatusBarControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId,
-    UIA_TextControlTypeId, UIA_ThumbControlTypeId, UIA_TitleBarControlTypeId,
-    UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId, UIA_ToolBarControlTypeId,
-    UIA_ToolTipControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
-    UIA_ValuePatternId, UIA_ValueValuePropertyId, UIA_WindowControlTypeId,
+    UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
+    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_GroupControlTypeId, UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_InvokePatternId,
+    UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
+    UIA_IsPasswordPropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_ScrollBarControlTypeId, UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId,
+    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId,
+    UIA_StatusBarControlTypeId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
+    UIA_TableControlTypeId, UIA_TextControlTypeId, UIA_ThumbControlTypeId,
+    UIA_TitleBarControlTypeId, UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId,
+    UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_TreeControlTypeId,
+    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
+    UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
 };
 use windows::Win32::UI::HiDpi::{
     GetAwarenessFromDpiAwarenessContext, GetDpiForWindow, GetWindowDpiAwarenessContext,
@@ -123,7 +123,10 @@ pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
         GetWindowRect(hwnd, &mut r).map_err(|e| {
             WpError::new(
                 ErrorCode::WindowNotFound,
-                format!("GetWindowRect failed for hwnd 0x{:X}: {e:?}", hwnd.0 as usize),
+                format!(
+                    "GetWindowRect failed for hwnd 0x{:X}: {e:?}",
+                    hwnd.0 as usize
+                ),
             )
         })?;
 
@@ -142,7 +145,8 @@ pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
         } else {
             GetAncestor(fg, GA_ROOT)
         };
-        let is_foreground = !fg.0.is_null() && (hwnd == fg || (!fg_root.0.is_null() && hwnd == fg_root));
+        let is_foreground =
+            !fg.0.is_null() && (hwnd == fg || (!fg_root.0.is_null() && hwnd == fg_root));
 
         Ok(WindowSummary {
             hwnd: hwnd.0 as usize as u64,
@@ -267,7 +271,10 @@ pub(crate) fn build_cache_request(
 ) -> Result<(IUIAutomationCacheRequest, IUIAutomationCondition), WpError> {
     unsafe {
         let cache_req = automation.CreateCacheRequest().map_err(|e| {
-            WpError::new(ErrorCode::InternalError, format!("CreateCacheRequest failed: {e:?}"))
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("CreateCacheRequest failed: {e:?}"),
+            )
         })?;
         let ctrl_cond = automation.ControlViewCondition().map_err(|e| {
             WpError::new(
@@ -289,14 +296,23 @@ pub(crate) fn build_cache_request(
             UIA_ToggleToggleStatePropertyId,
         ] {
             cache_req.AddProperty(prop).map_err(|e| {
-                WpError::new(ErrorCode::InternalError, format!("AddProperty failed: {e:?}"))
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("AddProperty failed: {e:?}"),
+                )
             })?;
         }
         cache_req.SetTreeScope(TreeScope_Element).map_err(|e| {
-            WpError::new(ErrorCode::InternalError, format!("SetTreeScope failed: {e:?}"))
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("SetTreeScope failed: {e:?}"),
+            )
         })?;
         cache_req.SetTreeFilter(&ctrl_cond).map_err(|e| {
-            WpError::new(ErrorCode::InternalError, format!("SetTreeFilter failed: {e:?}"))
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("SetTreeFilter failed: {e:?}"),
+            )
         })?;
         Ok((cache_req, ctrl_cond))
     }
@@ -401,7 +417,9 @@ fn build_subtree(
         return Ok(node);
     }
 
-    let children = fetch_children(automation, elem, ctrl_cond, cache_req, depth, timeout_ms, start);
+    let children = fetch_children(
+        automation, elem, ctrl_cond, cache_req, depth, timeout_ms, start,
+    );
     for child in children {
         if takeover_flag.load(Ordering::Acquire) {
             return Err(WpError::new(
@@ -548,10 +566,11 @@ pub(crate) fn read_cached_node(elem: &IUIAutomationElement) -> RawNode {
             Ok(v) => read_value_variant(&v),
             Err(e) => Evidence::unknown(format!("CachedValue: {:?}", e.code())),
         };
-        let toggle_state = match elem.GetCachedPropertyValueEx(UIA_ToggleToggleStatePropertyId, true) {
-            Ok(v) => read_toggle_variant(&v),
-            Err(e) => Evidence::unknown(format!("CachedToggleState: {:?}", e.code())),
-        };
+        let toggle_state =
+            match elem.GetCachedPropertyValueEx(UIA_ToggleToggleStatePropertyId, true) {
+                Ok(v) => read_toggle_variant(&v),
+                Err(e) => Evidence::unknown(format!("CachedToggleState: {:?}", e.code())),
+            };
         let is_enabled = match elem.CachedIsEnabled() {
             Ok(b) => Evidence::Known(b.as_bool()),
             Err(e) => Evidence::unknown(format!("CachedIsEnabled: {:?}", e.code())),
@@ -936,27 +955,18 @@ fn read_live_state(elem: &IUIAutomationElement, hwnd_raw: u64) -> LiveElementSta
             None
         };
 
-        let name = elem
-            .CurrentName()
-            .ok()
-            .map(|b| {
-                accessible = true;
-                b.to_string()
-            });
-        let is_enabled = elem
-            .CurrentIsEnabled()
-            .ok()
-            .map(|b| {
-                accessible = true;
-                b.as_bool()
-            });
-        let has_focus = elem
-            .CurrentHasKeyboardFocus()
-            .ok()
-            .map(|b| {
-                accessible = true;
-                b.as_bool()
-            });
+        let name = elem.CurrentName().ok().map(|b| {
+            accessible = true;
+            b.to_string()
+        });
+        let is_enabled = elem.CurrentIsEnabled().ok().map(|b| {
+            accessible = true;
+            b.as_bool()
+        });
+        let has_focus = elem.CurrentHasKeyboardFocus().ok().map(|b| {
+            accessible = true;
+            b.as_bool()
+        });
         let window_title = read_window_title(hwnd_raw);
 
         LiveElementState {
@@ -1088,19 +1098,23 @@ pub fn execute_action(
         ActionKind::Focus => {
             unsafe {
                 live.elem.SetFocus().map_err(|e| {
-                    WpError::new(ErrorCode::ActionUnsupported, format!("SetFocus failed: {e:?}"))
+                    WpError::new(
+                        ErrorCode::ActionUnsupported,
+                        format!("SetFocus failed: {e:?}"),
+                    )
                 })?;
             }
             ("uia_focus".to_string(), "SetFocus succeeded".to_string())
         }
         ActionKind::Click => {
             if !force_pointer && has_invoke_pattern(&live.elem) {
-                let unk = unsafe { live.elem.GetCurrentPattern(UIA_InvokePatternId) }.map_err(|e| {
-                    WpError::new(
-                        ErrorCode::ActionUnsupported,
-                        format!("GetCurrentPattern(Invoke) failed: {e:?}"),
-                    )
-                })?;
+                let unk =
+                    unsafe { live.elem.GetCurrentPattern(UIA_InvokePatternId) }.map_err(|e| {
+                        WpError::new(
+                            ErrorCode::ActionUnsupported,
+                            format!("GetCurrentPattern(Invoke) failed: {e:?}"),
+                        )
+                    })?;
                 let invoke = unk.cast::<IUIAutomationInvokePattern>().map_err(|e| {
                     WpError::new(
                         ErrorCode::ActionUnsupported,
@@ -1140,15 +1154,19 @@ pub fn execute_action(
         }
         ActionKind::Toggle => {
             if !force_pointer && has_toggle_pattern(&live.elem) {
-                let unk = unsafe { live.elem.GetCurrentPattern(UIA_TogglePatternId) }.map_err(|_| {
-                    WpError::new(ErrorCode::ActionUnsupported, "control lacks TogglePattern")
-                })?;
+                let unk =
+                    unsafe { live.elem.GetCurrentPattern(UIA_TogglePatternId) }.map_err(|_| {
+                        WpError::new(ErrorCode::ActionUnsupported, "control lacks TogglePattern")
+                    })?;
                 let toggle = unk.cast::<IUIAutomationTogglePattern>().map_err(|_| {
                     WpError::new(ErrorCode::ActionUnsupported, "cast to TogglePattern failed")
                 })?;
                 unsafe {
                     toggle.Toggle().map_err(|e| {
-                        WpError::new(ErrorCode::ActionUnsupported, format!("Toggle failed: {e:?}"))
+                        WpError::new(
+                            ErrorCode::ActionUnsupported,
+                            format!("Toggle failed: {e:?}"),
+                        )
                     })?;
                 }
                 (
@@ -1180,7 +1198,8 @@ pub fn execute_action(
                                 )
                             })?;
                         }
-                        let immediate_rb = unsafe { val.CurrentValue().map(|b| b.to_string()).ok() };
+                        let immediate_rb =
+                            unsafe { val.CurrentValue().map(|b| b.to_string()).ok() };
                         semantic_done = true;
                         semantic_ok = immediate_rb.as_deref() == Some(text.as_str());
                     }
@@ -1314,7 +1333,9 @@ pub fn execute_action(
                 .map(|s| s.contains(substring.as_str()))
                 .unwrap_or(false),
             ExpectCondition::FocusGained => post_state.has_focus == Some(true),
-            ExpectCondition::ControlEnabled { expected } => post_state.is_enabled == Some(*expected),
+            ExpectCondition::ControlEnabled { expected } => {
+                post_state.is_enabled == Some(*expected)
+            }
             ExpectCondition::WindowTitleContains { substring } => {
                 post_state.window_title.contains(substring.as_str())
             }

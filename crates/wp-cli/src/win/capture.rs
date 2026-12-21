@@ -3,7 +3,7 @@
 
 use std::sync::mpsc;
 use std::time::Duration;
-use windows::core::{factory, HSTRING, IInspectable, Interface};
+use windows::core::{factory, IInspectable, Interface, HSTRING};
 use windows::Foundation::TypedEventHandler;
 use windows::Globalization::Language;
 use windows::Graphics::Capture::{
@@ -97,28 +97,29 @@ pub(crate) fn capture_window_bgra(hwnd_raw: u64) -> Result<CapturedFrame, WpErro
 }
 
 fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
-    let try_driver = |driver: D3D_DRIVER_TYPE| -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
-        let mut dev = None;
-        let mut ctx = None;
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                driver,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut dev),
-                None,
-                Some(&mut ctx),
-            )
-            .map_err(|e| format!("D3D11CreateDevice({driver:?}) failed: {e:?}"))?;
-        }
-        match (dev, ctx) {
-            (Some(d), Some(c)) => Ok((d, c)),
-            _ => Err("D3D11CreateDevice returned null device/context".into()),
-        }
-    };
+    let try_driver =
+        |driver: D3D_DRIVER_TYPE| -> Result<(ID3D11Device, ID3D11DeviceContext), String> {
+            let mut dev = None;
+            let mut ctx = None;
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev),
+                    None,
+                    Some(&mut ctx),
+                )
+                .map_err(|e| format!("D3D11CreateDevice({driver:?}) failed: {e:?}"))?;
+            }
+            match (dev, ctx) {
+                (Some(d), Some(c)) => Ok((d, c)),
+                _ => Err("D3D11CreateDevice returned null device/context".into()),
+            }
+        };
     try_driver(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| try_driver(D3D_DRIVER_TYPE_WARP))
 }
 
@@ -127,7 +128,9 @@ fn try_capture_wgc(hwnd: HWND) -> Result<CapturedFrame, String> {
         .map_err(|e| format!("IGraphicsCaptureItemInterop factory failed: {e:?}"))?;
     let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }
         .map_err(|e| format!("CreateForWindow failed: {e:?}"))?;
-    let size = item.Size().map_err(|e| format!("item.Size failed: {e:?}"))?;
+    let size = item
+        .Size()
+        .map_err(|e| format!("item.Size failed: {e:?}"))?;
     if size.Width <= 0 || size.Height <= 0 {
         return Err("WGC item has zero size".into());
     }
@@ -154,16 +157,15 @@ fn try_capture_wgc(hwnd: HWND) -> Result<CapturedFrame, String> {
         .map_err(|e| format!("CreateCaptureSession failed: {e:?}"))?;
 
     let (tx, rx) = mpsc::sync_channel::<Direct3D11CaptureFrame>(1);
-    let handler = TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
-        move |sender, _| {
+    let handler =
+        TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |sender, _| {
             if let Some(p) = sender.as_ref() {
                 if let Ok(frame) = p.TryGetNextFrame() {
                     let _ = tx.try_send(frame);
                 }
             }
             Ok(())
-        },
-    );
+        });
     let token = pool
         .FrameArrived(&handler)
         .map_err(|e| format!("FrameArrived subscribe failed: {e:?}"))?;
@@ -254,7 +256,10 @@ fn capture_window_gdi(hwnd: HWND) -> Result<CapturedFrame, WpError> {
         GetWindowRect(hwnd, &mut rect).map_err(|e| {
             WpError::new(
                 ErrorCode::WindowNotFound,
-                format!("GetWindowRect failed for hwnd 0x{:X}: {e:?}", hwnd.0 as usize),
+                format!(
+                    "GetWindowRect failed for hwnd 0x{:X}: {e:?}",
+                    hwnd.0 as usize
+                ),
             )
         })?;
         let width = (rect.right - rect.left).max(0) as u32;
@@ -268,12 +273,18 @@ fn capture_window_gdi(hwnd: HWND) -> Result<CapturedFrame, WpError> {
 
         let screen_dc = GetDC(HWND::default());
         if screen_dc.0.is_null() {
-            return Err(WpError::new(ErrorCode::InternalError, "GetDC(screen) returned null"));
+            return Err(WpError::new(
+                ErrorCode::InternalError,
+                "GetDC(screen) returned null",
+            ));
         }
         let mem_dc = CreateCompatibleDC(screen_dc);
         if mem_dc.0.is_null() {
             ReleaseDC(HWND::default(), screen_dc);
-            return Err(WpError::new(ErrorCode::InternalError, "CreateCompatibleDC failed"));
+            return Err(WpError::new(
+                ErrorCode::InternalError,
+                "CreateCompatibleDC failed",
+            ));
         }
 
         let mut bmi = BITMAPINFO::default();
@@ -287,12 +298,16 @@ fn capture_window_gdi(hwnd: HWND) -> Result<CapturedFrame, WpError> {
             ..Default::default()
         };
         let mut bits_ptr: *mut core::ffi::c_void = std::ptr::null_mut();
-        let bmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0)
-            .map_err(|e| {
+        let bmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0).map_err(
+            |e| {
                 let _ = DeleteDC(mem_dc);
                 ReleaseDC(HWND::default(), screen_dc);
-                WpError::new(ErrorCode::InternalError, format!("CreateDIBSection failed: {e:?}"))
-            })?;
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("CreateDIBSection failed: {e:?}"),
+                )
+            },
+        )?;
         let old_obj = SelectObject(mem_dc, HGDIOBJ(bmp.0));
         let _guard = GdiCaptureGuard {
             screen_dc,
@@ -317,9 +332,14 @@ fn capture_window_gdi(hwnd: HWND) -> Result<CapturedFrame, WpError> {
             .map_err(|e| WpError::new(ErrorCode::InternalError, format!("BitBlt failed: {e:?}")))?;
         }
         if bits_ptr.is_null() {
-            return Err(WpError::new(ErrorCode::InternalError, "DIB bits pointer was null"));
+            return Err(WpError::new(
+                ErrorCode::InternalError,
+                "DIB bits pointer was null",
+            ));
         }
-        let byte_len = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+        let byte_len = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
         let mut bgra = std::slice::from_raw_parts(bits_ptr as *const u8, byte_len).to_vec();
         if !bgra.chunks_exact(4).any(|px| px[3] != 0) {
             for px in bgra.chunks_exact_mut(4) {
@@ -349,8 +369,14 @@ fn create_ocr_engine() -> Result<OcrEngine, WpError> {
     })
 }
 
-pub(crate) fn run_winrt_ocr(bgra: &[u8], width: u32, height: u32) -> Result<Vec<OcrLineBox>, WpError> {
-    let needed = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+pub(crate) fn run_winrt_ocr(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<OcrLineBox>, WpError> {
+    let needed = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
     if width == 0 || height == 0 || bgra.len() < needed {
         return Err(WpError::new(
             ErrorCode::ZeroBounds,
@@ -359,13 +385,22 @@ pub(crate) fn run_winrt_ocr(bgra: &[u8], width: u32, height: u32) -> Result<Vec<
     }
 
     let writer = DataWriter::new().map_err(|e| {
-        WpError::new(ErrorCode::InternalError, format!("DataWriter::new failed: {e:?}"))
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("DataWriter::new failed: {e:?}"),
+        )
     })?;
     writer.WriteBytes(&bgra[..needed]).map_err(|e| {
-        WpError::new(ErrorCode::InternalError, format!("DataWriter::WriteBytes failed: {e:?}"))
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("DataWriter::WriteBytes failed: {e:?}"),
+        )
     })?;
     let buffer = writer.DetachBuffer().map_err(|e| {
-        WpError::new(ErrorCode::InternalError, format!("DataWriter::DetachBuffer failed: {e:?}"))
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("DataWriter::DetachBuffer failed: {e:?}"),
+        )
     })?;
     let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
         &buffer,
@@ -384,11 +419,24 @@ pub(crate) fn run_winrt_ocr(bgra: &[u8], width: u32, height: u32) -> Result<Vec<
     let engine = create_ocr_engine()?;
     let ocr_res = engine
         .RecognizeAsync(&bitmap)
-        .map_err(|e| WpError::new(ErrorCode::InternalError, format!("RecognizeAsync failed: {e:?}")))?
+        .map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("RecognizeAsync failed: {e:?}"),
+            )
+        })?
         .get()
-        .map_err(|e| WpError::new(ErrorCode::InternalError, format!("RecognizeAsync::get failed: {e:?}")))?;
+        .map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("RecognizeAsync::get failed: {e:?}"),
+            )
+        })?;
     let lines = ocr_res.Lines().map_err(|e| {
-        WpError::new(ErrorCode::InternalError, format!("OcrResult::Lines failed: {e:?}"))
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("OcrResult::Lines failed: {e:?}"),
+        )
     })?;
 
     let max_w = width as i32;
@@ -445,7 +493,11 @@ pub(crate) fn split_ocr_words(
     if valid.is_empty() {
         return Vec::new();
     }
-    let max_word_h = valid.iter().map(|(_, r)| r.bottom - r.top).max().unwrap_or(0);
+    let max_word_h = valid
+        .iter()
+        .map(|(_, r)| r.bottom - r.top)
+        .max()
+        .unwrap_or(0);
     let gap_threshold = ((max_word_h as f32) * 1.35).round().max(24.0) as i32;
 
     let mut segments: Vec<OcrLineBox> = Vec::new();
@@ -509,12 +561,60 @@ mod tests {
     #[test]
     fn split_ocr_words_splits_wide_horizontal_gaps_and_keeps_phrases() {
         let words = vec![
-            ("确".into(), Rect { left: 246, top: 371, right: 278, bottom: 410 }),
-            ("认".into(), Rect { left: 282, top: 371, right: 314, bottom: 410 }),
-            ("提".into(), Rect { left: 318, top: 371, right: 350, bottom: 410 }),
-            ("交".into(), Rect { left: 354, top: 371, right: 386, bottom: 410 }),
-            ("导".into(), Rect { left: 540, top: 371, right: 572, bottom: 410 }),
-            ("出".into(), Rect { left: 576, top: 371, right: 608, bottom: 410 }),
+            (
+                "确".into(),
+                Rect {
+                    left: 246,
+                    top: 371,
+                    right: 278,
+                    bottom: 410,
+                },
+            ),
+            (
+                "认".into(),
+                Rect {
+                    left: 282,
+                    top: 371,
+                    right: 314,
+                    bottom: 410,
+                },
+            ),
+            (
+                "提".into(),
+                Rect {
+                    left: 318,
+                    top: 371,
+                    right: 350,
+                    bottom: 410,
+                },
+            ),
+            (
+                "交".into(),
+                Rect {
+                    left: 354,
+                    top: 371,
+                    right: 386,
+                    bottom: 410,
+                },
+            ),
+            (
+                "导".into(),
+                Rect {
+                    left: 540,
+                    top: 371,
+                    right: 572,
+                    bottom: 410,
+                },
+            ),
+            (
+                "出".into(),
+                Rect {
+                    left: 576,
+                    top: 371,
+                    right: 608,
+                    bottom: 410,
+                },
+            ),
         ];
         let segs = split_ocr_words(&words, "确 认 提 交 导 出", 1000, 800);
         assert_eq!(segs.len(), 2);

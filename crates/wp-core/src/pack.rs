@@ -111,8 +111,7 @@ fn fold_walk(
     let is_password = node.is_password.as_known().copied().unwrap_or(false);
 
     let interactive = !is_titlebar
-        && (is_interactive_role(&node.role)
-            || (is_focusable && !is_container_role(&node.role)));
+        && (is_interactive_role(&node.role) || (is_focusable && !is_container_role(&node.role)));
 
     let ref_id = match registry.as_deref_mut() {
         Some(reg) => reg.alloc_ref_id(),
@@ -178,10 +177,7 @@ pub fn compute_uia_quality_score(win_rect: Rect, nodes: &[FlatNode], timed_out: 
     let interactive: Vec<&FlatNode> = nodes
         .iter()
         .filter(|n| {
-            n.is_interactive
-                && !is_container_role(&n.role)
-                && !n.is_offscreen
-                && n.rect.area() > 0
+            n.is_interactive && !is_container_role(&n.role) && !n.is_offscreen && n.rect.area() > 0
         })
         .collect();
     let win_area = win_rect.area().max(1) as f64;

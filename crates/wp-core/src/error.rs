@@ -112,7 +112,11 @@ impl WpError {
 
 impl std::fmt::Display for WpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?} ({:?}): {}", self.code, self.disposition, self.message)
+        write!(
+            f,
+            "{:?} ({:?}): {}",
+            self.code, self.disposition, self.message
+        )
     }
 }
 

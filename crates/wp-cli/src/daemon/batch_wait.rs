@@ -126,7 +126,10 @@ pub(crate) fn eval_wait_for_inner(
         return Ok(takeover_wait_receipt(engine, &cond_label, 0));
     }
 
-    let timeout_ms = req.timeout_ms.unwrap_or(DEFAULT_WAIT_TIMEOUT_MS).clamp(50, 30_000);
+    let timeout_ms = req
+        .timeout_ms
+        .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
+        .clamp(50, 30_000);
     let deadline = start + Duration::from_millis(timeout_ms);
 
     // Pre-flight & setup depending on condition kind
@@ -189,7 +192,9 @@ pub(crate) fn eval_wait_for_inner(
         let quiet = (*quiet_ms).clamp(40, 5000);
         let mut quiet_start = Instant::now();
         loop {
-            if engine.is_frozen_or_paused() || engine.invalidate_pending_flag().load(Ordering::Acquire) {
+            if engine.is_frozen_or_paused()
+                || engine.invalidate_pending_flag().load(Ordering::Acquire)
+            {
                 return Ok(takeover_wait_receipt(
                     engine,
                     &cond_label,
@@ -249,7 +254,8 @@ pub(crate) fn eval_wait_for_inner(
     let mut should_eval = true;
 
     loop {
-        if engine.is_frozen_or_paused() || engine.invalidate_pending_flag().load(Ordering::Acquire) {
+        if engine.is_frozen_or_paused() || engine.invalidate_pending_flag().load(Ordering::Acquire)
+        {
             return Ok(takeover_wait_receipt(
                 engine,
                 &cond_label,
@@ -321,11 +327,7 @@ pub(crate) fn eval_wait_for_inner(
                             let matched = if let Some(exp) = expected {
                                 node.value.as_known().map(|v| v == exp).unwrap_or(false)
                                     || (node.value.is_absent()
-                                        && node
-                                            .name
-                                            .as_known()
-                                            .map(|n| n == exp)
-                                            .unwrap_or(false))
+                                        && node.name.as_known().map(|n| n == exp).unwrap_or(false))
                             } else {
                                 node.value != baseline_value
                                     || (node.value.is_absent()
@@ -403,7 +405,8 @@ pub(crate) fn eval_wait_for_inner(
                 start.elapsed().as_millis() as u64,
             ));
         }
-        should_eval = got_events || last_poll_at.elapsed() >= Duration::from_millis(fallback_poll_ms);
+        should_eval =
+            got_events || last_poll_at.elapsed() >= Duration::from_millis(fallback_poll_ms);
     }
 }
 
@@ -467,7 +470,8 @@ pub(crate) fn handle_batch(engine: &mut DaemonEngine, req: BatchRequest) -> Daem
     let mut last_act_hwnd: Option<u64> = None;
 
     for (idx, step) in req.steps.iter().enumerate() {
-        if engine.is_frozen_or_paused() || engine.invalidate_pending_flag().load(Ordering::Acquire) {
+        if engine.is_frozen_or_paused() || engine.invalidate_pending_flag().load(Ordering::Acquire)
+        {
             freeze_latency_ms = engine.takeover_controller().measure_freeze_latency();
             let err = WpError::new(
                 ErrorCode::UserTakeoverActive,

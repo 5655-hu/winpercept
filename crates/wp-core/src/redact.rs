@@ -96,15 +96,16 @@ fn match_secret_at(bytes: &[u8], i: usize) -> Option<(usize, &'static str)> {
     }
 
     // 2. JWT: eyJ... . eyJ... . sig...
-    if i + 3 < bytes.len()
-        && &bytes[i..i + 3] == b"eyJ"
-        && (i == 0 || !is_word_byte(bytes[i - 1]))
+    if i + 3 < bytes.len() && &bytes[i..i + 3] == b"eyJ" && (i == 0 || !is_word_byte(bytes[i - 1]))
     {
         let mut j = i + 3;
         while j < bytes.len() && is_jwt_char(bytes[j]) {
             j += 1;
         }
-        if j - (i + 3) >= 8 && j + 4 < bytes.len() && bytes[j] == b'.' && &bytes[j + 1..j + 4] == b"eyJ"
+        if j - (i + 3) >= 8
+            && j + 4 < bytes.len()
+            && bytes[j] == b'.'
+            && &bytes[j + 1..j + 4] == b"eyJ"
         {
             let p2_start = j + 4;
             j = p2_start;
@@ -125,9 +126,7 @@ fn match_secret_at(bytes: &[u8], i: usize) -> Option<(usize, &'static str)> {
     }
 
     // 3. sk-[A-Za-z0-9_-]{16,}
-    if i + 3 <= bytes.len()
-        && &bytes[i..i + 3] == b"sk-"
-        && (i == 0 || !is_word_byte(bytes[i - 1]))
+    if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"sk-" && (i == 0 || !is_word_byte(bytes[i - 1]))
     {
         let mut j = i + 3;
         while j < bytes.len() && is_sk_char(bytes[j]) {
@@ -214,7 +213,9 @@ fn match_inline_kv_at(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
                     if b.is_ascii_whitespace() {
                         break;
                     }
-                } else if b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}') {
+                } else if b.is_ascii_whitespace()
+                    || matches!(b, b'"' | b'\'' | b',' | b';' | b')' | b']' | b'}')
+                {
                     break;
                 }
                 j += 1;

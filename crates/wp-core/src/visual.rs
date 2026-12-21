@@ -158,7 +158,9 @@ impl VisualCaptureStore {
             .ok_or_else(|| {
                 WpError::new(
                     ErrorCode::CaptureStale,
-                    format!("capture_id '{capture_id}' not found or evicted; re-run inspect_visual"),
+                    format!(
+                        "capture_id '{capture_id}' not found or evicted; re-run inspect_visual"
+                    ),
                 )
             })?;
 
@@ -192,16 +194,12 @@ impl VisualCaptureStore {
             }
         }
 
-        let mark = cap
-            .marks
-            .iter()
-            .find(|m| m.id == mark_id)
-            .ok_or_else(|| {
-                WpError::new(
-                    ErrorCode::RefNotFound,
-                    format!("visual mark '{mark_id}' not found in capture '{capture_id}'"),
-                )
-            })?;
+        let mark = cap.marks.iter().find(|m| m.id == mark_id).ok_or_else(|| {
+            WpError::new(
+                ErrorCode::RefNotFound,
+                format!("visual mark '{mark_id}' not found in capture '{capture_id}'"),
+            )
+        })?;
 
         if let Some(cur_hash) = current_mark_dhash {
             let dist = hamming_distance(mark.dhash, cur_hash);
@@ -355,7 +353,10 @@ pub fn compute_dhash_from_luma(luma: &[u8], width: u32, height: u32) -> u64 {
 pub fn compute_dhash_from_bgra(bgra: &[u8], width: u32, height: u32, roi: Option<Rect>) -> u64 {
     if width == 0
         || height == 0
-        || bgra.len() < (width as usize).saturating_mul(height as usize).saturating_mul(4)
+        || bgra.len()
+            < (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(4)
     {
         return 0;
     }
@@ -453,7 +454,10 @@ pub fn nms_dedup(
         if kept.len() >= max_marks {
             break;
         }
-        if kept.iter().all(|k| rect_iou(k.rect, cand.rect) <= iou_thresh) {
+        if kept
+            .iter()
+            .all(|k| rect_iou(k.rect, cand.rect) <= iou_thresh)
+        {
             kept.push(cand);
         }
     }
@@ -551,12 +555,7 @@ pub fn scale_rect_to_buffer(
 
 /// Map a capture/ROI buffer rectangle back into unscaled physical screen coordinates
 /// relative to `origin`.
-pub fn unscale_rect_from_buffer(
-    buf_rect: Rect,
-    origin: Rect,
-    scale_x: f64,
-    scale_y: f64,
-) -> Rect {
+pub fn unscale_rect_from_buffer(buf_rect: Rect, origin: Rect, scale_x: f64, scale_y: f64) -> Rect {
     let sx = if scale_x.is_finite() && scale_x > 0.0 {
         scale_x
     } else {

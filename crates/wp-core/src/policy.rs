@@ -86,10 +86,7 @@ impl PolicyDecision {
 
 fn exe_basename(process_name: &str) -> &str {
     let trimmed = process_name.trim();
-    trimmed
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(trimmed)
+    trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed)
 }
 
 /// Deterministic 4-tier policy evaluator.
@@ -176,7 +173,11 @@ impl PolicyEngine {
         })
     }
 
-    pub fn is_destructive(&self, name: &Evidence<String>, automation_id: &Evidence<String>) -> bool {
+    pub fn is_destructive(
+        &self,
+        name: &Evidence<String>,
+        automation_id: &Evidence<String>,
+    ) -> bool {
         is_destructive_with_keywords(name, automation_id, &self.destructive_keywords)
     }
 
@@ -216,7 +217,11 @@ impl PolicyEngine {
                 ErrorCode::PrivacyAppBlocked,
                 format!(
                     "access to privacy-protected application '{}' is blocked by [pii_deny_apps]",
-                    if process_name.is_empty() { title } else { process_name }
+                    if process_name.is_empty() {
+                        title
+                    } else {
+                        process_name
+                    }
                 ),
             ));
         }
@@ -226,7 +231,11 @@ impl PolicyEngine {
                 ErrorCode::PolicyDenied,
                 format!(
                     "Tier 3 security/admin window '{}' is blocked under '{}' profile",
-                    if process_name.is_empty() { title } else { process_name },
+                    if process_name.is_empty() {
+                        title
+                    } else {
+                        process_name
+                    },
                     self.profile.as_str()
                 ),
             ));
@@ -255,7 +264,11 @@ impl PolicyEngine {
                 ErrorCode::PrivacyAppBlocked,
                 format!(
                     "access to privacy-protected application '{}' is blocked by [pii_deny_apps]",
-                    if process_name.is_empty() { title } else { process_name }
+                    if process_name.is_empty() {
+                        title
+                    } else {
+                        process_name
+                    }
                 ),
             ));
         }
@@ -269,7 +282,11 @@ impl PolicyEngine {
                 ErrorCode::PolicyDenied,
                 format!(
                     "Tier 3 security/registry/auth target '{}' is denied under '{}' profile",
-                    if process_name.is_empty() { title } else { process_name },
+                    if process_name.is_empty() {
+                        title
+                    } else {
+                        process_name
+                    },
                     self.profile.as_str()
                 ),
             ));
@@ -286,7 +303,8 @@ impl PolicyEngine {
             )),
             PolicyProfile::VmSandbox => PolicyDecision::Allow,
             PolicyProfile::Standard => {
-                if tier == RiskTier::DestructiveExternal && self.safety.require_consent_on_destructive
+                if tier == RiskTier::DestructiveExternal
+                    && self.safety.require_consent_on_destructive
                 {
                     let expected_scope =
                         Self::expected_consent_scope(snapshot_id, &bound.ref_id, action);
@@ -407,33 +425,33 @@ impl PolicyEngine {
             }
             ChannelRequest::Sys(SysOp::SetClipboardText { .. })
             | ChannelRequest::Excel(ExcelOp::WriteCell { .. } | ExcelOp::WriteRange { .. })
-            | ChannelRequest::Cdp(
-                CdpOp::ClickSelector { .. } | CdpOp::SetValueSelector { .. },
-            ) => match self.profile {
-                PolicyProfile::Readonly => PolicyDecision::Deny(WpError::new(
-                    ErrorCode::PolicyDenied,
-                    format!(
-                        "mutating channel op '{}' is denied under 'readonly' policy profile",
-                        channel_op_label(req)
-                    ),
-                )),
-                PolicyProfile::VmSandbox => PolicyDecision::Allow,
-                PolicyProfile::Standard => {
-                    if !self.channels.require_consent_on_mutating {
-                        return PolicyDecision::Allow;
-                    }
-                    let expected_scope = Self::expected_channel_consent_scope(req)
-                        .expect("mutating channel op must define consent scope");
-                    if consent_token == Some(expected_scope.as_str()) {
-                        PolicyDecision::Allow
-                    } else {
-                        PolicyDecision::RequireConsent {
-                            reason: channel_consent_reason(req),
-                            expected_scope,
+            | ChannelRequest::Cdp(CdpOp::ClickSelector { .. } | CdpOp::SetValueSelector { .. }) => {
+                match self.profile {
+                    PolicyProfile::Readonly => PolicyDecision::Deny(WpError::new(
+                        ErrorCode::PolicyDenied,
+                        format!(
+                            "mutating channel op '{}' is denied under 'readonly' policy profile",
+                            channel_op_label(req)
+                        ),
+                    )),
+                    PolicyProfile::VmSandbox => PolicyDecision::Allow,
+                    PolicyProfile::Standard => {
+                        if !self.channels.require_consent_on_mutating {
+                            return PolicyDecision::Allow;
+                        }
+                        let expected_scope = Self::expected_channel_consent_scope(req)
+                            .expect("mutating channel op must define consent scope");
+                        if consent_token == Some(expected_scope.as_str()) {
+                            PolicyDecision::Allow
+                        } else {
+                            PolicyDecision::RequireConsent {
+                                reason: channel_consent_reason(req),
+                                expected_scope,
+                            }
                         }
                     }
                 }
-            },
+            }
         }
     }
 
@@ -533,7 +551,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn sheet_or_active(sheet: Option<&str>) -> &str {
-    sheet.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("active")
+    sheet
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("active")
 }
 
 fn channel_op_label(req: &ChannelRequest) -> &'static str {
