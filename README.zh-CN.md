@@ -52,7 +52,7 @@ WinPercept 通过可序列化的 `WorkerRequest` / `WorkerResponse` 边界，将
 </div>
 
 - **`wp-core`**（[`crates/wp-core/`](./crates/wp-core)）：纯 Rust 不变量底座——三态证据 `Evidence<T>`（`Known | Absent | Unknown`）、五层控件指纹与墓碑 `RefRegistry`、硬 UTF-8 字节/节点编译器（`pack`）、语义 `diff`（`> 60%` 自动重置）、4 级策略引擎 `PolicyEngine`、三层隐私脱敏 `redact`、`TakeoverCore`、按需脱敏飞行黑匣子 `flight_recorder`（`F1–F6` + 零依赖纯 Rust 存储型 PKZIP `zip_store`）、视觉凭据与熔断模块 `visual`（`VisualCaptureStore` / `VisualCircuitBreaker` / `dHash`）及 `SQLite WAL` 幂等日志。
-- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）且带 `max_restarts`/`ping_timeout_ms` 预算控制的 `--worker-mode` 子进程隔离、默认开启的穿透式 HUD 状态角标与操作期屏幕边缘高亮框（可用 `--no-hud` / `WINPERCEPT_HUD=0` 关闭，CI 环境自动关闭）与自 PID UIA 过滤、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）、`Raw Input` + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（`ch-sys`、`Excel COM STA`、`Edge CDP` WebSocket），以及 `WGC` + `WinRT OCR` + 局部 `SoM` 视觉兜底。
+- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）且带 `max_restarts`/`ping_timeout_ms` 预算控制的 `--worker-mode` 子进程隔离、默认开启的穿透式 HUD 状态角标与操作期屏幕边缘高亮框（可用 `--no-hud` / `WINPERCEPT_HUD=0` 关闭，CI 环境自动关闭）与自 PID UIA 过滤、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）、`Raw Input` + `TakeoverMouseTelemetry` 位移采样遥测 + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（`ch-sys`、`Excel COM STA`、`Edge CDP` WebSocket 及 HTTP/1.1 keep-alive 响应读取器），以及 `WGC` + `WinRT OCR` + 局部 `SoM` 视觉兜底。
 - **`sdks/python/`**（[`sdks/python/`](./sdks/python)）：零外部依赖的异步 `ctypes` 命名管道 Python SDK（`WinPerceptClient`）。
 
 ---
@@ -66,7 +66,7 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 | `desktop_list` | 枚举桌面顶层可见窗口（`HWND`、`PID`、DPI 感知、标题） | 自动屏蔽 `[pii_deny_apps]` 敏感标题并脱敏密钥 |
 | `observe` | 通过 `UIA3 CacheRequest` 采集窗口全量紧凑快照或语义 `diff` | 硬预算 `<= 4 KB` / `40` 节点（Diff `<= 1.2 KB`）；`quality < 0.25` 时标记 `escalate_ocr` |
 | `query` | 在当前快照中按 `role`、`name_contains`、`automation_id`、`interactive_only` 过滤 | 只读查询已提交的 `RefRegistry` 快照 |
-| `act` | 对 `ref_id`/视觉标记/窗口执行 `click`、`double_click`、`focus`、`toggle`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、RAII 按键/鼠标释放、`EffectWitness` 后验、`idempotency_key` |
+| `act` | 对 `ref_id`/视觉标记/窗口执行 `click`、`double_click`、`focus`、`toggle`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、RAII 按键/鼠标释放、`type_text` 归一化回读与纯乱序 `SetValue` 自愈、`EffectWitness` 后验、`idempotency_key` |
 | `batch` | 顺序执行 `act` / `wait_for` 步骤（默认遇错即停） | `Raw Input` 接管时立即中断并生成有界 `delta_compact` |
 | `wait_for` | 事件驱动等待（窗口开关、控件出现/消失、启用、值变化、`ui_idle`） | 基于 `WinEventHook` + `Condvar`（无死循环轮询），`< 1 ms` 接管唤醒 |
 | `session_control` | 控制 `wp-daemon` 会话（`status`、`pause`、`resume`、`shutdown`） | `resume` 时立即作废全部历史 `ref_id`，防止人工接管后误用旧句柄 |
@@ -78,8 +78,8 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（当前本地 `main`：**129/129 通过**，`65` `wp-cli` + `5` `worker_recovery` + `1` `wp-core` 单元测试 + `54` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
-- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（当前本地 `main`：**6/6 通过**，`0.707s`，零外部依赖）。
+- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（当前 `main`：**138/138 通过**，`74` `wp-cli` + `5` `worker_recovery` + `1` `wp-core` 单元测试 + `54` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（当前 `main`：**6/6 通过**，`0.944s`，零外部依赖）。
 - **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**：
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
   - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
@@ -107,7 +107,7 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 - **默认拒绝的多通道权限控制（`v1.1.0`）**：
   - `ch-sys` 在 `Standard` 与 `Readonly` 策略下默认 `allowed_read_roots = []` 且 `allow_clipboard_read = false`；需通过 `winpercept daemon --allow-read-root <DIR>`（可重复）及 `--allow-clipboard-read` 显式授权。
   - 文件读取在路径解析前拦截 `\\?\` / `\\.\` 设备路径、盘符相对路径、`..` 穿越与 NTFS 备用数据流（ADS），并对允许根目录与目标路径执行规范化（解析符号链接/联接点，缺失目标向上回溯最近存在祖先）与 `Path::starts_with` 校验，同时强制执行不可绕过的内置+配置敏感路径黑名单（`.ssh`、`.aws`、`.gnupg`、`.kube`、`.azure`、Chrome/Edge/Firefox 配置目录、`Windows/System32/config`、`NTUSER.DAT`、`.env`）。
-  - 全部 5 项写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector`）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。其中携带写入内容的操作会把完整 64 位十六进制 `SHA-256` 载荷哈希纳入 token 范围。
+  - 全部 5 项写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector`）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。其中携带写入内容的操作会把完整 64 位十六进制 `SHA-256` 载荷哈希纳入 token 范围。当前 `main` 中，Excel 写入在 `Standard` 下还强制要求显式非空 `workbook` 并拒绝 `ReadOnly=true` 工作簿（`WP-045`）；CDP 变更操作拒绝 `first`/`active` 别名，将 token 绑定到 `:origin=<sha256>:nav=<loaderId>` 并在同 WebSocket 执行前经 `Page.getFrameTree` 复验（`WP-047`），同时将合成 DOM 点击显式标为 `is_trusted: false`（`OBS-018`）。
   - Worker 侧执行 `ch-sys` 读取（`FileStat`、`ReadFileTail`）时，会在读取元数据或字节前对**已打开的文件句柄**调用 `GetFinalPathNameByHandleW` 再次校验 `allowed_read_roots` 与敏感路径黑名单，消除检查与打开之间的 TOCTOU 竞态。
   - **`consent_token` 审批边界说明**：UI Tier 2 破坏性动作与写操作通道的 `consent_token` 均为按操作生成的确定性字符串，缺失时 `CONSENT_REQUIRED`（`disposition: need_user_approval`）会返回 `expected_consent_token=<scope>`。因此它能约束单次操作范围并要求多一步确认调用，但**单靠该机制不等于真人审批**；真正的人工审批取决于 MCP 客户端/宿主是否拦截 `CONSENT_REQUIRED` 并交由用户确认（详见 [`SECURITY.md`](./SECURITY.md)）。
 - **验证证据边界校准**：`S1`–`S4`、`Layer A` 与 `Layer B`（4 任务 `offline_harness_verified` 消融）用于验证受控 WinForms/Canvas/模拟 CDP 夹具及本地靶标上的确定性安全不变量，不能替代长期真实应用兼容性测试或独立第三方安全审计。
@@ -163,7 +163,7 @@ uv run python .\packaging\winget\validate_winget.py
 > [!NOTE]
 > `winpercept` 目前**尚未发布**到 `npm` 公共源（`registry.npmjs.org`），也**尚未提交合入**官方 `microsoft/winget-pkgs` 仓库。`packaging/npm/` 与 `packaging/winget/` 中提供的是已完成校验的仓库内打包配置，目前供本地直接调用或后续正式上架提交使用。
 
-SmartScreen 说明及 `SignPath.io` 开源签名流水线详见 [`docs/SIGNING_SIGNPATH.md`](./docs/SIGNING_SIGNPATH.md)。
+SmartScreen 说明及预置的 `SignPath.io` 开源签名流水线模板详见 [`docs/SIGNING_SIGNPATH.md`](./docs/SIGNING_SIGNPATH.md) 与 [`.github/workflows/release.yml`](./.github/workflows/release.yml)。
 
 ### 从源码编译与运行测试
 
@@ -196,7 +196,7 @@ cargo build --release
 .\target\release\winpercept.exe act --ref e4 --action click
 .\target\release\winpercept.exe session-control status
 # 显式启动守护进程（桌面环境默认显示 HUD 提示；可用 --no-hud 或 WINPERCEPT_HUD=0 关闭，WINPERCEPT_HUD_EXCLUDE_CAPTURE=0 可让截图也包含 HUD）
-.\target\release\winpercept.exe daemon --hud --record-failures --allow-read-root .\data --allow-clipboard-read
+.\target\release\winpercept.exe daemon --record-failures --allow-read-root .\data --allow-clipboard-read
 .\target\release\winpercept.exe flight-record status
 .\target\release\winpercept.exe flight-record export --out .\flight_bundle.zip
 
@@ -232,7 +232,7 @@ winpercept/
 │   ├── budget.default.toml    # 硬 UTF-8 字节与节点上限（4096B / 40 节点；Diff 1200B）
 │   └── policy.standard.toml   # 4 级安全策略、隐私黑名单、Raw Input 接管阈值
 ├── crates/
-│   ├── wp-core/               # 纯 Rust 核心逻辑与 43 个确定性契约测试
+│   ├── wp-core/               # 纯 Rust 核心逻辑与 54 个确定性契约测试
 │   └── wp-cli/                # 单二进制：守护进程、--worker-mode、多通道、WGC/OCR/SoM、MCP 与 CLI
 ├── sdks/
 │   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK
@@ -256,6 +256,7 @@ winpercept/
 - [x] **Phase 2（`v0.2.0`）**：7 重前检、`EffectWitness`、语义 `diff`、`batch` 与 `wait_for`、三层脱敏、`Raw Input` `< 1 ms` 接管、`15/15` `S1` 对抗测试集
 - [x] **Phase 3（`v0.3.0`）**：可强杀 `--worker-mode`（`Job Object`）、`ch-sys`、`Excel COM (STA)`、`Edge CDP`、`WGC` + `WinRT OCR` + 局部 `SoM`、Python SDK、`S2–S4` 评测集
 - [x] **Phase 4（`v1.0.0`）**：`ProcessWorker` `max_restarts`/`ping_timeout_ms` 预算控制、按需脱敏 `flight_recorder` `F1–F6` zip 导出、可选 `--hud` 与自 PID 过滤、`Layer A` 与 `Layer B`（`offline_harness_verified`）消融评测、`SHA-256` GitHub Release 产物与通过校验的仓库内 `packaging/winget/`、`packaging/npm/` 定义（[`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)）
+- [x] **`v1.1.1` 后加固（`main`）**：默认开启 HUD 边框与 `TakeoverMouseTelemetry`、Excel 强制显式 `workbook` 与只读拒绝（`WP-045`）、CDP HTTP/1.1 keep-alive 读取器（`WP-046`）、CDP `origin+loaderId` token 绑定与 `is_trusted: false`（`WP-047`/`OBS-018`）、`type_text` 精确回读守卫与纯乱序 `ValuePattern::SetValue` 自愈（`WP-048`/`OBS-019`）、CI 升至 Node 24（`@v6`）以及 `.github/workflows/release.yml` `SignPath.io` 签名模板（`WP-009`）
 
 ---
 
