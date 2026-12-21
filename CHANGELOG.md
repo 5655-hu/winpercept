@@ -6,6 +6,12 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Journal Spawn Serialization, Active-Journal Quarantine Guard & CLI Validation (`WP-025`–`WP-030`, `OBS-006`, `wp-core`, `wp-cli`)**:
+  - Added per-pipe Windows named-mutex serialization (`Local\winpercept-spawn-<hash>`) and `CREATE_NEW_PROCESS_GROUP` in `call_or_spawn_daemon`, re-probing the pipe inside the lock so racing clients do not spawn duplicate daemons against `journal.db`.
+  - Exposed canonical `SessionStatus.journal_path` (`#[serde(default)]`) and added `canonicalize_path_for_compare` / `same_path` (resolving `..`, relative paths, symlinks/junctions, 8.3 names, and `\\?\` prefixes) so `doctor --quarantine-journal --yes` blocks active custom-path daemons with `JOURNAL_IN_USE` and a shutdown command.
+  - Updated `quarantine_journal` to classify Windows sharing/lock violations (`os_error` `32`/`33`) as `JOURNAL_IN_USE`, remove empty `journal-backup-*` directories when nothing moved, and emit `noop: true` when no journal files exist; changed absent `JournalFileMeta.size_bytes` to `Option<u64>` (`null`).
+  - Decoupled `doctor`'s `daemon_pipe` check from storage failures (idle/unreachable pipe stays `warn`, failed checks reported in `start_blocked_by_failed_checks`).
+  - Added `--version` / `-V`, `--flag=VALUE` support (including leading `--pipe=<NAME>`), and strict `validate_flags` checks for `doctor` and `daemon` (rejecting missing values consuming `--flags` and unknown flags with exit code `2`).
 - **G6 Multi-Sample Geometry Stability & Moving Fixture Hardening (`wp-cli`, `eval/`)**:
   - Updated `check_gate_g6` to sample immediately (catching drift during G5) and every `20ms` over a `60ms` window (`3×20ms`), preventing Windows timer jitter (`>40ms` tick) or fast oscillations returning to start from bypassing G6; added 4 deterministic unit tests.
   - Re-checked `watch_cache.needs_stability_check(hwnd_raw)` inside `run_pointer_gates` so `LOCATIONCHANGE` events arriving during G1–G5 still trigger G6.

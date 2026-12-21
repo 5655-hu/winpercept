@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{
+    CloseHandle, LocalFree, HANDLE, HLOCAL, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0,
+};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -27,11 +29,13 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
+use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use wp_core::config::RuntimeConfig;
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::protocol::{DaemonRequest, DaemonResponse, SessionAction, SessionStatus};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const ERROR_PIPE_BUSY_CODE: i32 = 231;
 
 /// Per-user Named Pipe path (`\\.\pipe\winpercept-<sanitized-user>`).
@@ -175,6 +179,7 @@ fn handle_session_control_fast(
         flight_recorder_enabled: snap.flight_recorder_enabled,
         flight_events_count: snap.flight_events_count,
         hud_enabled: snap.hud_enabled,
+        journal_path: snap.journal_path,
     }
 }
 
@@ -441,10 +446,55 @@ pub fn probe_daemon_status(pipe_name: &str) -> Result<SessionStatus, WpError> {
     }
 }
 
+struct SpawnMutexGuard {
+    handle: HANDLE,
+    locked: bool,
+}
+
+impl SpawnMutexGuard {
+    fn acquire(pipe_name: &str, timeout_ms: u32) -> Option<Self> {
+        // Stable FNV-1a hash of lowercase pipe name for per-pipe spawn serialization.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in pipe_name.to_ascii_lowercase().bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        let mutex_name = HSTRING::from(format!(r"Local\winpercept-spawn-{hash:016x}"));
+        unsafe {
+            let handle = CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())).ok()?;
+            let wait = WaitForSingleObject(handle, timeout_ms);
+            let locked = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+            if !locked {
+                let _ = CloseHandle(handle);
+                return None;
+            }
+            Some(Self { handle, locked })
+        }
+    }
+}
+
+impl Drop for SpawnMutexGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if self.locked {
+                let _ = ReleaseMutex(self.handle);
+            }
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
 /// Send one `DaemonRequest` over the Named Pipe, retrying `ERROR_PIPE_BUSY` (`WaitNamedPipeW`)
-/// up to 3 attempts before auto-spawning `wp-daemon` (surfacing early daemon exit stderr immediately).
+/// up to 3 attempts before auto-spawning `wp-daemon` (serialized per pipe via a named mutex,
+/// surfacing early daemon exit stderr immediately).
 pub fn call_or_spawn_daemon(pipe_name: &str, req: &DaemonRequest) -> Result<DaemonResponse, WpError> {
     if let Ok(resp) = send_with_busy_retry(pipe_name, req, 3, 1000) {
+        return Ok(resp);
+    }
+
+    // Serialize concurrent client spawns for the same pipe (e.g. MCP + CLI racing on startup).
+    let _spawn_guard = SpawnMutexGuard::acquire(pipe_name, 3000);
+    if let Ok(resp) = send_with_busy_retry(pipe_name, req, 2, 250) {
         return Ok(resp);
     }
 
@@ -475,7 +525,7 @@ pub fn call_or_spawn_daemon(pipe_name: &str, req: &DaemonRequest) -> Result<Daem
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr_stdio)
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map_err(|e| {
             let _ = std::fs::remove_file(&err_log_path);

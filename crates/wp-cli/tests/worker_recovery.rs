@@ -362,3 +362,146 @@ fn doctor_json_diagnoses_corrupt_journal_and_quarantines_with_confirmation() {
     assert!(err_txt.contains("stage=create_dir"));
     assert!(err_txt.contains("sidecars=["));
 }
+
+#[test]
+fn doctor_decouples_pipe_guards_live_custom_journal_and_validates_cli() {
+    let bin = env!("CARGO_BIN_EXE_winpercept");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_dir = std::env::temp_dir().join(format!("wp_doc2_test_{}-{}", std::process::id(), nonce));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let _dir_guard = TempDirGuard(temp_dir.clone());
+
+    // 1. --version and -V exit 0.
+    for flag in ["--version", "-V"] {
+        let out = Command::new(bin).arg(flag).output().expect("run version");
+        assert_eq!(out.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("winpercept v"));
+    }
+
+    // 2. Missing value consuming next flag & unknown flags exit 2 (WP-029).
+    let miss = Command::new(bin)
+        .args(["doctor", "--journal", "--json"])
+        .output()
+        .expect("doctor missing value");
+    assert_eq!(miss.status.code(), Some(2));
+    let unk = Command::new(bin)
+        .args(["doctor", "--quarantine-journl", "--json"])
+        .output()
+        .expect("doctor unknown flag");
+    assert_eq!(unk.status.code(), Some(2));
+
+    // 3. --pipe=VALUE + corrupt journal keeps unrelated daemon_pipe as warn (WP-026, WP-028, OBS-006).
+    let unused_pipe = format!(r"\\.\pipe\winpercept-unused-{}-{}", std::process::id(), nonce);
+    let corrupt_db = temp_dir.join("journal.db");
+    std::fs::write(&corrupt_db, b"BAD_HEADER_BYTES_0123456789").unwrap();
+    let doc = Command::new(bin)
+        .args([
+            format!("--pipe={unused_pipe}"),
+            "doctor".into(),
+            format!("--journal={}", corrupt_db.display()),
+            "--json".into(),
+        ])
+        .output()
+        .expect("run doctor corrupt with eq flags");
+    assert_eq!(doc.status.code(), Some(1));
+    let val: serde_json::Value = serde_json::from_slice(&doc.stdout).expect("valid doctor json");
+    assert_eq!(val["ok"], false);
+    assert!(val["start_blocked_by_failed_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "sqlite_header"));
+    assert!(val["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "daemon_pipe" && c["status"] == "warn"));
+    let wal_meta = val["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "wal")
+        .expect("wal metadata");
+    assert_eq!(wal_meta["exists"], false);
+    assert!(wal_meta["size_bytes"].is_null());
+
+    // 4. Active custom daemon blocks quarantine via canonical path alias (WP-025, WP-030).
+    let live_dir = temp_dir.join("live");
+    let alias_sub = live_dir.join("sub");
+    std::fs::create_dir_all(&alias_sub).unwrap();
+    let live_journal = live_dir.join("journal.db");
+    let alias_journal = alias_sub.join("..").join("journal.db");
+    let live_pipe = format!(r"\\.\pipe\winpercept-live-q-{}-{}", std::process::id(), nonce);
+
+    let daemon = Command::new(bin)
+        .args([
+            "daemon",
+            "--pipe",
+            &live_pipe,
+            "--journal",
+            &live_journal.to_string_lossy(),
+            "--idle-secs",
+            "30",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .expect("spawn custom daemon");
+    let mut daemon_guard = ChildKillGuard(Some(daemon));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let st = loop {
+        match send_pipe_req(
+            &live_pipe,
+            &DaemonRequest::SessionControl {
+                action: SessionAction::Status,
+            },
+        ) {
+            Ok(DaemonResponse::SessionStatus(s)) => break s,
+            _ if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => panic!("custom daemon not ready: {e}"),
+            Ok(other) => panic!("unexpected status: {other:?}"),
+        }
+    };
+    assert!(st.journal_path.is_some());
+
+    let q_blocked = Command::new(bin)
+        .args([
+            "--pipe",
+            &live_pipe,
+            "doctor",
+            "--quarantine-journal",
+            "--yes",
+            "--journal",
+            &alias_journal.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .expect("quarantine active custom journal");
+    assert_eq!(q_blocked.status.code(), Some(1));
+    let qval: serde_json::Value = serde_json::from_slice(&q_blocked.stdout).expect("valid json");
+    assert_eq!(qval["ok"], false);
+    assert_eq!(qval["code"], "JOURNAL_IN_USE");
+    assert!(qval["shutdown_command"].as_str().unwrap_or("").contains(&live_pipe));
+    let backups: Vec<_> = std::fs::read_dir(&live_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("journal-backup-"))
+        .collect();
+    assert!(backups.is_empty(), "must not leave empty backup dir: {backups:?}");
+
+    let _ = send_pipe_req(
+        &live_pipe,
+        &DaemonRequest::SessionControl {
+            action: SessionAction::Shutdown,
+        },
+    );
+    if let Some(mut c) = daemon_guard.0.take() {
+        let _ = c.wait();
+    }
+}

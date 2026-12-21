@@ -78,6 +78,7 @@ pub(crate) struct StatusSnapshot {
     pub flight_recorder_enabled: bool,
     pub flight_events_count: usize,
     pub hud_enabled: bool,
+    pub journal_path: Option<String>,
 }
 
 /// Core stateful engine owned by `wp-daemon` (also usable directly for in-process testing).
@@ -85,6 +86,7 @@ pub struct DaemonEngine {
     worker: Box<dyn WorkerClient>,
     registry: RefRegistry,
     journal: IdempotencyJournal,
+    journal_path: Option<String>,
     config: RuntimeConfig,
     policy: PolicyEngine,
     takeover: Arc<TakeoverController>,
@@ -108,6 +110,9 @@ impl DaemonEngine {
     }
 
     pub fn with_config(journal_path: PathBuf, config: RuntimeConfig) -> Result<Self, WpError> {
+        let canonical_journal = wp_core::journal::canonicalize_path_for_compare(&journal_path)
+            .display()
+            .to_string();
         let journal = IdempotencyJournal::open(journal_path)?;
         let policy = PolicyEngine::from_config(&config);
         let frozen = Arc::new(AtomicBool::new(false));
@@ -146,6 +151,7 @@ impl DaemonEngine {
             worker,
             registry: RefRegistry::new(),
             journal,
+            journal_path: Some(canonical_journal),
             config,
             policy,
             takeover,
@@ -182,6 +188,7 @@ impl DaemonEngine {
             worker,
             registry: RefRegistry::new(),
             journal,
+            journal_path: None,
             config,
             policy,
             takeover,
@@ -277,6 +284,7 @@ impl DaemonEngine {
             flight_recorder_enabled: self.flight.is_enabled(),
             flight_events_count: self.flight.events_count(),
             hud_enabled: self.hud_enabled,
+            journal_path: self.journal_path.clone(),
         }
     }
 
@@ -1014,6 +1022,7 @@ impl DaemonEngine {
             flight_recorder_enabled: snap.flight_recorder_enabled,
             flight_events_count: snap.flight_events_count,
             hud_enabled: snap.hud_enabled,
+            journal_path: snap.journal_path,
         })
     }
 

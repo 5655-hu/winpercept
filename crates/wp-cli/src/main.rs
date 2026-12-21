@@ -50,27 +50,119 @@ USAGE:
   winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud] [--allow-read-root DIR] [--allow-clipboard-read]
   winpercept mcp [--pipe NAME]
   winpercept doctor [--pipe NAME] [--journal PATH] [--quarantine-journal [--yes]] [--json]
-Global: --pipe <NAME> may be placed before or after the subcommand.
+  winpercept --version | -V
+Global: --pipe <NAME> (or --pipe=<NAME>) may be placed before or after the subcommand; value flags accept --flag=VALUE.
 ",
         env!("CARGO_PKG_VERSION")
     );
 }
 
+fn split_eq_flag(arg: &str) -> Option<(&str, &str)> {
+    let (k, v) = arg.split_once('=')?;
+    if k.starts_with("--") {
+        Some((k, v))
+    } else {
+        None
+    }
+}
+
 fn flag_val<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.windows(2)
-        .find(|w| w[0] == name)
-        .map(|w| w[1].as_str())
+    let mut i = 0usize;
+    while i < args.len() {
+        let cur = args[i].as_str();
+        if let Some((k, v)) = split_eq_flag(cur) {
+            if k == name {
+                return Some(v);
+            }
+            i += 1;
+            continue;
+        }
+        if cur == name {
+            return args
+                .get(i + 1)
+                .map(|s| s.as_str())
+                .filter(|v| !v.starts_with("--"));
+        }
+        i += 1;
+    }
+    None
 }
 
 fn flag_vals(args: &[String], name: &str) -> Vec<String> {
-    args.windows(2)
-        .filter(|w| w[0] == name)
-        .map(|w| w[1].clone())
-        .collect()
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        let cur = args[i].as_str();
+        if let Some((k, v)) = split_eq_flag(cur) {
+            if k == name {
+                out.push(v.to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if cur == name {
+            if let Some(v) = args.get(i + 1).filter(|s| !s.starts_with("--")) {
+                out.push(v.clone());
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
+}
+
+fn validate_flags(
+    args: &[String],
+    value_flags: &[&str],
+    bool_flags: &[&str],
+    max_positionals: usize,
+) -> Result<(), String> {
+    let mut i = 0usize;
+    let mut positionals = 0usize;
+    while i < args.len() {
+        let cur = args[i].as_str();
+        if let Some((k, v)) = split_eq_flag(cur) {
+            if value_flags.contains(&k) {
+                if v.is_empty() {
+                    return Err(format!("missing value for {k}"));
+                }
+                i += 1;
+                continue;
+            }
+            if bool_flags.contains(&k) {
+                return Err(format!("flag '{k}' does not accept a value"));
+            }
+            return Err(format!("unknown flag '{k}'"));
+        }
+        if value_flags.contains(&cur) {
+            let next = args
+                .get(i + 1)
+                .ok_or_else(|| format!("missing value after {cur}"))?;
+            if next.starts_with("--") {
+                return Err(format!("missing value after {cur} (got flag '{next}')"));
+            }
+            i += 2;
+            continue;
+        }
+        if bool_flags.contains(&cur) {
+            i += 1;
+            continue;
+        }
+        if cur.starts_with('-') {
+            return Err(format!("unknown flag '{cur}'"));
+        }
+        positionals += 1;
+        if positionals > max_positionals {
+            return Err(format!("unexpected argument '{cur}'"));
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 fn parse_hwnd(raw: &str) -> Result<u64, String> {
@@ -776,12 +868,26 @@ fn parse_cli_entry<'a>(
 ) -> Result<(Option<&'a str>, &'a str, &'a [String]), String> {
     let mut i = 1usize;
     let mut leading_pipe: Option<&'a str> = None;
-    while i < args.len() && args[i] == "--pipe" {
-        let val = args
-            .get(i + 1)
-            .ok_or_else(|| "missing value after --pipe".to_string())?;
-        leading_pipe = Some(val.as_str());
-        i += 2;
+    while i < args.len() {
+        let cur = args[i].as_str();
+        if cur == "--pipe" {
+            let val = args
+                .get(i + 1)
+                .ok_or_else(|| "missing value after --pipe".to_string())?;
+            if val.starts_with("--") {
+                return Err(format!("missing value after --pipe (got flag '{val}')"));
+            }
+            leading_pipe = Some(val.as_str());
+            i += 2;
+        } else if let Some(val) = cur.strip_prefix("--pipe=") {
+            if val.is_empty() {
+                return Err("missing value for --pipe".to_string());
+            }
+            leading_pipe = Some(val);
+            i += 1;
+        } else {
+            break;
+        }
     }
     let sub = args
         .get(i)
@@ -814,14 +920,35 @@ fn query_free_disk_bytes(path: &std::path::Path) -> Option<u64> {
 }
 
 fn same_win_path(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a.to_string_lossy()
-        .eq_ignore_ascii_case(&b.to_string_lossy())
+    wp_core::journal::same_path(a, b)
 }
 
 fn run_doctor(pipe_name: &str, rest: &[String], as_json: bool) -> i32 {
     use wp_core::journal::{
         describe_journal_files, diagnose_journal, quarantine_journal, DiagnosticCheck,
     };
+
+    if let Err(msg) = validate_flags(
+        rest,
+        &["--pipe", "--journal"],
+        &["--quarantine-journal", "--yes", "--json"],
+        0,
+    ) {
+        if as_json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": false,
+                    "code": "INVALID_REQUEST",
+                    "error": msg,
+                }))
+                .unwrap_or_default()
+            );
+        } else {
+            eprintln!("[error] {msg}");
+        }
+        return 2;
+    }
 
     let journal_path = flag_val(rest, "--journal")
         .map(PathBuf::from)
@@ -859,22 +986,34 @@ fn run_doctor(pipe_name: &str, rest: &[String], as_json: bool) -> i32 {
             }
             return 2;
         }
-        if same_win_path(&journal_path, &daemon::default_journal_path())
-            && daemon::probe_daemon_status(pipe_name).is_ok()
-        {
-            let msg = format!(
-                "daemon is currently running on {pipe_name}; stop it first with 'winpercept session-control shutdown --pipe \"{pipe_name}\"' before quarantining the default journal"
-            );
-            if as_json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({ "ok": false, "error": msg }))
-                        .unwrap_or_default()
+        if let Ok(st) = daemon::probe_daemon_status(pipe_name) {
+            let is_match = match st.journal_path.as_deref() {
+                Some(active_jp) => same_win_path(&journal_path, std::path::Path::new(active_jp)),
+                None => same_win_path(&journal_path, &daemon::default_journal_path()),
+            };
+            if is_match {
+                let msg = format!(
+                    "daemon PID {} on {pipe_name} is using journal '{}'; stop it first with 'winpercept session-control shutdown --pipe \"{pipe_name}\"' before quarantining",
+                    st.daemon_pid,
+                    journal_path.display()
                 );
-            } else {
-                eprintln!("[error] {msg}");
+                if as_json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": false,
+                            "code": "JOURNAL_IN_USE",
+                            "disposition": "inspect_before_retry",
+                            "error": msg,
+                            "shutdown_command": format!("winpercept session-control shutdown --pipe \"{pipe_name}\""),
+                        }))
+                        .unwrap_or_default()
+                    );
+                } else {
+                    eprintln!("[error] JOURNAL_IN_USE: {msg}");
+                }
+                return 1;
             }
-            return 1;
         }
         return match quarantine_journal(&journal_path) {
             Ok(report) => {
@@ -951,30 +1090,27 @@ fn run_doctor(pipe_name: &str, rest: &[String], as_json: bool) -> i32 {
             Some(st)
         }
         Err(e) => {
-            let storage_failed = checks.iter().any(|c| c.status == "fail");
-            if storage_failed {
-                checks.push(DiagnosticCheck::fail(
-                    "daemon_pipe",
-                    format!("daemon not reachable at {pipe_name}: {}", e.message),
-                    "fix failing storage/disk checks above before starting daemon",
-                ));
-            } else {
-                checks.push(DiagnosticCheck::warn(
-                    "daemon_pipe",
-                    format!("no active daemon at {pipe_name} ({})", e.message),
-                    "normal if idle; next command or 'winpercept daemon' will start it",
-                ));
-            }
+            checks.push(DiagnosticCheck::warn(
+                "daemon_pipe",
+                format!("no active daemon at {pipe_name} ({})", e.message),
+                "normal if idle; next command or 'winpercept daemon' will start it",
+            ));
             None
         }
     };
 
-    let ok = checks.iter().all(|c| c.status != "fail");
+    let failed_checks: Vec<String> = checks
+        .iter()
+        .filter(|c| c.status == "fail")
+        .map(|c| c.name.clone())
+        .collect();
+    let ok = failed_checks.is_empty();
     let report = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "pipe": pipe_name,
         "journal": jdiag.path,
         "ok": ok,
+        "start_blocked_by_failed_checks": failed_checks,
         "files": jdiag.files,
         "checks": checks,
         "daemon_status": daemon_status,
@@ -1018,6 +1154,12 @@ fn main() {
         print_help();
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("--version")
+        || args.get(1).map(|s| s.as_str()) == Some("-V")
+    {
+        println!("winpercept v{}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
 
     let (leading_pipe, sub, rest) = match parse_cli_entry(&args) {
         Ok(parsed) => parsed,
@@ -1035,6 +1177,15 @@ fn main() {
 
     match sub {
         "daemon" => {
+            if let Err(msg) = validate_flags(
+                rest,
+                &["--pipe", "--journal", "--idle-secs", "--flight-dir", "--allow-read-root"],
+                &["--record-failures", "--hud", "--allow-clipboard-read"],
+                0,
+            ) {
+                eprintln!("[error] {msg}");
+                std::process::exit(2);
+            }
             let journal_path = flag_val(rest, "--journal")
                 .map(PathBuf::from)
                 .unwrap_or_else(daemon::default_journal_path);
@@ -1470,7 +1621,35 @@ mod tests {
         assert_eq!(sub, "observe");
         assert_eq!(rest, &vec_args(&["--foreground"])[..]);
 
+        let eq_args = vec_args(&["winpercept.exe", r"--pipe=\\.\pipe\wp-eq", "doctor", "--json"]);
+        let (lead2, sub2, rest2) = parse_cli_entry(&eq_args).unwrap();
+        assert_eq!(lead2, Some(r"\\.\pipe\wp-eq"));
+        assert_eq!(sub2, "doctor");
+        assert_eq!(rest2, &vec_args(&["--json"])[..]);
+
         let bad = vec_args(&["winpercept.exe", "--pipe"]);
         assert!(parse_cli_entry(&bad).is_err());
+        let bad2 = vec_args(&["winpercept.exe", "--pipe", "--json"]);
+        assert!(parse_cli_entry(&bad2).is_err());
+        let bad3 = vec_args(&["winpercept.exe", "--pipe=", "doctor"]);
+        assert!(parse_cli_entry(&bad3).is_err());
+    }
+
+    #[test]
+    fn cli_flag_validation_and_equals_form() {
+        assert_eq!(
+            flag_val(&vec_args(&["--text=a=b"]), "--text"),
+            Some("a=b")
+        );
+        assert_eq!(flag_val(&vec_args(&["--journal", "--json"]), "--journal"), None);
+
+        let vflags = ["--pipe", "--journal"];
+        let bflags = ["--quarantine-journal", "--yes", "--json"];
+        assert!(validate_flags(&vec_args(&[r"--journal=C:\x\j.db", "--json"]), &vflags, &bflags, 0).is_ok());
+        assert!(validate_flags(&vec_args(&["--journal", "--json"]), &vflags, &bflags, 0).is_err());
+        assert!(validate_flags(&vec_args(&["--definitely-unknown", "--json"]), &vflags, &bflags, 0).is_err());
+        assert!(validate_flags(&vec_args(&["--json=true"]), &vflags, &bflags, 0).is_err());
+        assert!(validate_flags(&vec_args(&["--journal="]), &vflags, &bflags, 0).is_err());
+        assert!(validate_flags(&vec_args(&["extra-pos"]), &vflags, &bflags, 0).is_err());
     }
 }
