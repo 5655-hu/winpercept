@@ -990,6 +990,48 @@ pub struct ActionExecResult {
     pub witness: EffectWitness,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TypeTextReadback {
+    Match,
+    Mismatch {
+        expected_chars: usize,
+        actual_chars: usize,
+    },
+    Unavailable,
+}
+
+fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Compare post-action control text against expected `type_text` input after normalizing CRLF/CR.
+/// Never embeds raw user text in its return value.
+pub(crate) fn evaluate_type_text_readback(
+    pre_value: Option<&str>,
+    post_value: Option<&str>,
+    expected_text: &str,
+    clear_first: bool,
+) -> TypeTextReadback {
+    let Some(actual) = post_value else {
+        return TypeTextReadback::Unavailable;
+    };
+    let norm_actual = normalize_newlines(actual);
+    let norm_expected = normalize_newlines(expected_text);
+    let matched = if clear_first || pre_value.unwrap_or("").is_empty() {
+        norm_actual == norm_expected
+    } else {
+        norm_actual.contains(&norm_expected)
+    };
+    if matched {
+        TypeTextReadback::Match
+    } else {
+        TypeTextReadback::Mismatch {
+            expected_chars: norm_expected.chars().count(),
+            actual_chars: norm_actual.chars().count(),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn execute_action(
     hwnd_raw: u64,
@@ -1388,21 +1430,50 @@ pub fn execute_action(
 
     let mut signals: Vec<String> = Vec::new();
     let mut has_direct_readback_signal = false;
+    let mut type_text_mismatch = false;
 
     if post_state.value != pre_state.value && post_state.value.is_some() {
         signals.push("value_changed".into());
         has_direct_readback_signal = true;
     }
-    if let ActionKind::SetValue { text }
-    | ActionKind::TypeText {
-        text,
-        clear_first: true,
-    } = action
-    {
-        if post_state.value.as_deref() == Some(text.as_str()) {
-            signals.push("value_readback_match".into());
-            has_direct_readback_signal = true;
+    match action {
+        ActionKind::SetValue { text } => {
+            if let Some(actual) = post_state.value.as_deref() {
+                if normalize_newlines(actual) == normalize_newlines(text) {
+                    signals.push("value_readback_match".into());
+                    has_direct_readback_signal = true;
+                }
+            }
         }
+        ActionKind::TypeText { text, clear_first } => {
+            match evaluate_type_text_readback(
+                pre_state.value.as_deref(),
+                post_state.value.as_deref(),
+                text,
+                *clear_first,
+            ) {
+                TypeTextReadback::Match => {
+                    signals.push("value_readback_match".into());
+                    has_direct_readback_signal = true;
+                }
+                TypeTextReadback::Mismatch {
+                    expected_chars,
+                    actual_chars,
+                } => {
+                    signals.push("value_readback_mismatch".into());
+                    has_direct_readback_signal = false;
+                    type_text_mismatch = true;
+                    detail.push_str(&format!(
+                        "; readback_match=false (expected_chars={expected_chars}, actual_chars={actual_chars})"
+                    ));
+                }
+                TypeTextReadback::Unavailable => {
+                    signals.push("value_readback_unavailable".into());
+                    has_direct_readback_signal = false;
+                }
+            }
+        }
+        _ => {}
     }
     if post_state.toggle_state != pre_state.toggle_state && post_state.toggle_state.is_some() {
         signals.push(format!(
@@ -1488,9 +1559,13 @@ pub fn execute_action(
             signals.push("expect_unmet".into());
             detail.push_str(" (expect condition unmet)");
             (false, WitnessConfidence::None)
+        } else if type_text_mismatch {
+            (false, WitnessConfidence::LowVisualOnly)
         } else {
             (true, WitnessConfidence::High)
         }
+    } else if type_text_mismatch {
+        (false, WitnessConfidence::LowVisualOnly)
     } else if !signals.is_empty() {
         let conf = if has_direct_readback_signal {
             WitnessConfidence::High
@@ -1524,7 +1599,7 @@ pub fn execute_action(
 
 #[cfg(test)]
 mod tests {
-    use super::should_exclude_self_window;
+    use super::{evaluate_type_text_readback, should_exclude_self_window, TypeTextReadback};
 
     #[test]
     fn win_self_pid_and_hud_class_are_filtered() {
@@ -1542,5 +1617,41 @@ mod tests {
         ));
         assert!(!should_exclude_self_window(2002, self_pid, "TrapFixture"));
         assert!(!should_exclude_self_window(2002, self_pid, "Button"));
+    }
+
+    #[test]
+    fn type_text_readback_detects_reordering_and_normalizes_newlines() {
+        assert_eq!(
+            evaluate_type_text_readback(Some(""), Some("a\r\nb"), "a\nb", true),
+            TypeTextReadback::Match
+        );
+        // Reordered sample from WP-048 / OBS-019 must be flagged as Mismatch.
+        assert_eq!(
+            evaluate_type_text_readback(
+                Some(""),
+                Some("WP_TYPE_A_202612211-74350"),
+                "WP_TYPE_A_20261221-174350",
+                true
+            ),
+            TypeTextReadback::Mismatch {
+                expected_chars: 25,
+                actual_chars: 25,
+            }
+        );
+        assert_eq!(
+            evaluate_type_text_readback(Some("prefix "), Some("prefix hello"), "hello", false),
+            TypeTextReadback::Match
+        );
+        assert_eq!(
+            evaluate_type_text_readback(Some("prefix "), Some("prefix helol"), "hello", false),
+            TypeTextReadback::Mismatch {
+                expected_chars: 5,
+                actual_chars: 12,
+            }
+        );
+        assert_eq!(
+            evaluate_type_text_readback(None, None, "hello", true),
+            TypeTextReadback::Unavailable
+        );
     }
 }

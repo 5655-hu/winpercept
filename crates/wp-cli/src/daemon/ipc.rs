@@ -190,6 +190,7 @@ pub struct DaemonRunOptions {
     pub record_failures: bool,
     pub flight_dir: Option<PathBuf>,
     pub hud: bool,
+    pub no_hud: bool,
     pub allow_read_roots: Vec<String>,
     pub allow_clipboard_read: bool,
 }
@@ -234,7 +235,7 @@ pub fn run_daemon_server_with_options(
         config.channels.sys.allow_clipboard_read = true;
     }
     let mut engine_raw = DaemonEngine::with_config(journal_path, config)?;
-    let hud_on = opts.hud || super::hud::hud_env_enabled();
+    let hud_on = super::hud::hud_enabled_for_runtime(opts.hud, opts.no_hud);
     engine_raw.set_hud_enabled(hud_on);
 
     let takeover = engine_raw.takeover_controller();
@@ -242,6 +243,7 @@ pub fn run_daemon_server_with_options(
     let shutdown_flag = engine_raw.shutdown_flag();
     let invalidate_pending = engine_raw.invalidate_pending_flag();
     let status_cache = Arc::new(Mutex::new(engine_raw.status_snapshot()));
+    let hud_activity = Arc::new(Mutex::new(super::hud::HudActivity::default()));
 
     let mut hud_notifier: Option<super::hud::HudNotifier> = None;
     let _hud_handle = if hud_on {
@@ -249,6 +251,7 @@ pub fn run_daemon_server_with_options(
             takeover: Arc::clone(&takeover),
             manual_paused: Arc::clone(&manual_paused),
             status_cache: Arc::clone(&status_cache),
+            activity: Arc::clone(&hud_activity),
         }) {
             Ok(handle) => {
                 let notifier = handle.notifier();
@@ -361,13 +364,12 @@ pub fn run_daemon_server_with_options(
                         ))
                     }
                     Ok(req) => {
+                        let _op_guard = super::hud::hud_op_tag(&req)
+                            .and_then(|tag| hn.as_ref().map(|n| n.begin_op(tag)));
                         let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
                         let resp = guard.handle(req);
                         if let Ok(mut cache) = sc.lock() {
                             *cache = guard.status_snapshot();
-                        }
-                        if let Some(ref n) = hn {
-                            n.notify();
                         }
                         if guard.should_shutdown() {
                             sd.store(true, Ordering::Release);

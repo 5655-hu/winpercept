@@ -47,7 +47,7 @@ USAGE:
   winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
   winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
-  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud] [--allow-read-root DIR] [--allow-clipboard-read]
+  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud | --no-hud] [--allow-read-root DIR] [--allow-clipboard-read]
   winpercept mcp [--pipe NAME]
   winpercept doctor [--pipe NAME] [--journal PATH] [--quarantine-journal [--yes]] [--json]
   winpercept --version | -V
@@ -1580,7 +1580,12 @@ fn main() {
                     "--flight-dir",
                     "--allow-read-root",
                 ],
-                &["--record-failures", "--hud", "--allow-clipboard-read"],
+                &[
+                    "--record-failures",
+                    "--hud",
+                    "--no-hud",
+                    "--allow-clipboard-read",
+                ],
                 0,
             ) {
                 eprintln!("[error] {msg}");
@@ -1596,6 +1601,7 @@ fn main() {
                 record_failures: has_flag(rest, "--record-failures"),
                 flight_dir: flag_val(rest, "--flight-dir").map(PathBuf::from),
                 hud: has_flag(rest, "--hud"),
+                no_hud: has_flag(rest, "--no-hud"),
                 allow_read_roots: flag_vals(rest, "--allow-read-root"),
                 allow_clipboard_read: has_flag(rest, "--allow-clipboard-read"),
             };

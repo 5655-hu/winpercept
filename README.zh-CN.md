@@ -52,7 +52,7 @@ WinPercept 通过可序列化的 `WorkerRequest` / `WorkerResponse` 边界，将
 </div>
 
 - **`wp-core`**（[`crates/wp-core/`](./crates/wp-core)）：纯 Rust 不变量底座——三态证据 `Evidence<T>`（`Known | Absent | Unknown`）、五层控件指纹与墓碑 `RefRegistry`、硬 UTF-8 字节/节点编译器（`pack`）、语义 `diff`（`> 60%` 自动重置）、4 级策略引擎 `PolicyEngine`、三层隐私脱敏 `redact`、`TakeoverCore`、按需脱敏飞行黑匣子 `flight_recorder`（`F1–F6` + 零依赖纯 Rust 存储型 PKZIP `zip_store`）、视觉凭据与熔断模块 `visual`（`VisualCaptureStore` / `VisualCircuitBreaker` / `dHash`）及 `SQLite WAL` 幂等日志。
-- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）且带 `max_restarts`/`ping_timeout_ms` 预算控制的 `--worker-mode` 子进程隔离、可选 `--hud` 状态角标与自 PID UIA 过滤、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）、`Raw Input` + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（`ch-sys`、`Excel COM STA`、`Edge CDP` WebSocket），以及 `WGC` + `WinRT OCR` + 局部 `SoM` 视觉兜底。
+- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）且带 `max_restarts`/`ping_timeout_ms` 预算控制的 `--worker-mode` 子进程隔离、默认开启的穿透式 HUD 状态角标与操作期屏幕边缘高亮框（可用 `--no-hud` / `WINPERCEPT_HUD=0` 关闭，CI 环境自动关闭）与自 PID UIA 过滤、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）、`Raw Input` + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（`ch-sys`、`Excel COM STA`、`Edge CDP` WebSocket），以及 `WGC` + `WinRT OCR` + 局部 `SoM` 视觉兜底。
 - **`sdks/python/`**（[`sdks/python/`](./sdks/python)）：零外部依赖的异步 `ctypes` 命名管道 Python SDK（`WinPerceptClient`）。
 
 ---
@@ -195,7 +195,7 @@ cargo build --release
 # 执行带安全门禁与后验的动作，并查看会话状态
 .\target\release\winpercept.exe act --ref e4 --action click
 .\target\release\winpercept.exe session-control status
-# 启动带可选 HUD 状态角标、脱敏 F1-F6 飞行黑匣子及受控 ch-sys 授权的守护进程
+# 显式启动守护进程（桌面环境默认显示 HUD 提示；可用 --no-hud 或 WINPERCEPT_HUD=0 关闭，WINPERCEPT_HUD_EXCLUDE_CAPTURE=0 可让截图也包含 HUD）
 .\target\release\winpercept.exe daemon --hud --record-failures --allow-read-root .\data --allow-clipboard-read
 .\target\release\winpercept.exe flight-record status
 .\target\release\winpercept.exe flight-record export --out .\flight_bundle.zip
