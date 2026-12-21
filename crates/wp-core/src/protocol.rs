@@ -132,6 +132,68 @@ pub struct FlatNode {
     pub fingerprint: ElementFingerprint,
 }
 
+/// Mouse button used by `ActionKind::Drag`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+impl MouseButton {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Middle => "middle",
+        }
+    }
+}
+
+/// 2D screen-space point in physical pixels (PMv2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Window-level lifecycle actions that do not require an element `ref_id`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowActionKind {
+    Close,
+    CloseTab,
+}
+
+impl WindowActionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::CloseTab => "close_tab",
+        }
+    }
+}
+
+/// Request payload for explicit window-level close / tab-close actions (`WP-032`/`WP-034`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowActionRequest {
+    #[serde(default)]
+    pub target: Option<WindowTarget>,
+    #[serde(default)]
+    pub ref_id: Option<String>,
+    pub action: WindowActionKind,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub consent_token: Option<String>,
+    #[serde(default)]
+    pub settle_ms: Option<u64>,
+    #[serde(default)]
+    pub wait_closed_ms: Option<u64>,
+}
+
 /// Supported semantic and fallback actions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -139,8 +201,29 @@ pub enum ActionKind {
     Click,
     DoubleClick,
     Focus,
-    SetValue { text: String },
+    SetValue {
+        text: String,
+    },
     Toggle,
+    TypeText {
+        text: String,
+        #[serde(default)]
+        clear_first: bool,
+    },
+    Hotkey {
+        hotkey: String,
+    },
+    Drag {
+        points: Vec<Point>,
+        #[serde(default)]
+        button: MouseButton,
+        #[serde(default)]
+        step_ms: Option<u64>,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+        #[serde(default)]
+        focus_first: bool,
+    },
 }
 
 /// Observation mode (`full` snapshot or semantic `diff` against cached baseline).
@@ -485,6 +568,14 @@ pub enum WorkerRequest {
     Ping,
     CaptureVisual(VisualCaptureRequest),
     ExecuteVisualAction(VisualActionRequest),
+    WindowAction {
+        hwnd: u64,
+        action: WindowActionKind,
+        #[serde(default)]
+        settle_ms: Option<u64>,
+        #[serde(default)]
+        wait_closed_ms: Option<u64>,
+    },
     Channel {
         req: ChannelRequest,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -782,6 +873,7 @@ pub enum DaemonRequest {
     },
     InspectVisual(InspectVisualRequest),
     VisualAct(VisualActRequest),
+    WindowAction(WindowActionRequest),
     ChannelOp(ChannelOpRequest),
     FlightRecord {
         action: FlightRecordAction,

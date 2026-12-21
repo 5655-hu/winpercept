@@ -315,5 +315,27 @@ pub(crate) fn dispatch_on_mta(
             },
             Err(e) => WorkerResponse::Error(e),
         },
+        WorkerRequest::WindowAction {
+            hwnd,
+            action,
+            settle_ms,
+            wait_closed_ms,
+        } => match win::input::execute_window_action(
+            hwnd,
+            action,
+            settle_ms,
+            wait_closed_ms,
+            watch_cache,
+            takeover_flag,
+            modifier_tracker,
+        ) {
+            Ok(res) => WorkerResponse::ActionExecuted {
+                channel: res.channel,
+                verified_by_readback: res.verified_by_readback,
+                detail: res.detail,
+                witness: Some(res.witness),
+            },
+            Err(e) => WorkerResponse::Error(e),
+        },
     }
 }

@@ -393,6 +393,46 @@ pub(crate) fn execute_visual_action(
             super::send_ctrl_a_and_unicode(text, takeover_flag, modifier_tracker)?;
             "visual_send_input_unicode".to_string()
         }
+        ActionKind::TypeText { text, clear_first } => {
+            super::send_physical_click(cx, cy, false, takeover_flag)?;
+            super::input::ensure_window_foreground(req.hwnd, true)?;
+            super::input::send_unicode_text(text, *clear_first, takeover_flag, modifier_tracker)?;
+            "visual_send_input_type_text".to_string()
+        }
+        ActionKind::Hotkey { hotkey } => {
+            let parsed = wp_core::hotkey::parse_hotkey(hotkey)?;
+            if parsed.is_kill_switch() {
+                return Err(WpError::new(
+                    ErrorCode::PolicyDenied,
+                    format!(
+                        "hotkey '{}' is reserved as the WinPercept kill-switch",
+                        parsed.canonical
+                    ),
+                ));
+            }
+            super::send_physical_click(cx, cy, false, takeover_flag)?;
+            super::input::ensure_window_foreground(req.hwnd, true)?;
+            super::input::send_hotkey(&parsed, takeover_flag, modifier_tracker)?;
+            "visual_send_input_hotkey".to_string()
+        }
+        ActionKind::Drag {
+            points,
+            button,
+            step_ms,
+            hold_ms,
+            focus_first,
+        } => {
+            let _ = super::input::send_drag_path(
+                req.hwnd,
+                points,
+                *button,
+                *step_ms,
+                *hold_ms,
+                *focus_first,
+                takeover_flag,
+            )?;
+            "visual_send_input_drag".to_string()
+        }
     };
 
     let clamped_settle = req.settle_ms.unwrap_or(250).clamp(40, 2000);
