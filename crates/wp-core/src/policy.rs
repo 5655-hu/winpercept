@@ -528,6 +528,129 @@ impl PolicyEngine {
         }
     }
 
+    /// Compute the canonical origin (`scheme://host[:port]`, lowercased) for CDP consent binding (`WP-047`).
+    pub fn normalize_cdp_origin(url: &str) -> String {
+        let raw = url.trim();
+        let lower = raw.to_ascii_lowercase();
+        if let Some((scheme, rest)) = lower.split_once("://") {
+            if scheme == "file" {
+                return "file://".to_string();
+            }
+            let authority_end = rest
+                .find(|c| matches!(c, '/' | '?' | '#'))
+                .unwrap_or(rest.len());
+            let authority = rest[..authority_end].trim();
+            if authority.is_empty() {
+                return format!("{scheme}://");
+            }
+            return format!("{scheme}://{authority}");
+        }
+        lower
+    }
+
+    /// Return true if `target_id` is a mutable dynamic alias (`first` / `active`).
+    pub fn is_cdp_target_alias(target_id: &str) -> bool {
+        let t = target_id.trim();
+        t.eq_ignore_ascii_case("first") || t.eq_ignore_ascii_case("active")
+    }
+
+    /// Compute the exact origin- and navigation-bound consent scope for mutating CDP ops (`WP-047`).
+    pub fn expected_cdp_bound_consent_scope(
+        req: &ChannelRequest,
+        origin: &str,
+        loader_id: &str,
+    ) -> Option<String> {
+        let norm_origin = Self::normalize_cdp_origin(origin);
+        let origin_hash = sha256_hex(norm_origin.as_bytes());
+        let nav = {
+            let trimmed = loader_id.trim();
+            if trimmed.is_empty() {
+                "none"
+            } else {
+                trimmed
+            }
+        };
+        match req {
+            ChannelRequest::Cdp(CdpOp::ClickSelector {
+                port,
+                target_id,
+                selector,
+            }) => Some(format!(
+                "channel:cdp:click_selector:{}:{target_id}:origin={origin_hash}:nav={nav}:{selector}",
+                port.unwrap_or(9222)
+            )),
+            ChannelRequest::Cdp(CdpOp::SetValueSelector {
+                port,
+                target_id,
+                selector,
+                value,
+            }) => Some(format!(
+                "channel:cdp:set_value_selector:{}:{target_id}:origin={origin_hash}:nav={nav}:{selector}:{}",
+                port.unwrap_or(9222),
+                sha256_hex(value.as_bytes())
+            )),
+            _ => None,
+        }
+    }
+
+    /// Evaluate a mutating CDP operation against live `(origin, loader_id)` page context (`WP-047`).
+    pub fn evaluate_cdp_mutation_with_context(
+        &self,
+        req: &ChannelRequest,
+        consent_token: Option<&str>,
+        origin: &str,
+        loader_id: &str,
+    ) -> PolicyDecision {
+        match self.profile {
+            PolicyProfile::Readonly => {
+                return PolicyDecision::Deny(WpError::new(
+                    ErrorCode::PolicyDenied,
+                    format!(
+                        "mutating channel op '{}' is denied under 'readonly' policy profile",
+                        channel_op_label(req)
+                    ),
+                ));
+            }
+            PolicyProfile::VmSandbox => return PolicyDecision::Allow,
+            PolicyProfile::Standard => {}
+        }
+
+        if let ChannelRequest::Cdp(
+            CdpOp::ClickSelector { target_id, .. } | CdpOp::SetValueSelector { target_id, .. },
+        ) = req
+        {
+            if Self::is_cdp_target_alias(target_id) {
+                return PolicyDecision::Deny(WpError::new(
+                    ErrorCode::InvalidRequest,
+                    "CDP mutating op requires an explicit target_id (aliases 'first'/'active' are not allowed under 'standard' profile); run cdp targets first",
+                ));
+            }
+        }
+
+        if !self.channels.require_consent_on_mutating {
+            return PolicyDecision::Allow;
+        }
+        let Some(expected_scope) = Self::expected_cdp_bound_consent_scope(req, origin, loader_id)
+        else {
+            return self.evaluate_channel_op(req, consent_token);
+        };
+        if consent_token == Some(expected_scope.as_str()) {
+            PolicyDecision::Allow
+        } else {
+            let norm_origin = Self::normalize_cdp_origin(origin);
+            let nav = if loader_id.trim().is_empty() {
+                "none"
+            } else {
+                loader_id.trim()
+            };
+            let base_reason = channel_consent_reason(req);
+            PolicyDecision::RequireConsent {
+                reason: format!("{base_reason} (origin='{norm_origin}', nav='{nav}')"),
+                expected_scope,
+            }
+        }
+    }
+
     /// Evaluate multi-channel (`ch-sys`, `ch-com`, `ch-cdp`) read boundaries and mutating consent.
     pub fn evaluate_channel_op(
         &self,
@@ -580,6 +703,36 @@ impl PolicyEngine {
                     )),
                     PolicyProfile::VmSandbox => PolicyDecision::Allow,
                     PolicyProfile::Standard => {
+                        match req {
+                            ChannelRequest::Excel(
+                                ExcelOp::WriteCell { workbook, .. }
+                                | ExcelOp::WriteRange { workbook, .. },
+                            ) => {
+                                if workbook
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .is_none()
+                                {
+                                    return PolicyDecision::Deny(WpError::new(
+                                        ErrorCode::InvalidRequest,
+                                        "excel write requires an explicit non-empty 'workbook' path under 'standard' profile to prevent active-workbook TOCTOU; call excel status first",
+                                    ));
+                                }
+                            }
+                            ChannelRequest::Cdp(
+                                CdpOp::ClickSelector { target_id, .. }
+                                | CdpOp::SetValueSelector { target_id, .. },
+                            ) => {
+                                if Self::is_cdp_target_alias(target_id) {
+                                    return PolicyDecision::Deny(WpError::new(
+                                        ErrorCode::InvalidRequest,
+                                        "CDP mutating op requires an explicit target_id (aliases 'first'/'active' are not allowed under 'standard' profile); run cdp targets first",
+                                    ));
+                                }
+                            }
+                            _ => {}
+                        }
                         if !self.channels.require_consent_on_mutating {
                             return PolicyDecision::Allow;
                         }

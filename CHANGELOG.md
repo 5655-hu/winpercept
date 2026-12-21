@@ -6,10 +6,17 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Excel Mandatory Workbook Binding & Read-Only Write Guard (`WP-045`, `wp-core`, `wp-cli`)**:
+  - Required explicit non-empty `workbook` on `ExcelOp::WriteCell` / `ExcelOp::WriteRange` under `PolicyProfile::Standard` (`INVALID_REQUEST` when omitted/blank, closing both single-process workbook-switch and dual-instance ROT-failover consent TOCTOU while keeping `VmSandbox` permissive).
+  - Refused `write_cell` / `write_range` on read-only Excel workbooks (`ReadOnly=true`).
+- **CDP Origin + Navigation (`loaderId`) Consent Binding & Alias Rejection (`WP-047`, `OBS-018`, `wp-core`, `wp-cli`, `eval/`)**:
+  - Rejected mutable aliases (`first`/`active`) on mutating CDP ops under `PolicyProfile::Standard`.
+  - Probed live `(origin, loaderId)` via `Page.getFrameTree` (zero JS side effects), bound mutating CDP consent tokens to `:origin=<sha256>:nav=<loaderId>`, and added `CdpPageGuard` so workers re-verify `origin` and `loaderId` on the **same WebSocket** immediately before `Runtime.evaluate`.
+  - Explicitly marked CDP DOM mutations with `is_trusted: false` in `ChannelResponse.data` and summary (`OBS-018`), and noted `WP-048` boundary test findings (single-batch 60-event `SendInput` can also reorder characters in Win11 Notepad; `OBS-019` readback guard remains active and downgrades all mismatches).
 - **Takeover Raw Mouse Displacement Telemetry (`wp-core`, `wp-cli`)**:
   - Added bounded, privacy-safe `TakeoverMouseTelemetry` (`takeover_mouse_telemetry` on `SessionStatus`, `#[serde(default)]`) with summary counters (`total_samples`, `total_manhattan`, `max_step_manhattan`, `rel_samples`, `abs_samples`, `sign_flips_x`, `sign_flips_y`, `distinct_devices`, `net_dx`, `net_dy`), locked `first_trigger_sample`, and a 64-entry ring buffer (`recent_samples`) tagged with opaque `hDevice` handles (`device_id`) so repeated `physical_mouse` freezes can be distinguished from optical jitter, high-polling sensor noise, or absolute-coordinate mapping without weakening takeover safety.
   - Added compact `mouse_telemetry ...` summary output to `winpercept session-control status` text mode when samples exist (full ring buffer in `--json` and MCP `session_control { action: "status" }`).
-  - Added unit test coverage for oscillating jitter signature, trigger lock, ring-buffer capping, `resume()` reset, and absolute-coordinate delta tracking.
+  - Added unit test coverage for oscillating jitter signature, trigger lock, ring-buffer capping, `resume()` reset, and absolute-coordinate delta tracking (`t_ms` is monotonic ms since `wp-raw-input` thread startup).
 - **Default-On On-Screen HUD Indicator & Screen-Edge Highlight Border (`wp-cli`)**:
   - Upgraded `WinPerceptHudOverlay` (`daemon/hud.rs`) from an opt-in badge to default-on for interactive desktop sessions (auto-disabled when `CI=1` / `GITHUB_ACTIONS=true` or via `--no-hud` / `WINPERCEPT_HUD=0`), so MCP and CLI auto-spawned daemons display visible control feedback without manual flags.
   - Added a 4-edge click-through work-area highlight border (`WinPerceptHudOverlay` class, automatically excluded by `should_exclude_self_window` / `is_hud_overlay_hwnd` / `is_hud_overlay_element`) and an upgraded two-line status pill (`RUNNING` / `ACTIVE` / `PAUSED` / `TAKEOVER`, `Ctrl+Alt+Pause stop` hint).

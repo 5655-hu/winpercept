@@ -45,10 +45,10 @@ Under `PolicyProfile::Standard` (with `[channels].require_consent_on_mutating = 
 | Channel Operation | Expected `consent_token` Scope |
 | :--- | :--- |
 | `SysOp::SetClipboardText { text }` | `channel:sys:set_clipboard_text:<sha256(text)>` |
-| `ExcelOp::WriteCell { sheet, cell, value }` | `channel:excel:write_cell:<sheet\|active>:<cell>:<sha256(value)>` |
-| `ExcelOp::WriteRange { sheet, range, values }` | `channel:excel:write_range:<sheet\|active>:<range>:<sha256(json(values))>` |
-| `CdpOp::ClickSelector { port, target_id, selector }` | `channel:cdp:click_selector:<port\|9222>:<target_id>:<selector>` |
-| `CdpOp::SetValueSelector { port, target_id, selector, value }` | `channel:cdp:set_value_selector:<port\|9222>:<target_id>:<selector>:<sha256(value)>` |
+| `ExcelOp::WriteCell { workbook, sheet, cell, value }` | `channel:excel:write_cell:wb=<sha256(norm_path)>:<sheet\|active>:<cell>:<sha256(value)>` (`workbook` required under `Standard`; read-only workbooks refused) |
+| `ExcelOp::WriteRange { workbook, sheet, range, values }` | `channel:excel:write_range:wb=<sha256(norm_path)>:<sheet\|active>:<range>:<sha256(json(values))>` (`workbook` required under `Standard`; read-only workbooks refused) |
+| `CdpOp::ClickSelector { port, target_id, selector }` | `channel:cdp:click_selector:<port\|9222>:<target_id>:origin=<sha256(origin)>:nav=<loaderId>:<selector>` (explicit `target_id` required; `first`/`active` refused under `Standard`; re-verified on same WS before JS click) |
+| `CdpOp::SetValueSelector { port, target_id, selector, value }` | `channel:cdp:set_value_selector:<port\|9222>:<target_id>:origin=<sha256(origin)>:nav=<loaderId>:<selector>:<sha256(value)>` (explicit `target_id` required; `first`/`active` refused under `Standard`; re-verified on same WS before setter) |
 
 - Missing or mismatched tokens fail closed with `CONSENT_REQUIRED` (`details = "expected_consent_token=<scope>"`) without mutating state.
 - **Scope-binding contract, NOT standalone proof of human approval:** Because both UI Tier 2 destructive actions (`{snapshot_id}:{ref_id}:{action}`) and mutating channel operations use a deterministic `consent_token` whose expected value is returned in `CONSENT_REQUIRED` (`disposition: need_user_approval`), `consent_token` alone enforces **exact operation scoping** and **two-step confirmation friction**—it does **not** cryptographically prove that a human approved the action. Real human-in-the-loop enforcement depends on the **MCP client / host** intercepting `CONSENT_REQUIRED` (`need_user_approval`) and prompting the user before retrying; an unguarded autonomous agent that receives raw tool errors can echo `expected_consent_token` back on its own unless gated by the client or isolated in a VM/Sandbox.

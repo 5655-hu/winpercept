@@ -1019,16 +1019,18 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     };
     assert_eq!(ro_err.code, ErrorCode::PolicyDenied);
 
-    // Mutating channel op blocked during takeover freeze, requires consent after Resume.
+    // Mutating channel op blocked during takeover freeze, rejects alias 'first', and binds origin/nav consent (`WP-047`).
     let (mut eng, tk) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
-    let click_req = ChannelRequest::Cdp(CdpOp::ClickSelector {
+    eng.set_cdp_context_override(Some(("http://127.0.0.1:56658".into(), "nav-1".into())));
+
+    let alias_req = ChannelRequest::Cdp(CdpOp::ClickSelector {
         port: Some(9222),
         target_id: "first".into(),
         selector: "#submit".into(),
     });
     tk.trigger_kill_switch();
     let DaemonResponse::Error(tk_err) = eng.handle(DaemonRequest::ChannelOp(
-        ChannelOpRequest::new(click_req.clone()),
+        ChannelOpRequest::new(alias_req.clone()),
     )) else {
         panic!("expected UserTakeoverActive");
     };
@@ -1038,7 +1040,27 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
         action: SessionAction::Resume,
     });
 
-    // Without consent token -> CONSENT_REQUIRED with expected_consent_token.
+    // Alias 'first' is rejected under Standard profile.
+    let DaemonResponse::Error(alias_err) =
+        eng.handle(DaemonRequest::ChannelOp(ChannelOpRequest::new(alias_req)))
+    else {
+        panic!("expected InvalidRequest for alias target 'first'");
+    };
+    assert_eq!(alias_err.code, ErrorCode::InvalidRequest);
+
+    let click_req = ChannelRequest::Cdp(CdpOp::ClickSelector {
+        port: Some(9222),
+        target_id: "TID1".into(),
+        selector: "#submit".into(),
+    });
+    let expected_tok = wp_core::policy::PolicyEngine::expected_cdp_bound_consent_scope(
+        &click_req,
+        "http://127.0.0.1:56658",
+        "nav-1",
+    )
+    .unwrap();
+
+    // Without consent token -> CONSENT_REQUIRED with origin+nav bound token.
     let DaemonResponse::Error(no_tok) = eng.handle(DaemonRequest::ChannelOp(
         ChannelOpRequest::new(click_req.clone()),
     )) else {
@@ -1047,27 +1069,35 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     assert_eq!(no_tok.code, ErrorCode::ConsentRequired);
     assert_eq!(
         no_tok.details.as_deref(),
-        Some("expected_consent_token=channel:cdp:click_selector:9222:first:#submit")
+        Some(format!("expected_consent_token={expected_tok}").as_str())
     );
 
-    // Mismatched consent token -> CONSENT_REQUIRED.
+    // Mismatched selector token -> CONSENT_REQUIRED.
     let DaemonResponse::Error(bad_tok) = eng.handle(DaemonRequest::ChannelOp(
         ChannelOpRequest::new(click_req.clone())
-            .with_consent_token(Some("channel:cdp:click_selector:9222:first:#other".into())),
+            .with_consent_token(Some("channel:cdp:click_selector:9222:TID1:#other".into())),
     )) else {
         panic!("expected ConsentRequired on mismatched token");
     };
     assert_eq!(bad_tok.code, ErrorCode::ConsentRequired);
 
-    // Exact consent token -> allowed and dispatched.
+    // Exact origin+nav bound consent token -> allowed and dispatched.
     let DaemonResponse::ChannelOp(cdp_ok) = eng.handle(DaemonRequest::ChannelOp(
-        ChannelOpRequest::new(click_req)
-            .with_consent_token(Some("channel:cdp:click_selector:9222:first:#submit".into())),
+        ChannelOpRequest::new(click_req.clone()).with_consent_token(Some(expected_tok.clone())),
     )) else {
         panic!("expected ChannelOp after exact consent token");
     };
     assert!(cdp_ok.ok);
     assert_eq!(cdp_ok.channel, ChannelKind::Cdp);
+
+    // Same token reused after cross-origin navigation -> CONSENT_REQUIRED.
+    eng.set_cdp_context_override(Some(("http://127.0.0.1:56659".into(), "nav-1".into())));
+    let DaemonResponse::Error(cross_origin_err) = eng.handle(DaemonRequest::ChannelOp(
+        ChannelOpRequest::new(click_req).with_consent_token(Some(expected_tok)),
+    )) else {
+        panic!("expected ConsentRequired after cross-origin navigation");
+    };
+    assert_eq!(cross_origin_err.code, ErrorCode::ConsentRequired);
 }
 
 #[test]
@@ -1179,13 +1209,13 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
             text: "sk-test1234567890abcdefghijklmnop".into(),
         }),
         ChannelRequest::Excel(ExcelOp::WriteCell {
-            workbook: None,
+            workbook: Some(r"C:\work\book.xlsx".into()),
             sheet: Some("Sheet1".into()),
             cell: "B2".into(),
             value: "42".into(),
         }),
         ChannelRequest::Excel(ExcelOp::WriteRange {
-            workbook: None,
+            workbook: Some(r"C:\work\book.xlsx".into()),
             sheet: None,
             range: "A1:B2".into(),
             values: vec![vec!["1".into(), "2".into()]],
@@ -1197,7 +1227,7 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
         }),
         ChannelRequest::Cdp(CdpOp::SetValueSelector {
             port: None,
-            target_id: "first".into(),
+            target_id: "tab2".into(),
             selector: "#name".into(),
             value: "alice".into(),
         }),
@@ -1206,9 +1236,20 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
     let (mut eng_ro, _) = make_engine(Arc::clone(&st), PolicyProfile::Readonly);
     let (mut eng_vm, _) = make_engine(Arc::clone(&st), PolicyProfile::VmSandbox);
     let (mut eng_std, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+    eng_std.set_cdp_context_override(Some(("http://127.0.0.1:9222".into(), "nav-1".into())));
 
     for op in mutating_ops {
-        let scope = PolicyEngine::expected_channel_consent_scope(&op).unwrap();
+        let scope = match &op {
+            ChannelRequest::Cdp(CdpOp::ClickSelector { .. } | CdpOp::SetValueSelector { .. }) => {
+                PolicyEngine::expected_cdp_bound_consent_scope(
+                    &op,
+                    "http://127.0.0.1:9222",
+                    "nav-1",
+                )
+                .unwrap()
+            }
+            _ => PolicyEngine::expected_channel_consent_scope(&op).unwrap(),
+        };
 
         let DaemonResponse::Error(ro_err) = eng_ro.handle(DaemonRequest::ChannelOp(
             ChannelOpRequest::new(op.clone()).with_consent_token(Some(scope.clone())),

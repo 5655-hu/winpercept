@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::pack::truncate_utf8;
-use wp_core::protocol::{CdpOp, ChannelKind, ChannelResponse};
+use wp_core::policy::PolicyEngine;
+use wp_core::protocol::{CdpOp, CdpPageGuard, ChannelKind, ChannelResponse};
 use wp_core::redact::{scrub_secrets, strip_invisible_chars};
 
 const DEFAULT_CDP_PORT: u16 = 9222;
@@ -45,6 +46,63 @@ impl Default for CdpClient {
     }
 }
 
+/// Live target page identity probed before CDP mutating consent evaluation (`WP-047`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CdpPageContext {
+    pub target_id: String,
+    pub url: String,
+    pub origin: String,
+    pub loader_id: String,
+}
+
+/// Probe `(target_id, url, origin, loader_id)` via `Page.getFrameTree` with zero JS side effects.
+pub fn probe_cdp_page_context(port: u16, target_id: &str) -> Result<CdpPageContext, WpError> {
+    let target = resolve_target_info(port, target_id)?;
+    let ws_url = extract_loopback_ws_url(&target)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("tokio runtime init failed: {e}"),
+            )
+        })?;
+    let (url, loader_id) = rt.block_on(cdp_get_frame_context(&ws_url, &target.url))?;
+    let origin = PolicyEngine::normalize_cdp_origin(&url);
+    Ok(CdpPageContext {
+        target_id: target.id,
+        url,
+        origin,
+        loader_id,
+    })
+}
+
+/// Verify a live CDP frame `(url, loader_id)` still matches an approved `CdpPageGuard`.
+pub fn verify_cdp_frame_guard(
+    live_url: &str,
+    live_loader_id: &str,
+    guard: &CdpPageGuard,
+) -> Result<(), WpError> {
+    let live_origin = PolicyEngine::normalize_cdp_origin(live_url);
+    let expected_origin = PolicyEngine::normalize_cdp_origin(&guard.origin);
+    let origin_ok = live_origin == expected_origin;
+    let loader_ok = guard.loader_id.trim().is_empty()
+        || guard.loader_id == "none"
+        || live_loader_id == guard.loader_id;
+    if !origin_ok || !loader_ok {
+        return Err(WpError::new(
+            ErrorCode::ConsentRequired,
+            "CDP page origin or navigation generation changed before execution; re-observe target and request fresh consent",
+        )
+        .with_details(format!(
+            "cdp_page_changed=true expected_origin={expected_origin} live_origin={live_origin} expected_nav={} live_nav={live_loader_id}",
+            guard.loader_id
+        )));
+    }
+    Ok(())
+}
+
 impl CdpClient {
     pub fn new() -> Self {
         Self {
@@ -65,7 +123,16 @@ impl CdpClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn execute(&self, op: CdpOp) -> Result<ChannelResponse, WpError> {
+        self.execute_guarded(op, None)
+    }
+
+    pub fn execute_guarded(
+        &self,
+        op: CdpOp,
+        cdp_guard: Option<CdpPageGuard>,
+    ) -> Result<ChannelResponse, WpError> {
         let t0 = Instant::now();
         match op {
             CdpOp::ListTargets { port } => {
@@ -175,7 +242,11 @@ impl CdpClient {
                 let ws_url = resolve_target_ws_url(p, &target_id)?;
                 let script = build_click_js(&selector);
                 let rt = self.runtime()?;
-                let val = rt.block_on(cdp_evaluate_value(&ws_url, &script))?;
+                let mut val = rt.block_on(cdp_evaluate_value_guarded(
+                    &ws_url,
+                    &script,
+                    cdp_guard.as_ref(),
+                ))?;
 
                 let found = val.get("found").and_then(|v| v.as_bool()).unwrap_or(false);
                 if !found {
@@ -194,11 +265,20 @@ impl CdpClient {
                         format!("CDP element '{selector}' is disabled"),
                     ));
                 }
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("is_trusted".to_string(), Value::Bool(false));
+                    if let Some(ref g) = cdp_guard {
+                        obj.insert("origin".to_string(), Value::String(g.origin.clone()));
+                        obj.insert("loader_id".to_string(), Value::String(g.loader_id.clone()));
+                    }
+                }
                 let tag = val.get("tag").and_then(|v| v.as_str()).unwrap_or("element");
                 Ok(ChannelResponse {
                     channel: ChannelKind::Cdp,
                     ok: true,
-                    summary: format!("cdp clicked <{tag}> `{selector}`"),
+                    summary: format!(
+                        "cdp clicked <{tag}> `{selector}` (synthetic DOM, is_trusted=false)"
+                    ),
                     data: val,
                     elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 })
@@ -219,7 +299,11 @@ impl CdpClient {
                 let ws_url = resolve_target_ws_url(p, &target_id)?;
                 let script = build_set_value_js(&selector, &value);
                 let rt = self.runtime()?;
-                let mut val = rt.block_on(cdp_evaluate_value(&ws_url, &script))?;
+                let mut val = rt.block_on(cdp_evaluate_value_guarded(
+                    &ws_url,
+                    &script,
+                    cdp_guard.as_ref(),
+                ))?;
 
                 let found = val.get("found").and_then(|v| v.as_bool()).unwrap_or(false);
                 if !found {
@@ -247,10 +331,19 @@ impl CdpClient {
                         obj.insert("readback".to_string(), Value::String(rb));
                     }
                 }
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("is_trusted".to_string(), Value::Bool(false));
+                    if let Some(ref g) = cdp_guard {
+                        obj.insert("origin".to_string(), Value::String(g.origin.clone()));
+                        obj.insert("loader_id".to_string(), Value::String(g.loader_id.clone()));
+                    }
+                }
                 Ok(ChannelResponse {
                     channel: ChannelKind::Cdp,
                     ok: true,
-                    summary: format!("cdp set_value `{selector}`"),
+                    summary: format!(
+                        "cdp set_value `{selector}` (synthetic DOM, is_trusted=false)"
+                    ),
                     data: val,
                     elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 })
@@ -525,7 +618,7 @@ fn is_loopback_ws_url(ws_url: &str) -> bool {
         || ws_url.starts_with("ws://[::1]:")
 }
 
-fn resolve_target_ws_url(port: u16, target_id: &str) -> Result<String, WpError> {
+fn resolve_target_info(port: u16, target_id: &str) -> Result<CdpTargetInfo, WpError> {
     let targets = fetch_cdp_targets(port)?;
     let chosen =
         if target_id.eq_ignore_ascii_case("active") || target_id.eq_ignore_ascii_case("first") {
@@ -541,8 +634,11 @@ fn resolve_target_ws_url(port: u16, target_id: &str) -> Result<String, WpError> 
                 format!("CDP target '{target_id}' not found on 127.0.0.1:{port}"),
             )
         })?;
+    Ok(chosen)
+}
 
-    let ws_url = chosen.web_socket_debugger_url.ok_or_else(|| {
+fn extract_loopback_ws_url(chosen: &CdpTargetInfo) -> Result<String, WpError> {
+    let ws_url = chosen.web_socket_debugger_url.clone().ok_or_else(|| {
         WpError::new(
             ErrorCode::CdpUnavailable,
             format!(
@@ -560,40 +656,19 @@ fn resolve_target_ws_url(port: u16, target_id: &str) -> Result<String, WpError> 
     Ok(ws_url)
 }
 
-async fn cdp_evaluate_value(ws_url: &str, expression: &str) -> Result<Value, WpError> {
-    tokio::time::timeout(
-        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
-        cdp_evaluate_inner(ws_url, expression),
-    )
-    .await
-    .map_err(|_| {
-        WpError::new(
-            ErrorCode::WorkerTimeout,
-            format!("CDP Runtime.evaluate timed out after {CDP_CALL_TIMEOUT_MS}ms"),
-        )
-    })?
+fn resolve_target_ws_url(port: u16, target_id: &str) -> Result<String, WpError> {
+    let chosen = resolve_target_info(port, target_id)?;
+    extract_loopback_ws_url(&chosen)
 }
 
-async fn cdp_evaluate_inner(ws_url: &str, expression: &str) -> Result<Value, WpError> {
-    let (mut ws, _) = tokio_tungstenite::connect_async(ws_url)
-        .await
-        .map_err(|e| {
-            WpError::new(
-                ErrorCode::CdpUnavailable,
-                format!("CDP WebSocket connect failed ({ws_url}): {e}"),
-            )
-        })?;
-
-    let call = json!({
-        "id": 1,
-        "method": "Runtime.evaluate",
-        "params": {
-            "expression": expression,
-            "returnByValue": true,
-            "awaitPromise": false,
-        }
-    });
-    ws.send(Message::Text(call.to_string().into()))
+async fn cdp_send_and_recv(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    id: u64,
+    payload: Value,
+) -> Result<Value, WpError> {
+    ws.send(Message::Text(payload.to_string().into()))
         .await
         .map_err(|e| {
             WpError::new(
@@ -601,7 +676,6 @@ async fn cdp_evaluate_inner(ws_url: &str, expression: &str) -> Result<Value, WpE
                 format!("CDP WebSocket send failed: {e}"),
             )
         })?;
-
     while let Some(msg_res) = ws.next().await {
         let msg = msg_res.map_err(|e| {
             WpError::new(
@@ -613,33 +687,160 @@ async fn cdp_evaluate_inner(ws_url: &str, expression: &str) -> Result<Value, WpE
             let Ok(v) = serde_json::from_str::<Value>(txt.as_str()) else {
                 continue;
             };
-            if v.get("id").and_then(|id| id.as_u64()) != Some(1) {
+            if v.get("id").and_then(|v_id| v_id.as_u64()) != Some(id) {
                 continue;
             }
-            if let Some(err) = v.get("error") {
-                return Err(WpError::new(
-                    ErrorCode::InvalidRequest,
-                    format!("CDP protocol error: {err}"),
-                ));
-            }
-            if let Some(exc) = v.pointer("/result/exceptionDetails") {
-                return Err(WpError::new(
-                    ErrorCode::ActionUnsupported,
-                    format!("CDP page script exception: {exc}"),
-                ));
-            }
-            let _ = ws.close(None).await;
-            return Ok(v
-                .pointer("/result/result/value")
-                .cloned()
-                .unwrap_or(Value::Null));
+            return Ok(v);
         }
     }
-
     Err(WpError::new(
         ErrorCode::CdpUnavailable,
         "CDP WebSocket closed before returning response",
     ))
+}
+
+async fn cdp_get_frame_context(
+    ws_url: &str,
+    fallback_url: &str,
+) -> Result<(String, String), WpError> {
+    tokio::time::timeout(Duration::from_millis(CDP_CALL_TIMEOUT_MS), async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_url)
+            .await
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::CdpUnavailable,
+                    format!("CDP WebSocket connect failed ({ws_url}): {e}"),
+                )
+            })?;
+        let resp = cdp_send_and_recv(
+            &mut ws,
+            1,
+            json!({ "id": 1, "method": "Page.getFrameTree", "params": {} }),
+        )
+        .await?;
+        let _ = ws.close(None).await;
+        if resp.get("error").is_some() {
+            return Ok((fallback_url.to_string(), "none".to_string()));
+        }
+        let url = resp
+            .pointer("/result/frameTree/frame/url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_url)
+            .to_string();
+        let loader_id = resp
+            .pointer("/result/frameTree/frame/loaderId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("none")
+            .to_string();
+        Ok((url, loader_id))
+    })
+    .await
+    .map_err(|_| {
+        WpError::new(
+            ErrorCode::WorkerTimeout,
+            format!("CDP Page.getFrameTree timed out after {CDP_CALL_TIMEOUT_MS}ms"),
+        )
+    })?
+}
+
+async fn cdp_evaluate_value(ws_url: &str, expression: &str) -> Result<Value, WpError> {
+    cdp_evaluate_value_guarded(ws_url, expression, None).await
+}
+
+async fn cdp_evaluate_value_guarded(
+    ws_url: &str,
+    expression: &str,
+    guard: Option<&CdpPageGuard>,
+) -> Result<Value, WpError> {
+    tokio::time::timeout(
+        Duration::from_millis(CDP_CALL_TIMEOUT_MS),
+        cdp_evaluate_inner_guarded(ws_url, expression, guard),
+    )
+    .await
+    .map_err(|_| {
+        WpError::new(
+            ErrorCode::WorkerTimeout,
+            format!("CDP Runtime.evaluate timed out after {CDP_CALL_TIMEOUT_MS}ms"),
+        )
+    })?
+}
+
+async fn cdp_evaluate_inner_guarded(
+    ws_url: &str,
+    expression: &str,
+    guard: Option<&CdpPageGuard>,
+) -> Result<Value, WpError> {
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_url)
+        .await
+        .map_err(|e| {
+            WpError::new(
+                ErrorCode::CdpUnavailable,
+                format!("CDP WebSocket connect failed ({ws_url}): {e}"),
+            )
+        })?;
+
+    if let Some(g) = guard {
+        let frame_resp = cdp_send_and_recv(
+            &mut ws,
+            1,
+            json!({ "id": 1, "method": "Page.getFrameTree", "params": {} }),
+        )
+        .await?;
+        if frame_resp.get("error").is_some() {
+            let _ = ws.close(None).await;
+            return Err(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP Page.getFrameTree unavailable during pre-execution guard; refusing unverified mutation",
+            ));
+        }
+        let live_url = frame_resp
+            .pointer("/result/frameTree/frame/url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let live_loader = frame_resp
+            .pointer("/result/frameTree/frame/loaderId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("none");
+        if let Err(e) = verify_cdp_frame_guard(live_url, live_loader, g) {
+            let _ = ws.close(None).await;
+            return Err(e);
+        }
+    }
+
+    let v = cdp_send_and_recv(
+        &mut ws,
+        2,
+        json!({
+            "id": 2,
+            "method": "Runtime.evaluate",
+            "params": {
+                "expression": expression,
+                "returnByValue": true,
+                "awaitPromise": false,
+            }
+        }),
+    )
+    .await?;
+    if let Some(err) = v.get("error") {
+        let _ = ws.close(None).await;
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("CDP protocol error: {err}"),
+        ));
+    }
+    if let Some(exc) = v.pointer("/result/exceptionDetails") {
+        let _ = ws.close(None).await;
+        return Err(WpError::new(
+            ErrorCode::ActionUnsupported,
+            format!("CDP page script exception: {exc}"),
+        ));
+    }
+    let _ = ws.close(None).await;
+    Ok(v.pointer("/result/result/value")
+        .cloned()
+        .unwrap_or(Value::Null))
 }
 
 fn build_observe_dom_js() -> String {
@@ -793,5 +994,31 @@ mod tests {
         assert!(err.message.contains("headers_complete=true"));
         assert!(err.message.contains("content_length=Some(10)"));
         assert!(err.message.contains("body_bytes=3"));
+    }
+
+    #[test]
+    fn cdp_frame_guard_blocks_cross_origin_and_navigation_change() {
+        let guard = CdpPageGuard {
+            origin: "http://127.0.0.1:56658".into(),
+            loader_id: "loader-A".into(),
+        };
+        assert!(
+            verify_cdp_frame_guard("http://127.0.0.1:56658/a?marker=1", "loader-A", &guard).is_ok()
+        );
+
+        let cross_origin =
+            verify_cdp_frame_guard("http://127.0.0.1:56659/b?marker=1", "loader-A", &guard)
+                .unwrap_err();
+        assert_eq!(cross_origin.code, ErrorCode::ConsentRequired);
+        assert!(cross_origin
+            .details
+            .as_deref()
+            .unwrap_or("")
+            .contains("cdp_page_changed=true"));
+
+        let nav_changed =
+            verify_cdp_frame_guard("http://127.0.0.1:56658/a?marker=2", "loader-B", &guard)
+                .unwrap_err();
+        assert_eq!(nav_changed.code, ErrorCode::ConsentRequired);
     }
 }

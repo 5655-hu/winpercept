@@ -101,6 +101,8 @@ pub struct DaemonEngine {
     flight: FlightRecorder,
     hud_enabled: bool,
     hud_notifier: Option<hud::HudNotifier>,
+    #[cfg(test)]
+    cdp_context_override: Option<(String, String)>,
 }
 
 impl DaemonEngine {
@@ -166,7 +168,14 @@ impl DaemonEngine {
             flight,
             hud_enabled: false,
             hud_notifier: None,
+            #[cfg(test)]
+            cdp_context_override: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cdp_context_override(&mut self, ctx: Option<(String, String)>) {
+        self.cdp_context_override = ctx;
     }
 
     #[cfg(test)]
@@ -203,6 +212,8 @@ impl DaemonEngine {
             flight,
             hud_enabled: false,
             hud_notifier: None,
+            #[cfg(test)]
+            cdp_context_override: None,
         }
     }
 
@@ -708,13 +719,63 @@ impl DaemonEngine {
             ));
         }
 
-        if let Err(e) = self
-            .policy
-            .evaluate_channel_op(&op_req.request, op_req.consent_token.as_deref())
-            .into_result()
-        {
-            return DaemonResponse::Error(scrub_wp_error(e));
-        }
+        let cdp_guard = match &op_req.request {
+            ChannelRequest::Cdp(
+                CdpOp::ClickSelector {
+                    port, target_id, ..
+                }
+                | CdpOp::SetValueSelector {
+                    port, target_id, ..
+                },
+            ) if self.policy.profile() == PolicyProfile::Standard => {
+                if PolicyEngine::is_cdp_target_alias(target_id) {
+                    return DaemonResponse::Error(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        "CDP mutating op requires an explicit target_id (aliases 'first'/'active' are not allowed under 'standard' profile); run cdp targets first",
+                    ));
+                }
+                let (origin, loader_id) = {
+                    #[cfg(test)]
+                    let test_ctx = self.cdp_context_override.clone();
+                    #[cfg(not(test))]
+                    let test_ctx: Option<(String, String)> = None;
+                    if let Some(ctx) = test_ctx {
+                        ctx
+                    } else {
+                        match crate::channels::cdp::probe_cdp_page_context(
+                            port.unwrap_or(9222),
+                            target_id,
+                        ) {
+                            Ok(ctx) => (ctx.origin, ctx.loader_id),
+                            Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+                        }
+                    }
+                };
+                if let Err(e) = self
+                    .policy
+                    .evaluate_cdp_mutation_with_context(
+                        &op_req.request,
+                        op_req.consent_token.as_deref(),
+                        &origin,
+                        &loader_id,
+                    )
+                    .into_result()
+                {
+                    return DaemonResponse::Error(scrub_wp_error(e));
+                }
+                Some(wp_core::protocol::CdpPageGuard { origin, loader_id })
+            }
+            _ => {
+                if let Err(e) = self
+                    .policy
+                    .evaluate_channel_op(&op_req.request, op_req.consent_token.as_deref())
+                    .into_result()
+                {
+                    return DaemonResponse::Error(scrub_wp_error(e));
+                }
+                None
+            }
+        };
 
         let sys_guard = match &op_req.request {
             ChannelRequest::Sys(SysOp::FileStat { .. } | SysOp::ReadFileTail { .. }) => {
@@ -726,6 +787,7 @@ impl DaemonEngine {
             WorkerRequest::Channel {
                 req: op_req.request,
                 sys_guard,
+                cdp_guard,
             },
             Duration::from_secs(6),
         ) {

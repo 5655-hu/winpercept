@@ -293,7 +293,8 @@ pub(crate) fn dispatch_on_mta(
         WorkerRequest::Channel {
             req: ch_req,
             sys_guard,
-        } => match channels.execute(ch_req, sys_guard) {
+            cdp_guard,
+        } => match channels.execute(ch_req, sys_guard, cdp_guard) {
             Ok(resp) => WorkerResponse::Channel(resp),
             Err(e) => WorkerResponse::Error(e),
         },
