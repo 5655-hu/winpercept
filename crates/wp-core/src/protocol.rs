@@ -932,6 +932,8 @@ pub struct SessionStatus {
     #[serde(default)]
     pub takeover_events_in_episode: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeover_mouse_telemetry: Option<crate::takeover::TakeoverMouseTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_freeze_latency_ms: Option<f64>,
     #[serde(default)]
     pub watched_hwnds: usize,

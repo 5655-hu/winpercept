@@ -52,6 +52,134 @@ impl TakeoverReason {
     }
 }
 
+/// Maximum raw physical mouse samples retained per takeover episode.
+pub const MAX_TAKEOVER_MOUSE_SAMPLES: usize = 64;
+
+/// One bounded, privacy-safe raw physical mouse displacement sample (`WM_INPUT`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeoverMouseSample {
+    pub t_ms: u64,
+    pub device_id: u64,
+    pub is_absolute: bool,
+    pub x: i32,
+    pub y: i32,
+    pub manhattan: i64,
+    pub window_sum: i64,
+    pub triggered: bool,
+}
+
+/// Bounded raw mouse displacement summary & ring buffer to distinguish real movement
+/// from optical jitter, high-polling sensor noise, or absolute-coordinate mapping.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeoverMouseTelemetry {
+    pub window_ms: u64,
+    pub threshold_units: i64,
+    pub total_samples: u64,
+    pub total_manhattan: i64,
+    pub max_step_manhattan: i64,
+    pub abs_samples: u64,
+    pub rel_samples: u64,
+    pub sign_flips_x: u64,
+    pub sign_flips_y: u64,
+    pub distinct_devices: u32,
+    pub net_dx: i64,
+    pub net_dy: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_trigger_sample: Option<TakeoverMouseSample>,
+    #[serde(default)]
+    pub recent_samples: VecDeque<TakeoverMouseSample>,
+    #[serde(skip)]
+    last_sign_x: i8,
+    #[serde(skip)]
+    last_sign_y: i8,
+    #[serde(skip)]
+    seen_devices: Vec<u64>,
+}
+
+impl TakeoverMouseTelemetry {
+    pub fn new(window_ms: u64, threshold_units: i64) -> Self {
+        Self {
+            window_ms: window_ms.max(1),
+            threshold_units: threshold_units.max(1),
+            ..Default::default()
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let window_ms = self.window_ms;
+        let threshold_units = self.threshold_units;
+        *self = Self::new(window_ms, threshold_units);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        &mut self,
+        t_ms: u64,
+        device_id: u64,
+        is_absolute: bool,
+        raw_x: i32,
+        raw_y: i32,
+        eff_dx: i64,
+        eff_dy: i64,
+        manhattan: i64,
+        window_sum: i64,
+        triggered: bool,
+        is_first_trigger: bool,
+    ) {
+        self.total_samples = self.total_samples.saturating_add(1);
+        self.total_manhattan = self.total_manhattan.saturating_add(manhattan);
+        if manhattan > self.max_step_manhattan {
+            self.max_step_manhattan = manhattan;
+        }
+        if is_absolute {
+            self.abs_samples = self.abs_samples.saturating_add(1);
+        } else {
+            self.rel_samples = self.rel_samples.saturating_add(1);
+        }
+        self.net_dx = self.net_dx.saturating_add(eff_dx);
+        self.net_dy = self.net_dy.saturating_add(eff_dy);
+
+        if eff_dx != 0 {
+            let s: i8 = if eff_dx > 0 { 1 } else { -1 };
+            if self.last_sign_x != 0 && self.last_sign_x != s {
+                self.sign_flips_x = self.sign_flips_x.saturating_add(1);
+            }
+            self.last_sign_x = s;
+        }
+        if eff_dy != 0 {
+            let s: i8 = if eff_dy > 0 { 1 } else { -1 };
+            if self.last_sign_y != 0 && self.last_sign_y != s {
+                self.sign_flips_y = self.sign_flips_y.saturating_add(1);
+            }
+            self.last_sign_y = s;
+        }
+
+        if device_id != 0 && !self.seen_devices.contains(&device_id) && self.seen_devices.len() < 16
+        {
+            self.seen_devices.push(device_id);
+            self.distinct_devices = self.seen_devices.len() as u32;
+        }
+
+        let sample = TakeoverMouseSample {
+            t_ms,
+            device_id,
+            is_absolute,
+            x: raw_x,
+            y: raw_y,
+            manhattan,
+            window_sum,
+            triggered,
+        };
+        if is_first_trigger && self.first_trigger_sample.is_none() {
+            self.first_trigger_sample = Some(sample.clone());
+        }
+        if self.recent_samples.len() >= MAX_TAKEOVER_MOUSE_SAMPLES {
+            self.recent_samples.pop_front();
+        }
+        self.recent_samples.push_back(sample);
+    }
+}
+
 /// Sliding-window Manhattan displacement detector that ignores touchpad micro-drift
 /// while triggering promptly when cumulative physical motion exceeds `threshold_units`.
 #[derive(Debug, Clone)]
@@ -117,20 +245,47 @@ impl SlidingMouseWindow {
 
     /// Record a relative `MOUSE_MOVE_RELATIVE` motion `(dx, dy)`. Returns `true` if threshold exceeded.
     pub fn record_relative(&mut self, now_ms: u64, dx: i32, dy: i32) -> bool {
-        let dist = (dx as i64).abs() + (dy as i64).abs();
-        self.record_delta(now_ms, dist)
+        self.record_relative_detailed(now_ms, dx, dy).0
+    }
+
+    /// Record a relative motion and return `(exceeded, eff_dx, eff_dy, manhattan, window_sum)`.
+    pub fn record_relative_detailed(
+        &mut self,
+        now_ms: u64,
+        dx: i32,
+        dy: i32,
+    ) -> (bool, i64, i64, i64, i64) {
+        let eff_dx = dx as i64;
+        let eff_dy = dy as i64;
+        let dist = eff_dx.abs().saturating_add(eff_dy.abs());
+        let exceeded = self.record_delta(now_ms, dist);
+        (exceeded, eff_dx, eff_dy, dist, self.running_sum)
     }
 
     /// Record a `MOUSE_MOVE_ABSOLUTE` sample `(abs_x, abs_y)`, computing delta from previous sample.
     pub fn record_absolute(&mut self, now_ms: u64, abs_x: i32, abs_y: i32) -> bool {
+        self.record_absolute_detailed(now_ms, abs_x, abs_y).0
+    }
+
+    /// Record an absolute sample and return `(exceeded, eff_dx, eff_dy, manhattan, window_sum)`.
+    pub fn record_absolute_detailed(
+        &mut self,
+        now_ms: u64,
+        abs_x: i32,
+        abs_y: i32,
+    ) -> (bool, i64, i64, i64, i64) {
         self.prune_before(now_ms);
         let Some((lx, ly)) = self.last_abs else {
             self.last_abs = Some((abs_x, abs_y));
-            return self.running_sum > self.threshold_units;
+            let exceeded = self.running_sum > self.threshold_units;
+            return (exceeded, 0, 0, 0, self.running_sum);
         };
         self.last_abs = Some((abs_x, abs_y));
-        let dist = (abs_x as i64 - lx as i64).abs() + (abs_y as i64 - ly as i64).abs();
-        self.record_delta(now_ms, dist)
+        let eff_dx = abs_x as i64 - lx as i64;
+        let eff_dy = abs_y as i64 - ly as i64;
+        let dist = eff_dx.abs().saturating_add(eff_dy.abs());
+        let exceeded = self.record_delta(now_ms, dist);
+        (exceeded, eff_dx, eff_dy, dist, self.running_sum)
     }
 }
 
@@ -144,6 +299,7 @@ pub struct TakeoverCore {
     pub events_in_episode: u64,
     pub last_freeze_latency_ms: Option<f64>,
     pub mouse_window: SlidingMouseWindow,
+    pub mouse_telemetry: TakeoverMouseTelemetry,
     pub ctrl_down: bool,
     pub alt_down: bool,
 }
@@ -158,6 +314,7 @@ impl TakeoverCore {
             events_in_episode: 0,
             last_freeze_latency_ms: None,
             mouse_window: SlidingMouseWindow::new(window_ms, threshold_units),
+            mouse_telemetry: TakeoverMouseTelemetry::new(window_ms, threshold_units),
             ctrl_down: false,
             alt_down: false,
         }
@@ -192,6 +349,7 @@ impl TakeoverCore {
         self.ctrl_down = false;
         self.alt_down = false;
         self.mouse_window.reset();
+        self.mouse_telemetry.reset();
     }
 
     /// Handle a raw mouse event. Injected events (`is_physical == false`) are always ignored.
@@ -203,14 +361,42 @@ impl TakeoverCore {
         y: i32,
         now_ms: u64,
     ) -> Option<TakeoverReason> {
+        self.on_raw_mouse_with_device(is_physical, is_absolute, x, y, now_ms, 0)
+    }
+
+    /// Handle a raw mouse event tagged with its opaque Win32 `hDevice` handle (`0` if omitted).
+    pub fn on_raw_mouse_with_device(
+        &mut self,
+        is_physical: bool,
+        is_absolute: bool,
+        x: i32,
+        y: i32,
+        now_ms: u64,
+        device_id: u64,
+    ) -> Option<TakeoverReason> {
         if !is_physical {
             return None;
         }
-        let exceeded = if is_absolute {
-            self.mouse_window.record_absolute(now_ms, x, y)
+        let was_frozen = self.frozen;
+        let (exceeded, eff_dx, eff_dy, manhattan, window_sum) = if is_absolute {
+            self.mouse_window.record_absolute_detailed(now_ms, x, y)
         } else {
-            self.mouse_window.record_relative(now_ms, x, y)
+            self.mouse_window.record_relative_detailed(now_ms, x, y)
         };
+        let is_first_trigger = exceeded && !was_frozen;
+        self.mouse_telemetry.record(
+            now_ms,
+            device_id,
+            is_absolute,
+            x,
+            y,
+            eff_dx,
+            eff_dy,
+            manhattan,
+            window_sum,
+            exceeded,
+            is_first_trigger,
+        );
         if exceeded {
             self.trigger(TakeoverReason::PhysicalMouse);
             Some(TakeoverReason::PhysicalMouse)

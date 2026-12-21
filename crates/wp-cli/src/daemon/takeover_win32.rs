@@ -29,8 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_INPUT, WM_NCCREATE, WNDCLASSEXW,
 };
 use wp_core::takeover::{
-    ModifierTracker, TakeoverCore, TakeoverReason, MOD_LALT, MOD_LCTRL, MOD_LSHIFT, MOD_LWIN,
-    MOD_RALT, MOD_RCTRL, MOD_RSHIFT, MOD_RWIN,
+    ModifierTracker, TakeoverCore, TakeoverMouseTelemetry, TakeoverReason, MOD_LALT, MOD_LCTRL,
+    MOD_LSHIFT, MOD_LWIN, MOD_RALT, MOD_RCTRL, MOD_RSHIFT, MOD_RWIN,
 };
 
 const KILL_SWITCH_ID: i32 = 1;
@@ -119,6 +119,7 @@ impl TakeoverController {
         }
     }
 
+    #[cfg(test)]
     pub fn handle_raw_mouse(
         &self,
         is_physical: bool,
@@ -127,6 +128,18 @@ impl TakeoverController {
         y: i32,
         now_ms: u64,
     ) -> Option<TakeoverReason> {
+        self.handle_raw_mouse_with_device(is_physical, is_absolute, x, y, now_ms, 0)
+    }
+
+    pub fn handle_raw_mouse_with_device(
+        &self,
+        is_physical: bool,
+        is_absolute: bool,
+        x: i32,
+        y: i32,
+        now_ms: u64,
+        device_id: u64,
+    ) -> Option<TakeoverReason> {
         if !is_physical {
             return None;
         }
@@ -134,7 +147,10 @@ impl TakeoverController {
         let (triggered, was_frozen) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let was_frozen = guard.core.is_frozen();
-            let res = guard.core.on_raw_mouse(true, is_absolute, x, y, now_ms);
+            let res =
+                guard
+                    .core
+                    .on_raw_mouse_with_device(true, is_absolute, x, y, now_ms, device_id);
             if res.is_some() && !was_frozen {
                 guard.trigger_instant = Some(now);
                 guard
@@ -235,6 +251,12 @@ impl TakeoverController {
     pub fn episode_counts(&self) -> (u64, u64) {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         (guard.core.episode_count, guard.core.events_in_episode)
+    }
+
+    /// Snapshot bounded raw mouse displacement telemetry for diagnosing jitter vs. human input.
+    pub fn mouse_telemetry(&self) -> TakeoverMouseTelemetry {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.core.mouse_telemetry.clone()
     }
 }
 
@@ -574,9 +596,15 @@ unsafe fn handle_wm_input(state: &RawInputWindowState, lparam: LPARAM) {
         let dy = mouse.lLastY;
         if dx != 0 || dy != 0 {
             let now_ms = state.start.elapsed().as_millis() as u64;
-            state
-                .controller
-                .handle_raw_mouse(true, is_absolute, dx, dy, now_ms);
+            let device_id = raw.header.hDevice.0 as usize as u64;
+            state.controller.handle_raw_mouse_with_device(
+                true,
+                is_absolute,
+                dx,
+                dy,
+                now_ms,
+                device_id,
+            );
         }
     } else if raw.header.dwType == RIM_TYPEKEYBOARD.0 {
         let kb = raw.data.keyboard;
@@ -655,5 +683,57 @@ mod tests {
             (after_idle - initial).abs() < f64::EPSILON,
             "non-mutating read must not drift: {initial} vs {after_idle}"
         );
+    }
+
+    #[test]
+    fn mouse_telemetry_captures_jitter_signature_trigger_and_caps_buffer() {
+        let frozen = Arc::new(AtomicBool::new(false));
+        let tracker = Arc::new(ModifierTracker::new());
+        let (_worker, wake) =
+            InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
+        let ctrl = TakeoverController::new(250, 40, frozen, tracker, wake);
+
+        // Simulate rapid optical jitter (+2/-2 oscillating across 80 samples from device 0x1234).
+        for i in 0..80u64 {
+            let dx = if i % 2 == 0 { 2 } else { -2 };
+            let _ = ctrl.handle_raw_mouse_with_device(true, false, dx, 0, i * 2, 0x1234);
+        }
+        let tel = ctrl.mouse_telemetry();
+        assert_eq!(tel.total_samples, 80);
+        assert_eq!(tel.rel_samples, 80);
+        assert_eq!(tel.abs_samples, 0);
+        assert_eq!(tel.max_step_manhattan, 2);
+        assert_eq!(tel.net_dx, 0);
+        assert_eq!(tel.net_dy, 0);
+        assert_eq!(tel.distinct_devices, 1);
+        assert_eq!(tel.sign_flips_x, 79);
+        assert_eq!(
+            tel.recent_samples.len(),
+            wp_core::takeover::MAX_TAKEOVER_MOUSE_SAMPLES
+        );
+        let trig = tel.first_trigger_sample.expect("jitter crossed 40 units");
+        assert!(trig.triggered);
+        assert_eq!(trig.device_id, 0x1234);
+        assert_eq!(trig.t_ms, 40); // sample #20 brings cumulative window sum to 42 (>40)
+
+        // Resume clears per-episode telemetry while keeping window/threshold config.
+        ctrl.resume();
+        let after_resume = ctrl.mouse_telemetry();
+        assert_eq!(after_resume.total_samples, 0);
+        assert_eq!(after_resume.window_ms, 250);
+        assert_eq!(after_resume.threshold_units, 40);
+        assert!(after_resume.first_trigger_sample.is_none());
+        assert!(after_resume.recent_samples.is_empty());
+
+        // Absolute samples track abs_samples and compute delta from previous coordinate.
+        let _ = ctrl.handle_raw_mouse_with_device(true, true, 1000, 1000, 500, 0x5678);
+        let _ = ctrl.handle_raw_mouse_with_device(true, true, 1050, 1020, 510, 0x5678);
+        let abs_tel = ctrl.mouse_telemetry();
+        assert_eq!(abs_tel.abs_samples, 2);
+        assert_eq!(abs_tel.total_manhattan, 70);
+        assert_eq!(abs_tel.max_step_manhattan, 70);
+        assert_eq!(abs_tel.distinct_devices, 1);
+        assert_eq!(abs_tel.recent_samples[0].manhattan, 0);
+        assert_eq!(abs_tel.recent_samples[1].manhattan, 70);
     }
 }

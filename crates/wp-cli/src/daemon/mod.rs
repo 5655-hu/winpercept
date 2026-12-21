@@ -1014,6 +1014,7 @@ impl DaemonEngine {
         let (takeover_active, takeover_reason, takeover_events_count, last_freeze_latency_ms) =
             self.takeover.snapshot_status();
         let (takeover_episode_count, takeover_events_in_episode) = self.takeover.episode_counts();
+        let takeover_mouse_telemetry = Some(self.takeover.mouse_telemetry());
         DaemonResponse::SessionStatus(SessionStatus {
             daemon_pid: std::process::id(),
             paused: self.is_frozen_or_paused(),
@@ -1027,6 +1028,7 @@ impl DaemonEngine {
             takeover_events_count,
             takeover_episode_count,
             takeover_events_in_episode,
+            takeover_mouse_telemetry,
             last_freeze_latency_ms,
             watched_hwnds: snap.watched_hwnds,
             policy_profile: snap.policy_profile,
