@@ -6,6 +6,11 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Strict RPC Flag Validation, S1 Runtime Takeover Reporting & Excel Workbook Hardening (`WP-042`–`WP-045`, `OBS-017`, `wp-core`, `wp-cli`, `eval/`)**:
+  - Enforced `validate_flags` across all RPC subcommands and every `channel <sys|excel|cdp> <op>` branch before calling/spawning the daemon; unknown flags exit `2` (`code: "INVALID_ARGUMENT"` under `--json`) without spawning (`WP-043`).
+  - Added `EnvironmentBlockedError` in `eval/runner.py` so `USER_TAKEOVER_ACTIVE` during `S1` `setup()` or `run_all()` emits structured JSON (`environment_blocked: true`, `reason`, `phase`, `partial_results`) and exits `3` instead of a bare traceback (`WP-042`).
+  - Added optional `workbook` binding (`#[serde(default)]`) to `ExcelOp::ReadRange`/`WriteCell`/`WriteRange`, normalized `:wb=<sha256>` consent scope when specified (legacy scope unchanged when omitted), fail-closed `ActiveWorkbook.FullName`/name verification, and `full_path`/`read_only`/`excel_pid` in `GetWorkbookStatus` (`WP-045`).
+  - Added typed `cells` array (scalar JSON `number`/`boolean`/`string`/`empty`/`error` + optional `formula`) alongside legacy `values` in Excel `read` responses (`WP-044`), and exposed `channel excel write-range --range --values-json [--workbook]` in CLI (`OBS-017`).
 - **Journal Spawn Serialization, Active-Journal Quarantine Guard & CLI Validation (`WP-025`–`WP-030`, `OBS-006`, `wp-core`, `wp-cli`)**:
   - Added per-pipe Windows named-mutex serialization (`Local\winpercept-spawn-<hash>`) and `CREATE_NEW_PROCESS_GROUP` in `call_or_spawn_daemon`, re-probing the pipe inside the lock so racing clients do not spawn duplicate daemons against `journal.db`.
   - Exposed canonical `SessionStatus.journal_path` (`#[serde(default)]`) and added `canonicalize_path_for_compare` / `same_path` (resolving `..`, relative paths, symlinks/junctions, 8.3 names, and `\\?\` prefixes) so `doctor --quarantine-journal --yes` blocks active custom-path daemons with `JOURNAL_IN_USE` and a shutdown command.

@@ -43,7 +43,7 @@ USAGE:
   winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID>) --action <click|double_click|focus|toggle|set_value> [--text T] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--foreground] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
-  winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--sheet S] [--range R] [--cell C] [--value V] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
+  winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
   winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
   winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud] [--allow-read-root DIR] [--allow-clipboard-read]
@@ -216,8 +216,12 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
 
     let req = match ch {
         "sys" => match op {
-            "processes" => ChannelRequest::Sys(SysOp::ListProcesses),
+            "processes" => {
+                validate_flags(flags, &["--pipe"], &["--json"], 0)?;
+                ChannelRequest::Sys(SysOp::ListProcesses)
+            }
             "stat" => {
+                validate_flags(flags, &["--pipe", "--path"], &["--json"], 0)?;
                 let path = flag_val(flags, "--path")
                     .ok_or_else(|| "channel sys stat requires --path <PATH>".to_string())?;
                 ChannelRequest::Sys(SysOp::FileStat {
@@ -225,6 +229,7 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 })
             }
             "tail" => {
+                validate_flags(flags, &["--pipe", "--path", "--max-bytes"], &["--json"], 0)?;
                 let path = flag_val(flags, "--path")
                     .ok_or_else(|| "channel sys tail requires --path <PATH>".to_string())?;
                 ChannelRequest::Sys(SysOp::ReadFileTail {
@@ -232,8 +237,17 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                     max_bytes: parse_usize_flag(flags, "--max-bytes")?,
                 })
             }
-            "clipboard-get" => ChannelRequest::Sys(SysOp::GetClipboardText),
+            "clipboard-get" => {
+                validate_flags(flags, &["--pipe"], &["--json"], 0)?;
+                ChannelRequest::Sys(SysOp::GetClipboardText)
+            }
             "clipboard-set" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--text", "--consent-token"],
+                    &["--json"],
+                    0,
+                )?;
                 let text = flag_val(flags, "--text")
                     .ok_or_else(|| "channel sys clipboard-set requires --text <T>".to_string())?;
                 ChannelRequest::Sys(SysOp::SetClipboardText {
@@ -243,33 +257,97 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
             other => return Err(format!("unknown channel sys op '{other}'")),
         },
         "excel" | "excel_com" => match op {
-            "status" => ChannelRequest::Excel(ExcelOp::GetWorkbookStatus),
+            "status" => {
+                validate_flags(flags, &["--pipe"], &["--json"], 0)?;
+                ChannelRequest::Excel(ExcelOp::GetWorkbookStatus)
+            }
             "read" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--workbook", "--sheet", "--range"],
+                    &["--json"],
+                    0,
+                )?;
                 let range = flag_val(flags, "--range")
                     .ok_or_else(|| "channel excel read requires --range <A1:C10>".to_string())?;
                 ChannelRequest::Excel(ExcelOp::ReadRange {
+                    workbook: flag_val(flags, "--workbook").map(|s| s.to_string()),
                     sheet: flag_val(flags, "--sheet").map(|s| s.to_string()),
                     range: range.to_string(),
                 })
             }
             "write-cell" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--workbook",
+                        "--sheet",
+                        "--cell",
+                        "--value",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
                 let cell = flag_val(flags, "--cell")
                     .ok_or_else(|| "channel excel write-cell requires --cell <A1>".to_string())?;
                 let value = flag_val(flags, "--value")
                     .ok_or_else(|| "channel excel write-cell requires --value <V>".to_string())?;
                 ChannelRequest::Excel(ExcelOp::WriteCell {
+                    workbook: flag_val(flags, "--workbook").map(|s| s.to_string()),
                     sheet: flag_val(flags, "--sheet").map(|s| s.to_string()),
                     cell: cell.to_string(),
                     value: value.to_string(),
                 })
             }
+            "write-range" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--workbook",
+                        "--sheet",
+                        "--range",
+                        "--values-json",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
+                let range = flag_val(flags, "--range").ok_or_else(|| {
+                    "channel excel write-range requires --range <A1:C3>".to_string()
+                })?;
+                let raw_values = flag_val(flags, "--values-json").ok_or_else(|| {
+                    "channel excel write-range requires --values-json '<2d-string-array>'"
+                        .to_string()
+                })?;
+                let values: Vec<Vec<String>> = serde_json::from_str(raw_values).map_err(|e| {
+                    format!("invalid --values-json (expected 2D string array): {e}")
+                })?;
+                ChannelRequest::Excel(ExcelOp::WriteRange {
+                    workbook: flag_val(flags, "--workbook").map(|s| s.to_string()),
+                    sheet: flag_val(flags, "--sheet").map(|s| s.to_string()),
+                    range: range.to_string(),
+                    values,
+                })
+            }
             other => return Err(format!("unknown channel excel op '{other}'")),
         },
         "cdp" => match op {
-            "targets" => ChannelRequest::Cdp(CdpOp::ListTargets {
-                port: parse_u16_flag(flags, "--port")?,
-            }),
+            "targets" => {
+                validate_flags(flags, &["--pipe", "--port"], &["--json"], 0)?;
+                ChannelRequest::Cdp(CdpOp::ListTargets {
+                    port: parse_u16_flag(flags, "--port")?,
+                })
+            }
             "observe" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--port", "--target", "--max-bytes"],
+                    &["--json"],
+                    0,
+                )?;
                 let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
                 ChannelRequest::Cdp(CdpOp::ObserveDom {
                     port: parse_u16_flag(flags, "--port")?,
@@ -278,6 +356,18 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 })
             }
             "click" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--port",
+                        "--target",
+                        "--selector",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
                 let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
                 let selector = flag_val(flags, "--selector")
                     .ok_or_else(|| "channel cdp click requires --selector <CSS>".to_string())?;
@@ -288,6 +378,19 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 })
             }
             "set-value" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--port",
+                        "--target",
+                        "--selector",
+                        "--value",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
                 let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
                 let selector = flag_val(flags, "--selector")
                     .ok_or_else(|| "channel cdp set-value requires --selector <CSS>".to_string())?;
@@ -534,8 +637,24 @@ fn parse_wait_for_args(rest: &[String]) -> Result<DaemonRequest, String> {
 
 fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, String> {
     match sub {
-        "desktop-list" => Ok(DaemonRequest::DesktopList),
+        "desktop-list" => {
+            validate_flags(rest, &["--pipe"], &["--json"], 0)?;
+            Ok(DaemonRequest::DesktopList)
+        }
         "observe" => {
+            validate_flags(
+                rest,
+                &[
+                    "--pipe",
+                    "--hwnd",
+                    "--title",
+                    "--mode",
+                    "--max-bytes",
+                    "--max-nodes",
+                ],
+                &["--foreground", "--json"],
+                0,
+            )?;
             let target = parse_optional_window_target(rest)?.ok_or_else(|| {
                 "observe requires --title <SUBSTR>, --hwnd <HEX|DEC>, or --foreground".to_string()
             })?;
@@ -553,17 +672,50 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                 mode,
             })
         }
-        "query" => Ok(DaemonRequest::Query {
-            snapshot_id: flag_val(rest, "--snapshot-id").map(|s| s.to_string()),
-            filter: QueryFilter {
-                role: flag_val(rest, "--role").map(|s| s.to_string()),
-                name_contains: flag_val(rest, "--name").map(|s| s.to_string()),
-                automation_id: flag_val(rest, "--id").map(|s| s.to_string()),
-                interactive_only: has_flag(rest, "--interactive"),
-                limit: parse_usize_flag(rest, "--limit")?,
-            },
-        }),
+        "query" => {
+            validate_flags(
+                rest,
+                &[
+                    "--pipe",
+                    "--snapshot-id",
+                    "--role",
+                    "--name",
+                    "--id",
+                    "--limit",
+                ],
+                &["--interactive", "--json"],
+                0,
+            )?;
+            Ok(DaemonRequest::Query {
+                snapshot_id: flag_val(rest, "--snapshot-id").map(|s| s.to_string()),
+                filter: QueryFilter {
+                    role: flag_val(rest, "--role").map(|s| s.to_string()),
+                    name_contains: flag_val(rest, "--name").map(|s| s.to_string()),
+                    automation_id: flag_val(rest, "--id").map(|s| s.to_string()),
+                    interactive_only: has_flag(rest, "--interactive"),
+                    limit: parse_usize_flag(rest, "--limit")?,
+                },
+            })
+        }
         "inspect-visual" => {
+            validate_flags(
+                rest,
+                &[
+                    "--pipe",
+                    "--hwnd",
+                    "--title",
+                    "--stage",
+                    "--roi",
+                    "--max-bytes",
+                ],
+                &[
+                    "--foreground",
+                    "--vision",
+                    "--caller-supports-vision",
+                    "--json",
+                ],
+                0,
+            )?;
             let target = parse_optional_window_target(rest)?.ok_or_else(|| {
                 "inspect-visual requires --hwnd <HEX|DEC>, --title <SUBSTR>, or --foreground"
                     .to_string()
@@ -590,6 +742,28 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             }))
         }
         "act" => {
+            validate_flags(
+                rest,
+                &[
+                    "--pipe",
+                    "--ref",
+                    "--capture-id",
+                    "--mark-id",
+                    "--action",
+                    "--text",
+                    "--key",
+                    "--settle-ms",
+                    "--consent-token",
+                    "--expect-value",
+                ],
+                &[
+                    "--allow-pointer-fallback",
+                    "--force-pointer",
+                    "--expect-any-change",
+                    "--json",
+                ],
+                0,
+            )?;
             let action = parse_cli_action_kind(rest)?;
             let settle_ms = parse_u64_flag(rest, "--settle-ms")?;
             let expect = parse_cli_expect(rest);
@@ -628,6 +802,22 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             }
         }
         "visual-act" => {
+            validate_flags(
+                rest,
+                &[
+                    "--pipe",
+                    "--capture-id",
+                    "--mark-id",
+                    "--action",
+                    "--text",
+                    "--key",
+                    "--settle-ms",
+                    "--consent-token",
+                    "--expect-value",
+                ],
+                &["--expect-any-change", "--json"],
+                0,
+            )?;
             let capture_id = flag_val(rest, "--capture-id")
                 .ok_or_else(|| "visual-act requires --capture-id <CAP_ID>".to_string())?
                 .to_string();
@@ -646,6 +836,18 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             }))
         }
         "batch" => {
+            validate_flags(
+                rest,
+                &[
+                    "--pipe",
+                    "--file",
+                    "--stop-on-error",
+                    "--max-steps",
+                    "--key",
+                ],
+                &["--stdin", "--json"],
+                0,
+            )?;
             let raw = if let Some(path) = flag_val(rest, "--file") {
                 std::fs::read_to_string(path)
                     .map_err(|e| format!("failed to read batch file '{path}': {e}"))?
@@ -660,10 +862,37 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             };
             parse_batch_json_str(&raw, rest)
         }
-        "wait-for" => parse_wait_for_args(rest),
+        "wait-for" => {
+            validate_flags(
+                rest,
+                &[
+                    "--pipe",
+                    "--hwnd",
+                    "--title",
+                    "--condition",
+                    "--kind",
+                    "--ref-id",
+                    "--ref",
+                    "--role",
+                    "--name",
+                    "--id",
+                    "--value",
+                    "--quiet-ms",
+                    "--timeout-ms",
+                ],
+                &["--foreground", "--interactive", "--json"],
+                0,
+            )?;
+            parse_wait_for_args(rest)
+        }
         "channel" => parse_channel_args(rest),
         "session-control" => {
-            let act_str = rest.first().map(|s| s.as_str()).unwrap_or("status");
+            validate_flags(rest, &["--pipe"], &["--json"], 1)?;
+            let act_str = rest
+                .first()
+                .filter(|s| !s.starts_with("--"))
+                .map(|s| s.as_str())
+                .unwrap_or("status");
             let action = match act_str {
                 "status" => SessionAction::Status,
                 "pause" => SessionAction::Pause,
@@ -674,6 +903,7 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             Ok(DaemonRequest::SessionControl { action })
         }
         "flight-record" => {
+            validate_flags(rest, &["--pipe", "--out"], &["--json"], 1)?;
             let act_str = rest
                 .first()
                 .filter(|s| !s.starts_with("--"))
@@ -1254,7 +1484,19 @@ fn main() {
             let req = match parse_rpc_subcommand(sub, rest) {
                 Ok(r) => r,
                 Err(msg) => {
-                    eprintln!("[error] {msg}");
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": false,
+                                "code": "INVALID_ARGUMENT",
+                                "error": msg,
+                            }))
+                            .unwrap_or_default()
+                        );
+                    } else {
+                        eprintln!("[error] {msg}");
+                    }
                     std::process::exit(2);
                 }
             };
@@ -1697,5 +1939,73 @@ mod tests {
         assert!(validate_flags(&vec_args(&["--json=true"]), &vflags, &bflags, 0).is_err());
         assert!(validate_flags(&vec_args(&["--journal="]), &vflags, &bflags, 0).is_err());
         assert!(validate_flags(&vec_args(&["extra-pos"]), &vflags, &bflags, 0).is_err());
+    }
+
+    #[test]
+    fn cli_rpc_strict_flags_and_excel_write_range() {
+        assert!(parse_rpc_subcommand("desktop-list", &vec_args(&["--unknown"])).is_err());
+        assert!(parse_rpc_subcommand("observe", &vec_args(&["--forground"])).is_err());
+        assert!(parse_rpc_subcommand(
+            "act",
+            &vec_args(&["--ref", "e1", "--action", "click", "--bogus"])
+        )
+        .is_err());
+        assert!(parse_rpc_subcommand("batch", &vec_args(&["--stdin", "--bogus"])).is_err());
+        assert!(
+            parse_rpc_subcommand("session-control", &vec_args(&["status", "--bogus"])).is_err()
+        );
+        assert!(parse_rpc_subcommand(
+            "channel",
+            &vec_args(&["sys", "stat", "--path", "a", "--bogus"])
+        )
+        .is_err());
+
+        let wr = parse_rpc_subcommand(
+            "channel",
+            &vec_args(&[
+                "excel",
+                "write-range",
+                "--workbook",
+                r"C:\Temp\demo.xlsx",
+                "--sheet",
+                "WPTest",
+                "--range",
+                "A1:B2",
+                "--values-json",
+                r#"[["a","1"],["b","2"]]"#,
+                "--consent-token",
+                "tok",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            wr,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Excel(ExcelOp::WriteRange {
+                    workbook: Some(ref wb),
+                    sheet: Some(ref sh),
+                    range: ref rng,
+                    ref values,
+                }),
+                consent_token: Some(ref tok),
+            }) if wb == r"C:\Temp\demo.xlsx"
+                && sh == "WPTest"
+                && rng == "A1:B2"
+                && values.len() == 2
+                && tok == "tok"
+        ));
+
+        assert!(parse_rpc_subcommand(
+            "channel",
+            &vec_args(&[
+                "excel",
+                "write-range",
+                "--range",
+                "A1:B1",
+                "--values-json",
+                "not-json"
+            ])
+        )
+        .is_err());
     }
 }

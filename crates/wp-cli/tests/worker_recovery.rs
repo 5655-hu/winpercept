@@ -537,3 +537,40 @@ fn doctor_decouples_pipe_guards_live_custom_journal_and_validates_cli() {
         let _ = c.wait();
     }
 }
+
+#[test]
+fn rpc_unknown_flag_exits_2_without_spawning_daemon() {
+    let bin = env!("CARGO_BIN_EXE_winpercept");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let unused_pipe = format!(
+        r"\\.\pipe\winpercept-no-spawn-{}-{}",
+        std::process::id(),
+        nonce
+    );
+
+    let out = Command::new(bin)
+        .args([
+            "desktop-list",
+            "--definitely-not-a-flag",
+            "--pipe",
+            &unused_pipe,
+            "--json",
+        ])
+        .output()
+        .expect("run desktop-list with unknown flag");
+    assert_eq!(out.status.code(), Some(2));
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid error json");
+    assert_eq!(val["ok"], false);
+    assert_eq!(val["code"], "INVALID_ARGUMENT");
+    assert!(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&unused_pipe)
+            .is_err(),
+        "must not spawn daemon on invalid RPC flag"
+    );
+}

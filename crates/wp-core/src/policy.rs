@@ -338,19 +338,27 @@ impl PolicyEngine {
                 "channel:sys:set_clipboard_text:{}",
                 sha256_hex(text.as_bytes())
             )),
-            ChannelRequest::Excel(ExcelOp::WriteCell { sheet, cell, value }) => Some(format!(
-                "channel:excel:write_cell:{}:{cell}:{}",
+            ChannelRequest::Excel(ExcelOp::WriteCell {
+                workbook,
+                sheet,
+                cell,
+                value,
+            }) => Some(format!(
+                "channel:excel:write_cell{}:{}:{cell}:{}",
+                excel_workbook_scope_segment(workbook.as_deref()),
                 sheet_or_active(sheet.as_deref()),
                 sha256_hex(value.as_bytes())
             )),
             ChannelRequest::Excel(ExcelOp::WriteRange {
+                workbook,
                 sheet,
                 range,
                 values,
             }) => {
                 let payload = serde_json::to_vec(values).unwrap_or_default();
                 Some(format!(
-                    "channel:excel:write_range:{}:{range}:{}",
+                    "channel:excel:write_range{}:{}:{range}:{}",
+                    excel_workbook_scope_segment(workbook.as_deref()),
                     sheet_or_active(sheet.as_deref()),
                     sha256_hex(&payload)
                 ))
@@ -575,17 +583,43 @@ fn channel_op_label(req: &ChannelRequest) -> &'static str {
     }
 }
 
+fn excel_workbook_scope_segment(workbook: Option<&str>) -> String {
+    let Some(raw) = workbook.map(str::trim).filter(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let norm = raw.replace('/', "\\").to_ascii_lowercase();
+    format!(":wb={}", sha256_hex(norm.as_bytes()))
+}
+
 fn channel_consent_reason(req: &ChannelRequest) -> String {
     match req {
         ChannelRequest::Sys(SysOp::SetClipboardText { .. }) => {
             "channel op 'sys.set_clipboard_text' requires explicit consent token".into()
         }
-        ChannelRequest::Excel(ExcelOp::WriteCell { sheet, cell, .. }) => format!(
-            "channel op 'excel.write_cell' on '{}:{cell}' requires explicit consent token",
+        ChannelRequest::Excel(ExcelOp::WriteCell {
+            workbook,
+            sheet,
+            cell,
+            ..
+        }) => format!(
+            "channel op 'excel.write_cell' on '{}{}:{cell}' requires explicit consent token",
+            workbook
+                .as_deref()
+                .map(|w| format!("[{w}] "))
+                .unwrap_or_default(),
             sheet_or_active(sheet.as_deref())
         ),
-        ChannelRequest::Excel(ExcelOp::WriteRange { sheet, range, .. }) => format!(
-            "channel op 'excel.write_range' on '{}:{range}' requires explicit consent token",
+        ChannelRequest::Excel(ExcelOp::WriteRange {
+            workbook,
+            sheet,
+            range,
+            ..
+        }) => format!(
+            "channel op 'excel.write_range' on '{}{}:{range}' requires explicit consent token",
+            workbook
+                .as_deref()
+                .map(|w| format!("[{w}] "))
+                .unwrap_or_default(),
             sheet_or_active(sheet.as_deref())
         ),
         ChannelRequest::Cdp(CdpOp::ClickSelector {

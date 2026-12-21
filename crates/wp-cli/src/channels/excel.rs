@@ -24,6 +24,8 @@ use wp_core::pack::truncate_utf8;
 use wp_core::protocol::{ChannelKind, ChannelResponse, ExcelOp};
 use wp_core::redact::{scrub_secrets, strip_invisible_chars};
 
+const VT_ERROR_CODE: u16 = 10;
+
 pub const RPC_E_CALL_REJECTED_HRESULT: i32 = 0x8001_0001_u32 as i32;
 pub const VBA_E_IGNORE_HRESULT: i32 = 0x800A_03EC_u32 as i32;
 pub const DISP_E_EXCEPTION_HRESULT: i32 = 0x8002_0009_u32 as i32;
@@ -424,7 +426,184 @@ unsafe fn vec_2d_to_variant(values: &[Vec<String>]) -> Result<VARIANT, WpError> 
     Ok(VARIANT::from_raw(raw))
 }
 
-unsafe fn resolve_worksheet(app: &IDispatch, sheet: Option<&str>) -> Result<IDispatch, WpError> {
+fn variant_scalar_to_typed_json(var: &VARIANT) -> (&'static str, serde_json::Value) {
+    unsafe {
+        let vt = var.as_raw().Anonymous.Anonymous.vt;
+        if vt == VT_EMPTY.0 || vt == VT_NULL.0 {
+            return ("empty", json!(null));
+        }
+        if vt == VT_ERROR_CODE {
+            return ("error", json!(variant_scalar_to_string(var)));
+        }
+        if vt == VT_BOOL.0 {
+            if let Ok(b) = bool::try_from(var) {
+                return ("boolean", json!(b));
+            }
+        }
+        if vt == VT_I2.0 || vt == VT_I4.0 || vt == VT_UI4.0 {
+            if let Ok(n) = i64::try_from(var) {
+                return ("number", json!(n));
+            }
+        }
+        if vt == VT_R4.0 || vt == VT_R8.0 {
+            if let Ok(f) = f64::try_from(var) {
+                if !f.is_finite() {
+                    return ("error", json!(format!("{f}")));
+                }
+                if (f - f.trunc()).abs() < 1e-12 && f.abs() < 9_007_199_254_740_992.0 {
+                    return ("number", json!(f as i64));
+                }
+                return ("number", json!(f));
+            }
+        }
+        if vt == VT_BSTR.0 {
+            if let Ok(b) = BSTR::try_from(var) {
+                return (
+                    "string",
+                    json!(scrub_secrets(&strip_invisible_chars(&b.to_string()))),
+                );
+            }
+        }
+        if let Ok(b) = BSTR::try_from(var) {
+            return (
+                "string",
+                json!(scrub_secrets(&strip_invisible_chars(&b.to_string()))),
+            );
+        }
+        if let Ok(f) = f64::try_from(var) {
+            if f.is_finite() {
+                return ("number", json!(f));
+            }
+        }
+        if let Ok(n) = i64::try_from(var) {
+            return ("number", json!(n));
+        }
+        ("other", json!(null))
+    }
+}
+
+unsafe fn variant_to_2d_typed_cells(
+    var: &VARIANT,
+    formulas: Option<&[Vec<String>]>,
+) -> Result<(Vec<Vec<String>>, Vec<Vec<serde_json::Value>>), WpError> {
+    let make_cell_json = |cell: &VARIANT, ri: usize, ci: usize| -> serde_json::Value {
+        let (kind, val) = variant_scalar_to_typed_json(cell);
+        let formula = formulas
+            .and_then(|rows| rows.get(ri))
+            .and_then(|row| row.get(ci))
+            .filter(|f| f.starts_with('='))
+            .cloned();
+        match formula {
+            Some(f) => json!({ "value": val, "type": kind, "formula": f }),
+            None => json!({ "value": val, "type": kind }),
+        }
+    };
+
+    let raw = var.as_raw();
+    let vt = raw.Anonymous.Anonymous.vt;
+    if (vt & VT_ARRAY.0) == 0 {
+        return Ok((
+            vec![vec![variant_scalar_to_string(var)]],
+            vec![vec![make_cell_json(var, 0, 0)]],
+        ));
+    }
+    let psa = raw.Anonymous.Anonymous.Anonymous.parray as *const SAFEARRAY;
+    if psa.is_null() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let dims = SafeArrayGetDim(psa);
+    if dims != 2 {
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("expected 2D SAFEARRAY from Excel range, got {dims}D"),
+        ));
+    }
+    let r_lb = SafeArrayGetLBound(psa, 1).map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("SafeArrayGetLBound(1): {e:?}"),
+        )
+    })?;
+    let r_ub = SafeArrayGetUBound(psa, 1).map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("SafeArrayGetUBound(1): {e:?}"),
+        )
+    })?;
+    let c_lb = SafeArrayGetLBound(psa, 2).map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("SafeArrayGetLBound(2): {e:?}"),
+        )
+    })?;
+    let c_ub = SafeArrayGetUBound(psa, 2).map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("SafeArrayGetUBound(2): {e:?}"),
+        )
+    })?;
+
+    let cap = (r_ub - r_lb + 1).max(0) as usize;
+    let mut rows = Vec::with_capacity(cap);
+    let mut typed_rows = Vec::with_capacity(cap);
+    for (ri, r) in (r_lb..=r_ub).enumerate() {
+        let ccap = (c_ub - c_lb + 1).max(0) as usize;
+        let mut row = Vec::with_capacity(ccap);
+        let mut trow = Vec::with_capacity(ccap);
+        for (ci, c) in (c_lb..=c_ub).enumerate() {
+            let mut idx = [r, c];
+            let mut cell = VARIANT::default();
+            SafeArrayGetElement(psa, idx.as_mut_ptr(), &mut cell as *mut _ as *mut c_void)
+                .map_err(|e| {
+                    WpError::new(
+                        ErrorCode::InternalError,
+                        format!("SafeArrayGetElement: {e:?}"),
+                    )
+                })?;
+            row.push(variant_scalar_to_string(&cell));
+            trow.push(make_cell_json(&cell, ri, ci));
+        }
+        rows.push(row);
+        typed_rows.push(trow);
+    }
+    Ok((rows, typed_rows))
+}
+
+unsafe fn query_excel_pid(app: &IDispatch) -> Option<u32> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let hwnd_var = disp_get_var(app, "Hwnd").ok()?;
+    let hwnd_raw = i64::try_from(&hwnd_var).ok()?;
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(HWND(hwnd_raw as usize as *mut c_void), Some(&mut pid));
+    (pid != 0).then_some(pid)
+}
+
+fn workbook_matches(expected: &str, full_name: &str, name: &str) -> bool {
+    let exp = expected.trim();
+    if exp.is_empty() {
+        return true;
+    }
+    if exp.contains('\\') || exp.contains('/') || exp.contains(':') {
+        return !full_name.trim().is_empty()
+            && wp_core::journal::same_path(
+                std::path::Path::new(exp),
+                std::path::Path::new(full_name),
+            );
+    }
+    name.eq_ignore_ascii_case(exp)
+        || std::path::Path::new(full_name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|b| b.eq_ignore_ascii_case(exp))
+            .unwrap_or(false)
+}
+
+unsafe fn resolve_worksheet(
+    app: &IDispatch,
+    sheet: Option<&str>,
+    expected_workbook: Option<&str>,
+) -> Result<(IDispatch, String, String), WpError> {
     let wb = disp_get_obj(app, "ActiveWorkbook", &[]).map_err(|e| {
         if e.code == ErrorCode::ExcelEditMode {
             e
@@ -435,8 +614,25 @@ unsafe fn resolve_worksheet(app: &IDispatch, sheet: Option<&str>) -> Result<IDis
             )
         }
     })?;
+    let wb_name = disp_get_var(&wb, "Name")
+        .map(|v| variant_scalar_to_string(&v))
+        .unwrap_or_default();
+    let wb_full_path = disp_get_var(&wb, "FullName")
+        .map(|v| variant_scalar_to_string(&v))
+        .unwrap_or_else(|_| wb_name.clone());
 
-    match sheet {
+    if let Some(exp) = expected_workbook.map(str::trim).filter(|s| !s.is_empty()) {
+        if !workbook_matches(exp, &wb_full_path, &wb_name) {
+            return Err(WpError::new(
+                ErrorCode::InvalidRequest,
+                format!(
+                    "active workbook mismatch: expected '{exp}', got '{wb_full_path}' (name='{wb_name}')"
+                ),
+            ));
+        }
+    }
+
+    let ws = match sheet {
         Some(name) if !name.trim().is_empty() => {
             let sheets = disp_get_obj(&wb, "Worksheets", &[])?;
             let arg = VARIANT::from(BSTR::from(name));
@@ -449,10 +645,11 @@ unsafe fn resolve_worksheet(app: &IDispatch, sheet: Option<&str>) -> Result<IDis
                         format!("worksheet '{name}' not found: {}", e.message),
                     )
                 }
-            })
+            })?
         }
-        _ => disp_get_obj(app, "ActiveSheet", &[]),
-    }
+        _ => disp_get_obj(app, "ActiveSheet", &[])?,
+    };
+    Ok((ws, wb_name, wb_full_path))
 }
 
 fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
@@ -464,6 +661,14 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
             ExcelOp::GetWorkbookStatus => {
                 let wb = disp_get_obj(&app, "ActiveWorkbook", &[])?;
                 let wb_name = variant_scalar_to_string(&disp_get_var(&wb, "Name")?);
+                let wb_full_path = disp_get_var(&wb, "FullName")
+                    .map(|v| variant_scalar_to_string(&v))
+                    .unwrap_or_else(|_| wb_name.clone());
+                let read_only = disp_get_var(&wb, "ReadOnly")
+                    .ok()
+                    .and_then(|v| bool::try_from(&v).ok())
+                    .unwrap_or(false);
+                let excel_pid = query_excel_pid(&app);
                 let saved = bool::try_from(&disp_get_var(&wb, "Saved")?).unwrap_or(false);
                 let ws = disp_get_obj(&app, "ActiveSheet", &[])?;
                 let sheet_name = variant_scalar_to_string(&disp_get_var(&ws, "Name")?);
@@ -476,11 +681,14 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                     channel: ChannelKind::ExcelCom,
                     ok: true,
                     summary: format!(
-                        "workbook=\"{}\" sheet=\"{}\" selection={} saved={}",
-                        wb_name, sheet_name, selection_addr, saved
+                        "workbook=\"{}\" sheet=\"{}\" selection={} saved={} read_only={}",
+                        wb_name, sheet_name, selection_addr, saved, read_only
                     ),
                     data: json!({
                         "workbook": wb_name,
+                        "full_path": wb_full_path,
+                        "read_only": read_only,
+                        "excel_pid": excel_pid,
                         "active_sheet": sheet_name,
                         "selection": selection_addr,
                         "saved": saved,
@@ -488,19 +696,27 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                     elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 })
             }
-            ExcelOp::ReadRange { sheet, range } => {
+            ExcelOp::ReadRange {
+                workbook,
+                sheet,
+                range,
+            } => {
                 if range.trim().is_empty() {
                     return Err(WpError::new(
                         ErrorCode::InvalidRequest,
                         "excel read_range requires a non-empty 'range'",
                     ));
                 }
-                let ws = resolve_worksheet(&app, sheet.as_deref())?;
+                let (ws, wb_name, wb_full_path) =
+                    resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
                 let sheet_name = variant_scalar_to_string(&disp_get_var(&ws, "Name")?);
                 let range_arg = VARIANT::from(BSTR::from(range.as_str()));
                 let rng = disp_get_obj(&ws, "Range", &[range_arg])?;
                 let val_var = disp_get_var(&rng, "Value2")?;
-                let rows = variant_to_2d_rows(&val_var)?;
+                let formulas = disp_get_var(&rng, "Formula")
+                    .ok()
+                    .and_then(|fv| variant_to_2d_rows(&fv).ok());
+                let (rows, cells) = variant_to_2d_typed_cells(&val_var, formulas.as_deref())?;
 
                 let row_count = rows.len();
                 let col_count = rows.first().map(|r| r.len()).unwrap_or(0);
@@ -521,23 +737,32 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                     ok: true,
                     summary,
                     data: json!({
+                        "workbook": wb_name,
+                        "workbook_full_path": wb_full_path,
                         "sheet": sheet_name,
                         "range": range,
                         "rows_count": row_count,
                         "cols_count": col_count,
                         "values": rows,
+                        "cells": cells,
                     }),
                     elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
                 })
             }
-            ExcelOp::WriteCell { sheet, cell, value } => {
+            ExcelOp::WriteCell {
+                workbook,
+                sheet,
+                cell,
+                value,
+            } => {
                 if cell.trim().is_empty() {
                     return Err(WpError::new(
                         ErrorCode::InvalidRequest,
                         "excel write_cell requires a non-empty 'cell'",
                     ));
                 }
-                let ws = resolve_worksheet(&app, sheet.as_deref())?;
+                let (ws, wb_name, wb_full_path) =
+                    resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
                 let sheet_name = variant_scalar_to_string(&disp_get_var(&ws, "Name")?);
                 let cell_arg = VARIANT::from(BSTR::from(cell.as_str()));
                 let rng = disp_get_obj(&ws, "Range", &[cell_arg])?;
@@ -552,6 +777,8 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                         sheet_name, cell, readback
                     ),
                     data: json!({
+                        "workbook": wb_name,
+                        "workbook_full_path": wb_full_path,
                         "sheet": sheet_name,
                         "cell": cell,
                         "readback": readback,
@@ -560,6 +787,7 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                 })
             }
             ExcelOp::WriteRange {
+                workbook,
                 sheet,
                 range,
                 values,
@@ -570,7 +798,8 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                         "excel write_range requires a non-empty 'range'",
                     ));
                 }
-                let ws = resolve_worksheet(&app, sheet.as_deref())?;
+                let (ws, wb_name, wb_full_path) =
+                    resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
                 let sheet_name = variant_scalar_to_string(&disp_get_var(&ws, "Name")?);
                 let arr_var = vec_2d_to_variant(&values)?;
                 let range_arg = VARIANT::from(BSTR::from(range.as_str()));
@@ -587,6 +816,8 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                         range, rows, cols, sheet_name
                     ),
                     data: json!({
+                        "workbook": wb_name,
+                        "workbook_full_path": wb_full_path,
                         "sheet": sheet_name,
                         "range": range,
                         "rows_written": rows,
@@ -622,5 +853,41 @@ mod tests {
         let unavail =
             classify_excel_com_error("GetActiveObject", HRESULT(0x8004_01E3_u32 as i32), None);
         assert_eq!(unavail.code, ErrorCode::ExcelUnavailable);
+    }
+
+    #[test]
+    fn workbook_matching_and_typed_scalar_conversion() {
+        assert!(workbook_matches(
+            "report.xlsx",
+            r"C:\Temp\report.xlsx",
+            "report.xlsx"
+        ));
+        assert!(workbook_matches(
+            r"C:\Temp\sub\..\REPORT.XLSX",
+            r"C:\Temp\report.xlsx",
+            "report.xlsx"
+        ));
+        assert!(!workbook_matches(
+            "other.xlsx",
+            r"C:\Temp\report.xlsx",
+            "report.xlsx"
+        ));
+
+        assert_eq!(
+            variant_scalar_to_typed_json(&VARIANT::default()),
+            ("empty", json!(null))
+        );
+        assert_eq!(
+            variant_scalar_to_typed_json(&VARIANT::from(42i32)),
+            ("number", json!(42))
+        );
+        assert_eq!(
+            variant_scalar_to_typed_json(&VARIANT::from(true)),
+            ("boolean", json!(true))
+        );
+        assert_eq!(
+            variant_scalar_to_typed_json(&VARIANT::from(BSTR::from("hello"))),
+            ("string", json!("hello"))
+        );
     }
 }
