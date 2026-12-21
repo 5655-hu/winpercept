@@ -221,6 +221,12 @@ impl TakeoverController {
             guard.core.last_freeze_latency_ms,
         )
     }
+
+    /// Return `(episode_count, events_in_current_or_last_episode)` for `SessionStatus` (`WP-031`).
+    pub fn episode_counts(&self) -> (u64, u64) {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (guard.core.episode_count, guard.core.events_in_episode)
+    }
 }
 
 /// RAII + static modifier cleanup releasing all held or stuck modifier keys via `SendInput`.

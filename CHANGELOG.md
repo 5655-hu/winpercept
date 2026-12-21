@@ -6,6 +6,10 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Takeover Episode Breakdown, Window-Close Witness, Rename Detail & Explorer Selection Policy (`WP-031`, `WP-036`–`WP-038`, `wp-core`, `wp-cli`)**:
+  - Added backward-compatible `SessionStatus.takeover_episode_count` and `takeover_events_in_episode` (`#[serde(default)]`) so repeated key/mouse triggers within one freeze count as 1 episode while `resume()` resets in-episode count (`WP-031`).
+  - Exempted pure selection/display item roles (`listitem`, `treeitem`, `dataitem`, `tabitem`, `text`) from destructive consent on `Click`/`Focus` only, keeping `DoubleClick`/`Toggle`/`SetValue` and all button/menu/link/custom/unknown roles gated (`WP-037`).
+  - Detected `!IsWindow(hwnd)` as `"window_closed"` (direct readback signal) and `!post_state.accessible` on `uia_invoke` as `"element_closed_or_navigated"` (`WP-036`), and rewrote misleading `ValuePattern::SetValue immediate_readback_match=false` detail when the element closed/navigated before readback (`WP-038`).
 - **Strict RPC Flag Validation, S1 Runtime Takeover Reporting & Excel Workbook Hardening (`WP-042`–`WP-045`, `OBS-017`, `wp-core`, `wp-cli`, `eval/`)**:
   - Enforced `validate_flags` across all RPC subcommands and every `channel <sys|excel|cdp> <op>` branch before calling/spawning the daemon; unknown flags exit `2` (`code: "INVALID_ARGUMENT"` under `--json`) without spawning (`WP-043`).
   - Added `EnvironmentBlockedError` in `eval/runner.py` so `USER_TAKEOVER_ACTIVE` during `S1` `setup()` or `run_all()` emits structured JSON (`environment_blocked: true`, `reason`, `phase`, `partial_results`) and exits `3` instead of a bare traceback (`WP-042`).
