@@ -1004,6 +1004,57 @@ fn normalize_newlines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// Returns `true` when `actual` and `expected` differ after newline normalization
+/// yet contain the exact same multiset of Unicode scalar values (pure transposition/reordering).
+pub(crate) fn is_pure_reordering(actual: &str, expected: &str) -> bool {
+    let norm_actual = normalize_newlines(actual);
+    let norm_expected = normalize_newlines(expected);
+    if norm_actual == norm_expected || norm_actual.chars().count() != norm_expected.chars().count()
+    {
+        return false;
+    }
+    let mut a: Vec<char> = norm_actual.chars().collect();
+    let mut b: Vec<char> = norm_expected.chars().collect();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
+}
+
+/// Attempt a fail-closed `ValuePattern::SetValue` repair after `type_text` (`clear_first=true`)
+/// observes pure character reordering (e.g., Win11 Notepad async `KEYEVENTF_UNICODE` reordering).
+fn try_recover_type_text_via_set_value(
+    elem: &IUIAutomationElement,
+    text: &str,
+    hwnd_raw: u64,
+    takeover_flag: &AtomicBool,
+) -> Option<LiveElementState> {
+    if takeover_flag.load(Ordering::SeqCst) {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as usize as *mut _);
+    if !unsafe { IsWindow(hwnd).as_bool() } {
+        return None;
+    }
+    let vp = unsafe {
+        elem.GetCurrentPattern(UIA_ValuePatternId)
+            .ok()?
+            .cast::<IUIAutomationValuePattern>()
+            .ok()?
+    };
+    let is_ro = unsafe { vp.CurrentIsReadOnly().ok()?.as_bool() };
+    if is_ro || takeover_flag.load(Ordering::SeqCst) {
+        return None;
+    }
+    unsafe {
+        vp.SetValue(&BSTR::from(text)).ok()?;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    if takeover_flag.load(Ordering::SeqCst) {
+        return None;
+    }
+    Some(read_live_state(elem, hwnd_raw))
+}
+
 /// Compare post-action control text against expected `type_text` input after normalizing CRLF/CR.
 /// Never embeds raw user text in its return value.
 pub(crate) fn evaluate_type_text_readback(
@@ -1153,7 +1204,7 @@ pub fn execute_action(
         gates::check_gate_g6(&live.elem, live_rect, needs_now, takeover_flag)
     };
 
-    let (channel, mut detail) = match action {
+    let (mut channel, mut detail) = match action {
         ActionKind::Focus => {
             unsafe {
                 live.elem.SetFocus().map_err(|e| {
@@ -1426,7 +1477,7 @@ pub fn execute_action(
     }
 
     // Post-action state readback
-    let post_state = read_live_state(&live.elem, hwnd_raw);
+    let mut post_state = read_live_state(&live.elem, hwnd_raw);
 
     let mut signals: Vec<String> = Vec::new();
     let mut has_direct_readback_signal = false;
@@ -1460,12 +1511,55 @@ pub fn execute_action(
                     expected_chars,
                     actual_chars,
                 } => {
-                    signals.push("value_readback_mismatch".into());
-                    has_direct_readback_signal = false;
-                    type_text_mismatch = true;
-                    detail.push_str(&format!(
-                        "; readback_match=false (expected_chars={expected_chars}, actual_chars={actual_chars})"
-                    ));
+                    let recovered = if *clear_first
+                        && !force_pointer
+                        && !takeover_flag.load(Ordering::SeqCst)
+                        && post_state
+                            .value
+                            .as_deref()
+                            .is_some_and(|actual| is_pure_reordering(actual, text))
+                    {
+                        try_recover_type_text_via_set_value(
+                            &live.elem,
+                            text,
+                            hwnd_raw,
+                            takeover_flag,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(recovered_state) = recovered {
+                        if evaluate_type_text_readback(
+                            pre_state.value.as_deref(),
+                            recovered_state.value.as_deref(),
+                            text,
+                            *clear_first,
+                        ) == TypeTextReadback::Match
+                        {
+                            post_state = recovered_state;
+                            channel = "send_input_type_text+uia_value_recovery".to_string();
+                            signals.push("type_text_reordered_recovered".into());
+                            signals.push("value_readback_match".into());
+                            has_direct_readback_signal = true;
+                            detail.push_str(&format!(
+                                "; pure reordering detected (chars={expected_chars}) -> recovered via ValuePattern::SetValue; readback_match=true"
+                            ));
+                        } else {
+                            signals.push("value_readback_mismatch".into());
+                            has_direct_readback_signal = false;
+                            type_text_mismatch = true;
+                            detail.push_str(&format!(
+                                "; readback_match=false (expected_chars={expected_chars}, actual_chars={actual_chars}, recovery_match=false)"
+                            ));
+                        }
+                    } else {
+                        signals.push("value_readback_mismatch".into());
+                        has_direct_readback_signal = false;
+                        type_text_mismatch = true;
+                        detail.push_str(&format!(
+                            "; readback_match=false (expected_chars={expected_chars}, actual_chars={actual_chars})"
+                        ));
+                    }
                 }
                 TypeTextReadback::Unavailable => {
                     signals.push("value_readback_unavailable".into());
@@ -1599,7 +1693,10 @@ pub fn execute_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_type_text_readback, should_exclude_self_window, TypeTextReadback};
+    use super::{
+        evaluate_type_text_readback, is_pure_reordering, should_exclude_self_window,
+        TypeTextReadback,
+    };
 
     #[test]
     fn win_self_pid_and_hud_class_are_filtered() {
@@ -1653,5 +1750,26 @@ mod tests {
             evaluate_type_text_readback(None, None, "hello", true),
             TypeTextReadback::Unavailable
         );
+    }
+
+    #[test]
+    fn pure_reordering_detects_transposition_and_rejects_edits() {
+        // Real Win11 Notepad reordering samples (WP-048)
+        assert!(is_pure_reordering(
+            "02-0123456789-GHABCDEFIJKLMNOP",
+            "02-0123456789-ABCDEFGHIJKLMNOP"
+        ));
+        assert!(is_pure_reordering(
+            "00-0123456789-BACDEFGHIJKLMNOPQRSTUVWXYZ",
+            "00-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        ));
+        // CRLF normalization counts as exact match, not reordering
+        assert!(!is_pure_reordering("a\r\nb", "a\nb"));
+        // Exact match is not reordering
+        assert!(!is_pure_reordering("hello", "hello"));
+        // Missing/extra/substituted chars must NOT trigger SetValue overwrite
+        assert!(!is_pure_reordering("hell", "hello"));
+        assert!(!is_pure_reordering("helloo", "hello"));
+        assert!(!is_pure_reordering("hellx", "hello"));
     }
 }
