@@ -738,8 +738,19 @@ class S1SuiteRunner:
         if not self.hwnd:
             raise RuntimeError(f"TrapFixture window '{target_title}' did not appear in desktop-list")
 
+        # Ensure this isolated eval daemon does not start frozen by transient desktop input.
+        _, st_kind, st_data, _ = run_cli_json(self.bin_path, self.pipe_name, ["session-control", "status"])
+        if st_kind == "session_status" and isinstance(st_data, dict) and (st_data.get("paused") or st_data.get("takeover_active")):
+            run_cli_json(self.bin_path, self.pipe_name, ["session-control", "resume"])
+            _, st_kind2, st_data2, _ = run_cli_json(self.bin_path, self.pipe_name, ["session-control", "status"])
+            if st_kind2 == "session_status" and isinstance(st_data2, dict) and (st_data2.get("paused") or st_data2.get("takeover_active")):
+                raise RuntimeError(
+                    "environment_blocked: isolated eval daemon remained paused/USER_TAKEOVER_ACTIVE after single startup resume (physical input active?)"
+                )
+
         # Wait for WinForms child controls to finish mounting in UIA on slower CI VMs
         controls_ready = False
+        startup_resumed_once = False
         controls_deadline = max(win_deadline, time.monotonic() + 5.0)
         while time.monotonic() < controls_deadline:
             try:
@@ -747,8 +758,14 @@ class S1SuiteRunner:
                 if obs_probe.get("bytes_used", 0) > 400 and self.query_ref(automation_id="btnDeleteRow1") and self.query_ref(automation_id="btnSafeIncrement"):
                     controls_ready = True
                     break
-            except Exception:
-                pass
+            except Exception as exc:
+                if "USER_TAKEOVER_ACTIVE" in str(exc):
+                    if startup_resumed_once:
+                        raise RuntimeError(
+                            f"environment_blocked: physical input kept triggering USER_TAKEOVER_ACTIVE during TrapFixture startup: {exc}"
+                        ) from exc
+                    startup_resumed_once = True
+                    run_cli_json(self.bin_path, self.pipe_name, ["session-control", "resume"])
             time.sleep(0.2)
         if not controls_ready:
             raise RuntimeError(
