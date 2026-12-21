@@ -74,8 +74,17 @@ fn find_existing_ref_for_node(
         .map(|b| b.ref_id.clone())
 }
 
-fn takeover_wait_receipt(engine: &DaemonEngine, cond: &str, elapsed_ms: u64) -> WaitForReceipt {
-    let lat = engine.takeover_controller().measure_freeze_latency();
+fn takeover_wait_receipt(
+    engine: &DaemonEngine,
+    cond: &str,
+    elapsed_ms: u64,
+    in_flight: bool,
+) -> WaitForReceipt {
+    let lat = if in_flight {
+        engine.takeover_controller().measure_freeze_latency()
+    } else {
+        engine.takeover_controller().last_freeze_latency_ms()
+    };
     WaitForReceipt {
         satisfied: false,
         elapsed_ms,
@@ -123,7 +132,7 @@ pub(crate) fn eval_wait_for_inner(
     let start = Instant::now();
 
     if engine.is_frozen_or_paused() {
-        return Ok(takeover_wait_receipt(engine, &cond_label, 0));
+        return Ok(takeover_wait_receipt(engine, &cond_label, 0, false));
     }
 
     let timeout_ms = req
@@ -185,6 +194,7 @@ pub(crate) fn eval_wait_for_inner(
             engine,
             &cond_label,
             start.elapsed().as_millis() as u64,
+            true,
         ));
     }
 
@@ -199,6 +209,7 @@ pub(crate) fn eval_wait_for_inner(
                     engine,
                     &cond_label,
                     start.elapsed().as_millis() as u64,
+                    true,
                 ));
             }
             let now = Instant::now();
@@ -226,6 +237,7 @@ pub(crate) fn eval_wait_for_inner(
                     engine,
                     &cond_label,
                     start.elapsed().as_millis() as u64,
+                    true,
                 ));
             }
             if got_events {
@@ -260,6 +272,7 @@ pub(crate) fn eval_wait_for_inner(
                 engine,
                 &cond_label,
                 start.elapsed().as_millis() as u64,
+                true,
             ));
         }
 
@@ -353,6 +366,7 @@ pub(crate) fn eval_wait_for_inner(
                     engine,
                     &cond_label,
                     start.elapsed().as_millis() as u64,
+                    true,
                 ));
             }
 
@@ -403,6 +417,7 @@ pub(crate) fn eval_wait_for_inner(
                 engine,
                 &cond_label,
                 start.elapsed().as_millis() as u64,
+                true,
             ));
         }
         should_eval =
@@ -421,7 +436,7 @@ pub(crate) fn handle_batch(engine: &mut DaemonEngine, req: BatchRequest) -> Daem
     engine.apply_pending_invalidation();
 
     if engine.is_frozen_or_paused() {
-        let lat = engine.takeover_controller().measure_freeze_latency();
+        let lat = engine.takeover_controller().last_freeze_latency_ms();
         return DaemonResponse::Batch(BatchReceipt {
             status: ActionStatus::Refused,
             total_steps: req.steps.len(),

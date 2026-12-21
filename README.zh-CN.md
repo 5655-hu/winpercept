@@ -66,7 +66,7 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 | `desktop_list` | 枚举桌面顶层可见窗口（`HWND`、`PID`、DPI 感知、标题） | 自动屏蔽 `[pii_deny_apps]` 敏感标题并脱敏密钥 |
 | `observe` | 通过 `UIA3 CacheRequest` 采集窗口全量紧凑快照或语义 `diff` | 硬预算 `<= 4 KB` / `40` 节点（Diff `<= 1.2 KB`）；`quality < 0.25` 时标记 `escalate_ocr` |
 | `query` | 在当前快照中按 `role`、`name_contains`、`automation_id`、`interactive_only` 过滤 | 只读查询已提交的 `RefRegistry` 快照 |
-| `act` | 对 `ref_id` 执行 `click`、`double_click`、`focus`、`toggle` 或 `set_value` | 7 重前检、Tier 2 `consent_token` 授权、`EffectWitness` 后验、`idempotency_key` |
+| `act` | 对 `ref_id`/视觉标记/窗口执行 `click`、`double_click`、`focus`、`toggle`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、RAII 按键/鼠标释放、`EffectWitness` 后验、`idempotency_key` |
 | `batch` | 顺序执行 `act` / `wait_for` 步骤（默认遇错即停） | `Raw Input` 接管时立即中断并生成有界 `delta_compact` |
 | `wait_for` | 事件驱动等待（窗口开关、控件出现/消失、启用、值变化、`ui_idle`） | 基于 `WinEventHook` + `Condvar`（无死循环轮询），`< 1 ms` 接管唤醒 |
 | `session_control` | 控制 `wp-daemon` 会话（`status`、`pause`、`resume`、`shutdown`） | `resume` 时立即作废全部历史 `ref_id`，防止人工接管后误用旧句柄 |
@@ -78,7 +78,7 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（当前本地 `main`：**123/123 通过**，`61` `wp-cli` + `5` `worker_recovery` + `53` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（当前本地 `main`：**129/129 通过**，`65` `wp-cli` + `5` `worker_recovery` + `1` `wp-core` 单元测试 + `54` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
 - **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（当前本地 `main`：**6/6 通过**，`0.707s`，零外部依赖）。
 - **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**：
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。

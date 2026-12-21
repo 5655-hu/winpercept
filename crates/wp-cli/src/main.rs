@@ -25,8 +25,9 @@ use std::path::PathBuf;
 use wp_core::error::ActionStatus;
 use wp_core::protocol::{
     ActRequest, ActionKind, CdpOp, ChannelOpRequest, ChannelRequest, DaemonRequest, DaemonResponse,
-    ExcelOp, ExpectCondition, FlightRecordAction, InspectVisualRequest, ObserveMode, QueryFilter,
-    Rect, SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowTarget,
+    ExcelOp, ExpectCondition, FlightRecordAction, InspectVisualRequest, MouseButton, ObserveMode,
+    Point, QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition,
+    WaitForRequest, WindowActionKind, WindowActionRequest, WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -40,7 +41,7 @@ USAGE:
   winpercept observe (--title <SUBSTR> | --hwnd <HEX|DEC> | --foreground) [--mode <full|diff>] [--max-bytes N] [--max-nodes N] [--json]
   winpercept query [--role R] [--name S] [--id AID] [--interactive] [--snapshot-id ID] [--limit N] [--json]
   winpercept inspect-visual (--hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) [--stage <v1_ocr|v2_som|v4_raw>] [--roi L,T,R,B] [--vision] [--max-bytes N] [--json]
-  winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID>) --action <click|double_click|focus|toggle|set_value> [--text T] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
+  winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID> | --hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) --action <click|double_click|focus|toggle|set_value|type_text|hotkey|drag|window_close|close_tab> [--text T] [--clear-first] [--hotkey CHORD] [--points X1,Y1;X2,Y2 | --from X,Y --to X,Y] [--button <left|right|middle>] [--step-ms MS] [--hold-ms MS] [--focus-first] [--wait-closed-ms MS] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--foreground] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
   winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
@@ -467,9 +468,53 @@ fn parse_roi_flag(args: &[String]) -> Result<Option<Rect>, String> {
     }))
 }
 
+fn parse_point_pair(raw: &str, flag: &str) -> Result<Point, String> {
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.len() != 2 {
+        return Err(format!("invalid {flag} '{raw}' (expected X,Y)"));
+    }
+    let x = parts[0]
+        .trim()
+        .parse::<i32>()
+        .map_err(|e| format!("invalid {flag} x '{}': {e}", parts[0]))?;
+    let y = parts[1]
+        .trim()
+        .parse::<i32>()
+        .map_err(|e| format!("invalid {flag} y '{}': {e}", parts[1]))?;
+    Ok(Point { x, y })
+}
+
+fn parse_points_flag(rest: &[String]) -> Result<Vec<Point>, String> {
+    if let Some(raw) = flag_val(rest, "--points") {
+        let mut pts = Vec::new();
+        for seg in raw.split(';') {
+            let trimmed = seg.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            pts.push(parse_point_pair(trimmed, "--points")?);
+        }
+        if pts.len() < 2 || pts.len() > 256 {
+            return Err(format!(
+                "--points requires 2..=256 coordinate pairs (got {})",
+                pts.len()
+            ));
+        }
+        return Ok(pts);
+    }
+    if let (Some(f), Some(t)) = (flag_val(rest, "--from"), flag_val(rest, "--to")) {
+        return Ok(vec![
+            parse_point_pair(f, "--from")?,
+            parse_point_pair(t, "--to")?,
+        ]);
+    }
+    Err("--action drag requires --points \"X1,Y1;X2,Y2\" or both --from X,Y --to X,Y".to_string())
+}
+
 fn parse_cli_action_kind(rest: &[String]) -> Result<ActionKind, String> {
     let act_name = flag_val(rest, "--action").ok_or_else(|| {
-        "act requires --action <click|double_click|focus|toggle|set_value>".to_string()
+        "act requires --action <click|double_click|focus|toggle|set_value|type_text|hotkey|drag|window_close|close_tab>"
+            .to_string()
     })?;
     match act_name {
         "click" => Ok(ActionKind::Click),
@@ -481,6 +526,44 @@ fn parse_cli_action_kind(rest: &[String]) -> Result<ActionKind, String> {
                 .ok_or_else(|| "--action set_value requires --text <VALUE>".to_string())?;
             Ok(ActionKind::SetValue {
                 text: t.to_string(),
+            })
+        }
+        "type_text" => {
+            let t = flag_val(rest, "--text")
+                .ok_or_else(|| "--action type_text requires --text <VALUE>".to_string())?;
+            Ok(ActionKind::TypeText {
+                text: t.to_string(),
+                clear_first: has_flag(rest, "--clear-first"),
+            })
+        }
+        "hotkey" => {
+            let chord = flag_val(rest, "--hotkey").ok_or_else(|| {
+                "--action hotkey requires --hotkey <CHORD> (note: --key is idempotency_key)"
+                    .to_string()
+            })?;
+            wp_core::hotkey::parse_hotkey(chord).map_err(|e| e.message)?;
+            Ok(ActionKind::Hotkey {
+                hotkey: chord.to_string(),
+            })
+        }
+        "drag" => {
+            let points = parse_points_flag(rest)?;
+            let button = match flag_val(rest, "--button") {
+                None | Some("left") => MouseButton::Left,
+                Some("right") => MouseButton::Right,
+                Some("middle") => MouseButton::Middle,
+                Some(other) => {
+                    return Err(format!(
+                        "invalid --button '{other}' (expected left|right|middle)"
+                    ))
+                }
+            };
+            Ok(ActionKind::Drag {
+                points,
+                button,
+                step_ms: parse_u64_flag(rest, "--step-ms")?,
+                hold_ms: parse_u64_flag(rest, "--hold-ms")?,
+                focus_first: has_flag(rest, "--focus-first"),
             })
         }
         other => Err(format!("unknown --action '{other}'")),
@@ -747,16 +830,29 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                 &[
                     "--pipe",
                     "--ref",
+                    "--hwnd",
+                    "--title",
                     "--capture-id",
                     "--mark-id",
                     "--action",
                     "--text",
+                    "--hotkey",
+                    "--points",
+                    "--from",
+                    "--to",
+                    "--button",
+                    "--step-ms",
+                    "--hold-ms",
+                    "--wait-closed-ms",
                     "--key",
                     "--settle-ms",
                     "--consent-token",
                     "--expect-value",
                 ],
                 &[
+                    "--foreground",
+                    "--clear-first",
+                    "--focus-first",
                     "--allow-pointer-fallback",
                     "--force-pointer",
                     "--expect-any-change",
@@ -764,11 +860,42 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                 ],
                 0,
             )?;
-            let action = parse_cli_action_kind(rest)?;
             let settle_ms = parse_u64_flag(rest, "--settle-ms")?;
-            let expect = parse_cli_expect(rest);
+            let wait_closed_ms = parse_u64_flag(rest, "--wait-closed-ms")?;
             let cap_opt = flag_val(rest, "--capture-id");
             let mark_opt = flag_val(rest, "--mark-id");
+            if let Some(win_act @ ("window_close" | "close_window" | "close_tab")) =
+                flag_val(rest, "--action")
+            {
+                if cap_opt.is_some() || mark_opt.is_some() {
+                    return Err(format!(
+                        "--action {win_act} does not accept --capture-id/--mark-id"
+                    ));
+                }
+                let kind = if win_act == "close_tab" {
+                    WindowActionKind::CloseTab
+                } else {
+                    WindowActionKind::Close
+                };
+                let target = parse_optional_window_target(rest)?;
+                let ref_id = flag_val(rest, "--ref").map(|s| s.to_string());
+                if target.is_none() && ref_id.is_none() {
+                    return Err(format!(
+                        "--action {win_act} requires --hwnd, --title, --foreground, or --ref"
+                    ));
+                }
+                return Ok(DaemonRequest::WindowAction(WindowActionRequest {
+                    target,
+                    ref_id,
+                    action: kind,
+                    idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
+                    consent_token: flag_val(rest, "--consent-token").map(|s| s.to_string()),
+                    settle_ms,
+                    wait_closed_ms,
+                }));
+            }
+            let action = parse_cli_action_kind(rest)?;
+            let expect = parse_cli_expect(rest);
             if cap_opt.is_some() || mark_opt.is_some() {
                 let capture_id = cap_opt
                     .ok_or_else(|| "act --mark-id requires --capture-id <CAP_ID>".to_string())?
@@ -810,12 +937,24 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                     "--mark-id",
                     "--action",
                     "--text",
+                    "--hotkey",
+                    "--points",
+                    "--from",
+                    "--to",
+                    "--button",
+                    "--step-ms",
+                    "--hold-ms",
                     "--key",
                     "--settle-ms",
                     "--consent-token",
                     "--expect-value",
                 ],
-                &["--expect-any-change", "--json"],
+                &[
+                    "--clear-first",
+                    "--focus-first",
+                    "--expect-any-change",
+                    "--json",
+                ],
                 0,
             )?;
             let capture_id = flag_val(rest, "--capture-id")
@@ -2004,6 +2143,167 @@ mod tests {
                 "A1:B1",
                 "--values-json",
                 "not-json"
+            ])
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn cli_parse_type_text_hotkey_drag_and_window_actions() {
+        let tt = parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--ref",
+                "e1",
+                "--action",
+                "type_text",
+                "--text",
+                "abc",
+                "--clear-first",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            tt,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::TypeText { ref text, clear_first: true },
+                ..
+            }) if text == "abc"
+        ));
+
+        let hk = parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--ref",
+                "e2",
+                "--action",
+                "hotkey",
+                "--hotkey",
+                "Shift+Delete",
+                "--key",
+                "idem-hk-1",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            hk,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::Hotkey { ref hotkey },
+                idempotency_key: Some(ref k),
+                ..
+            }) if hotkey == "Shift+Delete" && k == "idem-hk-1"
+        ));
+
+        let dr = parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--ref",
+                "e3",
+                "--action",
+                "drag",
+                "--points",
+                "10,20;50,40;90,80",
+                "--button",
+                "left",
+                "--step-ms",
+                "10",
+                "--hold-ms",
+                "15",
+                "--focus-first",
+                "--allow-pointer-fallback",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            dr,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::Drag { ref points, step_ms: Some(10), hold_ms: Some(15), focus_first: true, .. },
+                ..
+            }) if points.len() == 3
+        ));
+
+        let dr_ft = parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--ref",
+                "e3",
+                "--action",
+                "drag",
+                "--from",
+                "1,2",
+                "--to",
+                "30,40",
+                "--allow-pointer-fallback",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            dr_ft,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::Drag { ref points, .. },
+                ..
+            }) if points.len() == 2
+        ));
+
+        let wc = parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--hwnd",
+                "0x100",
+                "--action",
+                "window_close",
+                "--wait-closed-ms",
+                "700",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            wc,
+            DaemonRequest::WindowAction(WindowActionRequest {
+                target: Some(WindowTarget::Hwnd(0x100)),
+                action: WindowActionKind::Close,
+                wait_closed_ms: Some(700),
+                ..
+            })
+        ));
+
+        let ct = parse_rpc_subcommand("act", &vec_args(&["--foreground", "--action", "close_tab"]))
+            .unwrap();
+        assert!(matches!(
+            ct,
+            DaemonRequest::WindowAction(WindowActionRequest {
+                target: Some(WindowTarget::Foreground),
+                action: WindowActionKind::CloseTab,
+                ..
+            })
+        ));
+
+        assert!(parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--ref",
+                "e1",
+                "--action",
+                "hotkey",
+                "--hotkey",
+                "unknownkey"
+            ])
+        )
+        .is_err());
+        assert!(parse_rpc_subcommand(
+            "act",
+            &vec_args(&["--ref", "e1", "--action", "drag", "--points", "10,20"])
+        )
+        .is_err());
+        assert!(parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--capture-id",
+                "c1",
+                "--mark-id",
+                "m1",
+                "--action",
+                "window_close"
             ])
         )
         .is_err());

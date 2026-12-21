@@ -47,7 +47,8 @@ use wp_core::protocol::{
     DaemonResponse, ExcelOp, FlatNode, FlightRecordAction, InspectVisualReceipt,
     InspectVisualRequest, ObserveMode, ObserveReceipt, QueryReceipt, Rect, SessionAction,
     SessionStatus, SysOp, VisualActRequest, VisualActionRequest, VisualCaptureRequest,
-    WindowSummary, WindowTarget, WorkerRequest, WorkerResponse,
+    WindowActionKind, WindowActionRequest, WindowSummary, WindowTarget, WorkerRequest,
+    WorkerResponse,
 };
 use wp_core::redact::{redact_raw_node, redact_window_summary, scrub_secrets};
 use wp_core::takeover::ModifierTracker;
@@ -509,6 +510,12 @@ impl DaemonEngine {
                 self.notify_hud();
                 resp
             }
+            DaemonRequest::WindowAction(win_req) => {
+                let resp = self.handle_window_action(win_req);
+                self.record_daemon_outcome("window_action", &resp);
+                self.notify_hud();
+                resp
+            }
             DaemonRequest::FlightRecord { action, out_path } => {
                 let resp = self.handle_flight_record(action, out_path);
                 self.notify_hud();
@@ -695,7 +702,6 @@ impl DaemonEngine {
     fn handle_channel_op(&mut self, op_req: ChannelOpRequest) -> DaemonResponse {
         let mutating = Self::is_mutating_channel_op(&op_req.request);
         if mutating && self.is_frozen_or_paused() {
-            let _ = self.takeover.measure_freeze_latency();
             return DaemonResponse::Error(WpError::new(
                 ErrorCode::UserTakeoverActive,
                 "session is frozen/paused; resume via session_control before mutating channel operations",
@@ -1038,7 +1044,6 @@ impl DaemonEngine {
         self.apply_pending_invalidation();
 
         if self.is_frozen_or_paused() {
-            let _ = self.takeover.measure_freeze_latency();
             return DaemonResponse::Error(WpError::new(
                 ErrorCode::UserTakeoverActive,
                 "session is frozen/paused; resume via session_control before executing actions",
@@ -1065,7 +1070,6 @@ impl DaemonEngine {
 
     pub(crate) fn execute_act_receipt(&mut self, req: ActRequest) -> ActionReceipt {
         if self.is_frozen_or_paused() {
-            let _ = self.takeover.measure_freeze_latency();
             return ActionReceipt {
                 status: ActionStatus::Refused,
                 ref_id: req.ref_id,
@@ -1373,7 +1377,6 @@ impl DaemonEngine {
         self.apply_pending_invalidation();
 
         if self.is_frozen_or_paused() {
-            let _ = self.takeover.measure_freeze_latency();
             return DaemonResponse::Error(WpError::new(
                 ErrorCode::UserTakeoverActive,
                 "session is frozen/paused; resume via session_control before executing visual actions",
@@ -1431,18 +1434,34 @@ impl DaemonEngine {
             ));
         }
 
+        let hotkey_destructive = match &req.action {
+            wp_core::protocol::ActionKind::Hotkey { hotkey } => {
+                match self.policy.evaluate_hotkey_guard(hotkey) {
+                    Ok(d) => d,
+                    Err(e) => return make_refused(e),
+                }
+            }
+            wp_core::protocol::ActionKind::Drag { points, .. } => {
+                if points.len() < 2 || points.len() > 256 {
+                    return make_refused(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("drag requires 2..=256 points (got {})", points.len()),
+                    ));
+                }
+                false
+            }
+            _ => false,
+        };
+
         if self.policy.profile() == PolicyProfile::Standard
             && self.policy.safety().require_consent_on_destructive
-            && self
-                .policy
-                .is_destructive(&Evidence::from_string(mark_text.clone()), &Evidence::Absent)
+            && (hotkey_destructive
+                || self
+                    .policy
+                    .is_destructive(&Evidence::from_string(mark_text.clone()), &Evidence::Absent))
         {
-            let expected_scope = format!(
-                "{}:{}:{}",
-                req.capture_id,
-                req.mark_id,
-                PolicyEngine::action_tag(&req.action)
-            );
+            let expected_scope =
+                PolicyEngine::expected_consent_scope(&req.capture_id, &req.mark_id, &req.action);
             if req.consent_token.as_deref() != Some(expected_scope.as_str()) {
                 return make_refused(
                     WpError::new(
@@ -1494,6 +1513,150 @@ impl DaemonEngine {
                     ActionStatus::Unknown
                 } else if verified_by_readback {
                     self.visual_breaker.record_verified_effect(hwnd);
+                    ActionStatus::Verified
+                } else {
+                    ActionStatus::AcceptedUnverified
+                };
+                ActionReceipt {
+                    status,
+                    ref_id: ref_label,
+                    epoch,
+                    channel,
+                    detail: scrub_secrets(&detail),
+                    error: None,
+                    witness,
+                    delta_compact: None,
+                }
+            }
+            WorkerResponse::Error(err) => {
+                let safe_err = scrub_wp_error(err);
+                ActionReceipt {
+                    status: ActionStatus::Refused,
+                    ref_id: ref_label,
+                    epoch,
+                    channel: "none".into(),
+                    detail: safe_err.message.clone(),
+                    error: Some(safe_err),
+                    witness: None,
+                    delta_compact: None,
+                }
+            }
+            _ => ActionReceipt {
+                status: ActionStatus::Unknown,
+                ref_id: ref_label,
+                epoch,
+                channel: "none".into(),
+                detail: "unexpected worker response".into(),
+                error: None,
+                witness: None,
+                delta_compact: None,
+            },
+        };
+
+        if let Some(ref key) = req.idempotency_key {
+            if receipt.status != ActionStatus::Refused {
+                let _ = self.journal.record(key, &req_hash, &receipt);
+            }
+        }
+        DaemonResponse::Act(receipt)
+    }
+
+    fn handle_window_action(&mut self, req: WindowActionRequest) -> DaemonResponse {
+        self.apply_pending_invalidation();
+
+        if self.is_frozen_or_paused() {
+            return DaemonResponse::Error(WpError::new(
+                ErrorCode::UserTakeoverActive,
+                "session is frozen/paused; resume via session_control before window actions",
+            ));
+        }
+
+        let (hwnd, ref_label) = if let Some(ref rid) = req.ref_id {
+            let bound = match self.registry.resolve(rid) {
+                Ok(b) => b.clone(),
+                Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+            };
+            (bound.hwnd, bound.ref_id)
+        } else if let Some(ref target) = req.target {
+            let h = match self.preflight_window_read(Some(target)) {
+                Ok(h) => h,
+                Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+            };
+            (h, format!("window:0x{h:x}"))
+        } else {
+            return DaemonResponse::Error(WpError::new(
+                ErrorCode::InvalidRequest,
+                "window action requires 'hwnd', 'title_contains', 'foreground': true, or 'ref_id'",
+            ));
+        };
+
+        let req_hash = IdempotencyJournal::compute_window_action_hash(&req, hwnd);
+        if let Some(ref key) = req.idempotency_key {
+            match self.journal.check(key, &req_hash) {
+                Ok(JournalCheck::Replay(receipt)) => return DaemonResponse::Act(receipt),
+                Ok(JournalCheck::Proceed) => {}
+                Err(e) => return DaemonResponse::Error(e),
+            }
+        }
+
+        let epoch = self.registry.current_epoch();
+        let make_refused = |err: WpError| -> DaemonResponse {
+            let safe_err = scrub_wp_error(err);
+            DaemonResponse::Act(ActionReceipt {
+                status: ActionStatus::Refused,
+                ref_id: ref_label.clone(),
+                epoch,
+                channel: "none".into(),
+                detail: safe_err.message.clone(),
+                error: Some(safe_err),
+                witness: None,
+                delta_compact: None,
+            })
+        };
+
+        let (process_name, title) = match self.preflight_hwnd_read(hwnd) {
+            Ok(pt) => pt,
+            Err(e) => return make_refused(e),
+        };
+
+        if let Err(e) = self
+            .policy
+            .evaluate_window_action(
+                &process_name,
+                &title,
+                hwnd,
+                req.action,
+                req.consent_token.as_deref(),
+            )
+            .into_result()
+        {
+            return make_refused(e);
+        }
+
+        let settle_ms = req.settle_ms.unwrap_or(120).clamp(40, 2000);
+        let default_wait = match req.action {
+            WindowActionKind::Close => 800,
+            WindowActionKind::CloseTab => 400,
+        };
+        let wait_closed_ms = req.wait_closed_ms.unwrap_or(default_wait).clamp(40, 3000);
+        let timeout = Duration::from_millis(wait_closed_ms + settle_ms + 1500);
+
+        let receipt = match self.worker.execute(
+            WorkerRequest::WindowAction {
+                hwnd,
+                action: req.action,
+                settle_ms: Some(settle_ms),
+                wait_closed_ms: Some(wait_closed_ms),
+            },
+            timeout,
+        ) {
+            WorkerResponse::ActionExecuted {
+                channel,
+                verified_by_readback,
+                detail,
+                witness,
+            } => {
+                let status = if verified_by_readback {
                     ActionStatus::Verified
                 } else {
                     ActionStatus::AcceptedUnverified

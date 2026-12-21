@@ -187,7 +187,10 @@ impl TakeoverController {
         triggered
     }
 
-    /// Finalize freeze latency when an active `batch`/`wait_for`/`act` aborts.
+    /// Finalize freeze latency when an active `batch`/`wait_for`/`act` aborts mid-flight.
+    ///
+    /// Pre-flight checks on an already-frozen session must call `last_freeze_latency_ms()`
+    /// instead so idle time since takeover never overwrites the recorded freeze latency.
     pub fn measure_freeze_latency(&self) -> Option<f64> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(inst) = guard.trigger_instant.take() {
@@ -197,6 +200,12 @@ impl TakeoverController {
         } else {
             guard.core.last_freeze_latency_ms
         }
+    }
+
+    /// Read the most recently recorded freeze latency without mutating `trigger_instant`.
+    pub fn last_freeze_latency_ms(&self) -> Option<f64> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.core.last_freeze_latency_ms
     }
 
     /// Clear takeover freeze, reset sliding mouse window, and restore normal execution.
@@ -621,5 +630,30 @@ mod tests {
             Some(TakeoverReason::KillSwitch)
         );
         assert!(ctrl.is_frozen());
+    }
+
+    #[test]
+    fn last_freeze_latency_ms_ignores_idle_time_before_preflight() {
+        let frozen = Arc::new(AtomicBool::new(false));
+        let tracker = Arc::new(ModifierTracker::new());
+        let (_worker, wake) =
+            InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
+        let ctrl = TakeoverController::new(250, 40, frozen, tracker, wake);
+
+        assert_eq!(
+            ctrl.handle_raw_key(true, 0x41, false),
+            Some(TakeoverReason::PhysicalKeyboard)
+        );
+        let initial = ctrl.last_freeze_latency_ms().unwrap();
+        assert!(
+            initial < 20.0,
+            "expected sub-20ms initial freeze latency, got {initial}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        let after_idle = ctrl.last_freeze_latency_ms().unwrap();
+        assert!(
+            (after_idle - initial).abs() < f64::EPSILON,
+            "non-mutating read must not drift: {initial} vs {after_idle}"
+        );
     }
 }

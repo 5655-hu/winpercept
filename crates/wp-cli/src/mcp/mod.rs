@@ -9,9 +9,9 @@ use std::io::{self, BufRead, Write};
 use wp_core::error::{ActionStatus, ErrorCode, WpError};
 use wp_core::protocol::{
     ActRequest, ActionKind, BatchRequest, BatchStep, CdpOp, ChannelOpRequest, ChannelRequest,
-    DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, InspectVisualRequest, ObserveMode,
-    QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest,
-    WindowTarget,
+    DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, InspectVisualRequest, MouseButton,
+    ObserveMode, Point, QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition,
+    WaitForRequest, WindowActionKind, WindowActionRequest, WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -63,23 +63,34 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "act",
-            "description": "Execute action on ref_id, capture/mark visual target, or sys/excel_com/cdp channel.",
+            "description": "Execute UIA/input/visual/window or sys/excel_com/cdp channel action.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "ref_id": { "type": "string" },
+                    "hwnd": { "type": "integer" },
+                    "title_contains": { "type": "string" },
+                    "foreground": { "type": "boolean" },
                     "capture_id": { "type": "string" },
                     "mark_id": { "type": "string" },
-                    "action": { "type": "string", "enum": ["click", "double_click", "focus", "toggle", "set_value"] },
-                    "text": { "type": "string", "description": "Required for set_value." },
+                    "action": { "type": "string", "enum": ["click", "double_click", "focus", "toggle", "set_value", "type_text", "hotkey", "drag", "window_close", "close_tab"] },
+                    "text": { "type": "string" },
+                    "clear_first": { "type": "boolean" },
+                    "hotkey": { "type": "string" },
+                    "points": { "type": "array", "items": { "type": "object" } },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                    "step_ms": { "type": "integer" },
+                    "hold_ms": { "type": "integer" },
+                    "focus_first": { "type": "boolean" },
+                    "wait_closed_ms": { "type": "integer" },
                     "idempotency_key": { "type": "string" },
                     "allow_pointer_fallback": { "type": "boolean" },
-                    "expect": { "type": "object", "description": "Postcondition {kind,...}." },
+                    "expect": { "type": "object" },
                     "settle_ms": { "type": "integer" },
                     "consent_token": { "type": "string" },
                     "force_pointer": { "type": "boolean" },
                     "channel": { "type": "string", "enum": ["auto", "uia", "sys", "excel_com", "cdp"] },
-                    "channel_op": { "type": "object", "description": "Channel op payload when channel != uia." }
+                    "channel_op": { "type": "object" }
                 },
                 "additionalProperties": false
             }
@@ -233,6 +244,81 @@ fn parse_action_and_expect(
                     })?
                     .to_string();
                 ActionKind::SetValue { text }
+            }
+            "type_text" => {
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        WpError::new(ErrorCode::InvalidRequest, "type_text requires 'text'")
+                    })?
+                    .to_string();
+                let clear_first = args
+                    .get("clear_first")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                ActionKind::TypeText { text, clear_first }
+            }
+            "hotkey" => {
+                let hotkey = args
+                    .get("hotkey")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        WpError::new(ErrorCode::InvalidRequest, "hotkey requires 'hotkey'")
+                    })?
+                    .to_string();
+                wp_core::hotkey::parse_hotkey(&hotkey)?;
+                ActionKind::Hotkey { hotkey }
+            }
+            "drag" => {
+                let pts_arr = args
+                    .get("points")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| {
+                        WpError::new(
+                            ErrorCode::InvalidRequest,
+                            "drag requires 'points' array of {x,y}",
+                        )
+                    })?;
+                if pts_arr.len() < 2 || pts_arr.len() > 256 {
+                    return Err(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("drag requires 2..=256 points (got {})", pts_arr.len()),
+                    ));
+                }
+                let mut points = Vec::with_capacity(pts_arr.len());
+                for p in pts_arr {
+                    points.push(serde_json::from_value::<Point>(p.clone()).map_err(|e| {
+                        WpError::new(
+                            ErrorCode::InvalidRequest,
+                            format!("invalid drag point: {e}"),
+                        )
+                    })?);
+                }
+                let button = match args.get("button") {
+                    None | Some(Value::Null) => MouseButton::Left,
+                    Some(v) => match v.as_str() {
+                        Some("left") => MouseButton::Left,
+                        Some("right") => MouseButton::Right,
+                        Some("middle") => MouseButton::Middle,
+                        _ => {
+                            return Err(WpError::new(
+                                ErrorCode::InvalidRequest,
+                                "drag 'button' must be 'left', 'right', or 'middle'",
+                            ))
+                        }
+                    },
+                };
+                ActionKind::Drag {
+                    points,
+                    button,
+                    step_ms: parse_optional_u64(args, "step_ms")?,
+                    hold_ms: parse_optional_u64(args, "hold_ms")?,
+                    focus_first: args
+                        .get("focus_first")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                }
             }
             other => {
                 return Err(WpError::new(
@@ -652,6 +738,42 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
                     return Ok(DaemonRequest::ChannelOp(ChannelOpRequest {
                         request,
                         consent_token,
+                    }));
+                }
+            }
+            if let Some(win_act) = args.get("action").and_then(|v| v.as_str()) {
+                let kind = match win_act {
+                    "window_close" | "close_window" => Some(WindowActionKind::Close),
+                    "close_tab" => Some(WindowActionKind::CloseTab),
+                    _ => None,
+                };
+                if let Some(action) = kind {
+                    let target = parse_optional_target(args)?;
+                    let ref_id = args
+                        .get("ref_id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string());
+                    if target.is_none() && ref_id.is_none() {
+                        return Err(WpError::new(
+                            ErrorCode::InvalidRequest,
+                            format!("{win_act} requires 'hwnd', 'title_contains', 'foreground': true, or 'ref_id'"),
+                        ));
+                    }
+                    return Ok(DaemonRequest::WindowAction(WindowActionRequest {
+                        target,
+                        ref_id,
+                        action,
+                        idempotency_key: args
+                            .get("idempotency_key")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                        consent_token: args
+                            .get("consent_token")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                        settle_ms: parse_optional_u64(args, "settle_ms")?,
+                        wait_closed_ms: parse_optional_u64(args, "wait_closed_ms")?,
                     }));
                 }
             }
@@ -1469,5 +1591,93 @@ mod tests {
         let text = dl["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("proc=bg.exe dpi=96(PM_AWARE) cls="));
         assert!(text.contains("proc=fg.exe dpi=144(PM_AWARE) fg=1 cls="));
+    }
+
+    #[test]
+    fn mcp_parse_type_text_hotkey_drag_and_window_actions() {
+        let tt = parse_tool_call(
+            "act",
+            &json!({ "ref_id": "e1", "action": "type_text", "text": "hi", "clear_first": true }),
+        )
+        .unwrap();
+        assert!(matches!(
+            tt,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::TypeText { ref text, clear_first: true },
+                ..
+            }) if text == "hi"
+        ));
+
+        let hk = parse_tool_call(
+            "act",
+            &json!({ "ref_id": "e2", "action": "hotkey", "hotkey": "Ctrl+W" }),
+        )
+        .unwrap();
+        assert!(matches!(
+            hk,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::Hotkey { ref hotkey },
+                ..
+            }) if hotkey == "Ctrl+W"
+        ));
+        assert!(parse_tool_call(
+            "act",
+            &json!({ "ref_id": "e2", "action": "hotkey", "hotkey": "bad+bogus" })
+        )
+        .is_err());
+
+        let dr = parse_tool_call(
+            "act",
+            &json!({
+                "ref_id": "e3",
+                "action": "drag",
+                "points": [{ "x": 10, "y": 20 }, { "x": 90, "y": 80 }],
+                "button": "right",
+                "step_ms": 8,
+                "hold_ms": 20,
+                "focus_first": true,
+                "allow_pointer_fallback": true
+            }),
+        )
+        .unwrap();
+        assert!(matches!(
+            dr,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::Drag { ref points, button: MouseButton::Right, step_ms: Some(8), hold_ms: Some(20), focus_first: true },
+                allow_pointer_fallback: true,
+                ..
+            }) if points.len() == 2
+        ));
+        assert!(parse_tool_call(
+            "act",
+            &json!({ "ref_id": "e3", "action": "drag", "points": [{ "x": 1, "y": 2 }] })
+        )
+        .is_err());
+
+        let wc = parse_tool_call(
+            "act",
+            &json!({ "hwnd": 256, "action": "window_close", "wait_closed_ms": 600 }),
+        )
+        .unwrap();
+        assert!(matches!(
+            wc,
+            DaemonRequest::WindowAction(WindowActionRequest {
+                target: Some(WindowTarget::Hwnd(256)),
+                action: WindowActionKind::Close,
+                wait_closed_ms: Some(600),
+                ..
+            })
+        ));
+
+        let ct =
+            parse_tool_call("act", &json!({ "foreground": true, "action": "close_tab" })).unwrap();
+        assert!(matches!(
+            ct,
+            DaemonRequest::WindowAction(WindowActionRequest {
+                target: Some(WindowTarget::Foreground),
+                action: WindowActionKind::CloseTab,
+                ..
+            })
+        ));
     }
 }

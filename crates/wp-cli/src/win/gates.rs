@@ -403,7 +403,10 @@ pub(crate) fn check_gate_g3(
             }
         }
 
-        if matches!(action, ActionKind::SetValue { .. }) {
+        if matches!(
+            action,
+            ActionKind::SetValue { .. } | ActionKind::TypeText { .. }
+        ) {
             if let Ok(unk) = elem.GetCurrentPattern(UIA_ValuePatternId) {
                 if let Ok(val) = unk.cast::<IUIAutomationValuePattern>() {
                     if let Ok(ro) = val.CurrentIsReadOnly() {
@@ -580,7 +583,7 @@ unsafe fn elem_matches_fingerprint(
     true
 }
 
-unsafe fn is_hud_overlay_hwnd(hwnd: HWND) -> bool {
+pub(crate) unsafe fn is_hud_overlay_hwnd(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {
         return false;
     }

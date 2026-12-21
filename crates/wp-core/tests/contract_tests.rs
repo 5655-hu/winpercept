@@ -3417,3 +3417,190 @@ fn wp031_takeover_episode_counts_and_wp037_listitem_click_policy() {
         PolicyDecision::RequireConsent { .. }
     ));
 }
+
+#[test]
+fn wp032_to_wp035_protocol_policy_and_window_action_hash() {
+    use wp_core::config::RuntimeConfig;
+    use wp_core::evidence::Evidence;
+    use wp_core::identity::{BoundRef, ElementFingerprint};
+    use wp_core::journal::IdempotencyJournal;
+    use wp_core::policy::{PolicyDecision, PolicyEngine, PolicyProfile};
+    use wp_core::protocol::{
+        ActionKind, MouseButton, Point, Rect, WindowActionKind, WindowActionRequest,
+    };
+
+    // ActionKind serde round-trips for TypeText, Hotkey, Drag
+    let actions = vec![
+        ActionKind::TypeText {
+            text: "hello\nworld".into(),
+            clear_first: true,
+        },
+        ActionKind::Hotkey {
+            hotkey: "Shift+Delete".into(),
+        },
+        ActionKind::Drag {
+            points: vec![Point { x: 10, y: 20 }, Point { x: 80, y: 90 }],
+            button: MouseButton::Left,
+            step_ms: Some(10),
+            hold_ms: Some(25),
+            focus_first: true,
+        },
+    ];
+    for act in actions {
+        let json = serde_json::to_string(&act).unwrap();
+        let back: ActionKind = serde_json::from_str(&json).unwrap();
+        assert_eq!(act, back);
+    }
+
+    let std_policy = PolicyEngine::from_config(&RuntimeConfig::default());
+    let mut ro_cfg = RuntimeConfig::default();
+    ro_cfg.profile = PolicyProfile::Readonly;
+    let ro_policy = PolicyEngine::from_config(&ro_cfg);
+    let mut sb_cfg = RuntimeConfig::default();
+    sb_cfg.profile = PolicyProfile::VmSandbox;
+    let sb_policy = PolicyEngine::from_config(&sb_cfg);
+
+    let li = BoundRef {
+        ref_id: "e9".into(),
+        snapshot_id: "snap_2".into(),
+        epoch: 2,
+        hwnd: 0x200,
+        is_password: false,
+        is_destructive: false,
+        fingerprint: ElementFingerprint {
+            runtime_id: Evidence::Known(vec![9]),
+            automation_id: Evidence::Absent,
+            role: "listitem".into(),
+            name: Evidence::Known("notes.txt".into()),
+            path: "0".into(),
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 24,
+            },
+        },
+    };
+
+    // Destructive chord requires normalized scope even on non-destructive listitem
+    match std_policy.evaluate_act(
+        "explorer.exe",
+        "Docs",
+        "snap_2",
+        &li,
+        &ActionKind::Hotkey {
+            hotkey: " Shift + Del ".into(),
+        },
+        None,
+    ) {
+        PolicyDecision::RequireConsent { expected_scope, .. } => {
+            assert_eq!(expected_scope, "snap_2:e9:hotkey:shift+delete");
+        }
+        other => panic!("expected RequireConsent, got {other:?}"),
+    }
+    assert_eq!(
+        std_policy.evaluate_act(
+            "explorer.exe",
+            "Docs",
+            "snap_2",
+            &li,
+            &ActionKind::Hotkey {
+                hotkey: "shift+delete".into(),
+            },
+            Some("snap_2:e9:hotkey:shift+delete"),
+        ),
+        PolicyDecision::Allow
+    );
+
+    // Kill-switch blocked even in VmSandbox; OS lock chords blocked in Standard
+    assert!(matches!(
+        sb_policy.evaluate_act(
+            "notepad.exe",
+            "Notepad",
+            "snap_2",
+            &li,
+            &ActionKind::Hotkey {
+                hotkey: "ctrl+alt+pause".into(),
+            },
+            None,
+        ),
+        PolicyDecision::Deny(_)
+    ));
+    assert!(matches!(
+        std_policy.evaluate_act(
+            "notepad.exe",
+            "Notepad",
+            "snap_2",
+            &li,
+            &ActionKind::Hotkey {
+                hotkey: "win+l".into(),
+            },
+            None,
+        ),
+        PolicyDecision::Deny(_)
+    ));
+
+    // Drag with <2 points is rejected by policy
+    assert!(matches!(
+        std_policy.evaluate_act(
+            "mspaint.exe",
+            "Paint",
+            "snap_2",
+            &li,
+            &ActionKind::Drag {
+                points: vec![Point { x: 1, y: 1 }],
+                button: MouseButton::Left,
+                step_ms: None,
+                hold_ms: None,
+                focus_first: false,
+            },
+            None,
+        ),
+        PolicyDecision::Deny(_)
+    ));
+
+    // WindowAction gating + hash uniqueness
+    match std_policy.evaluate_window_action(
+        "notepad.exe",
+        "Notepad",
+        0x200,
+        WindowActionKind::CloseTab,
+        None,
+    ) {
+        PolicyDecision::RequireConsent { expected_scope, .. } => {
+            assert_eq!(expected_scope, "window:0x200:close_tab");
+        }
+        other => panic!("expected RequireConsent, got {other:?}"),
+    }
+    assert!(matches!(
+        ro_policy.evaluate_window_action(
+            "notepad.exe",
+            "Notepad",
+            0x200,
+            WindowActionKind::Close,
+            Some("window:0x200:close"),
+        ),
+        PolicyDecision::Deny(_)
+    ));
+    let w_close = WindowActionRequest {
+        target: None,
+        ref_id: None,
+        action: WindowActionKind::Close,
+        idempotency_key: None,
+        consent_token: None,
+        settle_ms: None,
+        wait_closed_ms: None,
+    };
+    let w_tab = WindowActionRequest {
+        action: WindowActionKind::CloseTab,
+        ..w_close.clone()
+    };
+    assert_ne!(
+        IdempotencyJournal::compute_window_action_hash(&w_close, 0x200),
+        IdempotencyJournal::compute_window_action_hash(&w_tab, 0x200)
+    );
+    assert_ne!(
+        IdempotencyJournal::compute_window_action_hash(&w_close, 0x200),
+        IdempotencyJournal::compute_window_action_hash(&w_close, 0x201)
+    );
+}

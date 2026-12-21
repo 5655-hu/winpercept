@@ -248,6 +248,20 @@ impl WorkerClient for MockWorker {
                     }),
                 }
             }
+            WorkerRequest::WindowAction { action, .. } => WorkerResponse::ActionExecuted {
+                channel: match action {
+                    wp_core::protocol::WindowActionKind::Close => "win32_wm_close".into(),
+                    wp_core::protocol::WindowActionKind::CloseTab => "send_input_close_tab".into(),
+                },
+                verified_by_readback: true,
+                detail: format!("mock window action {} ok", action.as_str()),
+                witness: Some(EffectWitness {
+                    verified: true,
+                    confidence: WitnessConfidence::High,
+                    signals: vec!["window_closed".into()],
+                    settle_elapsed_ms: 25,
+                }),
+            },
             WorkerRequest::Channel { req: ch_req, .. } => {
                 let channel = match &ch_req {
                     ChannelRequest::Sys(_) => ChannelKind::Sys,
@@ -1424,4 +1438,190 @@ fn daemon_observe_foreground_and_query_zero_role_hint() {
     assert!(q.compact_text.contains("no exact role='Edit' match"));
     assert!(q.compact_text.contains("document:1"));
     assert!(q.compact_text.contains("name_contains"));
+}
+
+#[test]
+fn daemon_window_action_consent_hotkey_and_freeze_latency_stays_fresh() {
+    use wp_core::protocol::{WindowActionKind, WindowActionRequest};
+
+    let st = sample_state();
+    {
+        let mut g = st.lock().unwrap();
+        g.tree
+            .children
+            .push(raw_node("listitem", "report.txt", "", vec![1, 9], false));
+    }
+    let (mut eng, tk) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+
+    // 1. Trigger takeover, wait 40ms, then reject pre-flight act/batch/wait_for/window_action.
+    assert!(tk.handle_raw_key(true, 0x41, false).is_some());
+    let initial_lat = tk.last_freeze_latency_ms().unwrap();
+    assert!(initial_lat < 20.0);
+    std::thread::sleep(Duration::from_millis(40));
+
+    let DaemonResponse::Error(act_err) = eng.handle(DaemonRequest::Act(ActRequest {
+        ref_id: "e1".into(),
+        action: ActionKind::Click,
+        idempotency_key: None,
+        allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
+    })) else {
+        panic!("expected UserTakeoverActive on act");
+    };
+    assert_eq!(act_err.code, ErrorCode::UserTakeoverActive);
+
+    let DaemonResponse::Batch(b_resp) = eng.handle(DaemonRequest::Batch(BatchRequest {
+        steps: vec![BatchStep::Act(ActRequest {
+            ref_id: "e1".into(),
+            action: ActionKind::Click,
+            idempotency_key: None,
+            allow_pointer_fallback: false,
+            expect: None,
+            settle_ms: None,
+            consent_token: None,
+            force_pointer: false,
+        })],
+        stop_on_error: true,
+        idempotency_key: None,
+        max_steps: None,
+    })) else {
+        panic!("expected Batch receipt while frozen");
+    };
+    assert_eq!(b_resp.freeze_latency_ms, Some(initial_lat));
+
+    let DaemonResponse::WaitFor(wf_resp) = eng.handle(DaemonRequest::WaitFor(WaitForRequest {
+        target: Some(WindowTarget::Hwnd(0x100)),
+        condition: WaitCondition::UiIdle { quiet_ms: 50 },
+        timeout_ms: Some(100),
+    })) else {
+        panic!("expected WaitFor receipt while frozen");
+    };
+    assert_eq!(wf_resp.freeze_latency_ms, Some(initial_lat));
+
+    let DaemonResponse::Error(win_err) =
+        eng.handle(DaemonRequest::WindowAction(WindowActionRequest {
+            target: Some(WindowTarget::Hwnd(0x100)),
+            ref_id: None,
+            action: WindowActionKind::Close,
+            idempotency_key: None,
+            consent_token: None,
+            settle_ms: None,
+            wait_closed_ms: None,
+        }))
+    else {
+        panic!("expected UserTakeoverActive on window_action");
+    };
+    assert_eq!(win_err.code, ErrorCode::UserTakeoverActive);
+    assert_eq!(tk.last_freeze_latency_ms(), Some(initial_lat));
+
+    // 2. Resume, verify window_close consent gating and execution.
+    let _ = eng.handle(DaemonRequest::SessionControl {
+        action: SessionAction::Resume,
+    });
+    let DaemonResponse::Act(need_tok) =
+        eng.handle(DaemonRequest::WindowAction(WindowActionRequest {
+            target: Some(WindowTarget::Hwnd(0x100)),
+            ref_id: None,
+            action: WindowActionKind::Close,
+            idempotency_key: None,
+            consent_token: None,
+            settle_ms: None,
+            wait_closed_ms: None,
+        }))
+    else {
+        panic!("expected ConsentRequired ActionReceipt");
+    };
+    assert_eq!(need_tok.status, ActionStatus::Refused);
+    assert_eq!(
+        need_tok.error.as_ref().unwrap().code,
+        ErrorCode::ConsentRequired
+    );
+    assert_eq!(
+        need_tok.error.as_ref().unwrap().details.as_deref(),
+        Some("expected_consent_token=window:0x100:close")
+    );
+
+    let DaemonResponse::Act(ok_close) =
+        eng.handle(DaemonRequest::WindowAction(WindowActionRequest {
+            target: Some(WindowTarget::Hwnd(0x100)),
+            ref_id: None,
+            action: WindowActionKind::Close,
+            idempotency_key: Some("wc-1".into()),
+            consent_token: Some("window:0x100:close".into()),
+            settle_ms: None,
+            wait_closed_ms: None,
+        }))
+    else {
+        panic!("expected Verified window_close receipt");
+    };
+    assert_eq!(ok_close.status, ActionStatus::Verified);
+    assert_eq!(ok_close.channel, "win32_wm_close");
+
+    // 3. Hotkey safety on observed listitem: shift+delete requires :hotkey:shift+delete, kill-switch denied.
+    let DaemonResponse::Observe(obs) = eng.handle(DaemonRequest::Observe {
+        target: WindowTarget::Hwnd(0x100),
+        max_bytes: None,
+        max_nodes: None,
+        mode: ObserveMode::Full,
+    }) else {
+        panic!("expected Observe");
+    };
+    let DaemonResponse::Query(q_li) = eng.handle(DaemonRequest::Query {
+        snapshot_id: Some(obs.snapshot_id.clone()),
+        filter: QueryFilter {
+            name_contains: Some("report.txt".into()),
+            ..Default::default()
+        },
+    }) else {
+        panic!("expected Query");
+    };
+    let li_ref = q_li.ref_ids[0].clone();
+
+    let DaemonResponse::Act(hk_need) = eng.handle(DaemonRequest::Act(ActRequest {
+        ref_id: li_ref.clone(),
+        action: ActionKind::Hotkey {
+            hotkey: "Shift+Del".into(),
+        },
+        idempotency_key: None,
+        allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
+    })) else {
+        panic!("expected Act receipt for hotkey");
+    };
+    assert_eq!(
+        hk_need.error.as_ref().unwrap().code,
+        ErrorCode::ConsentRequired
+    );
+    assert_eq!(
+        hk_need.error.as_ref().unwrap().details.as_deref(),
+        Some(
+            format!(
+                "expected_consent_token={}:{li_ref}:hotkey:shift+delete",
+                obs.snapshot_id
+            )
+            .as_str()
+        )
+    );
+
+    let DaemonResponse::Act(hk_blk) = eng.handle(DaemonRequest::Act(ActRequest {
+        ref_id: li_ref,
+        action: ActionKind::Hotkey {
+            hotkey: "ctrl+alt+pause".into(),
+        },
+        idempotency_key: None,
+        allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
+    })) else {
+        panic!("expected Act receipt for kill-switch hotkey");
+    };
+    assert_eq!(hk_blk.error.as_ref().unwrap().code, ErrorCode::PolicyDenied);
 }

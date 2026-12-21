@@ -6,8 +6,9 @@ use crate::config::{
 };
 use crate::error::{ErrorCode, WpError};
 use crate::evidence::Evidence;
+use crate::hotkey::parse_hotkey;
 use crate::identity::{is_destructive_with_keywords, BoundRef};
-use crate::protocol::{ActionKind, CdpOp, ChannelRequest, ExcelOp, SysOp};
+use crate::protocol::{ActionKind, CdpOp, ChannelRequest, ExcelOp, SysOp, WindowActionKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
@@ -203,11 +204,49 @@ impl PolicyEngine {
             ActionKind::Focus => "focus",
             ActionKind::Toggle => "toggle",
             ActionKind::SetValue { .. } => "set_value",
+            ActionKind::TypeText { .. } => "type_text",
+            ActionKind::Hotkey { .. } => "hotkey",
+            ActionKind::Drag { .. } => "drag",
         }
     }
 
     pub fn expected_consent_scope(snapshot_id: &str, ref_id: &str, action: &ActionKind) -> String {
+        if let ActionKind::Hotkey { hotkey } = action {
+            let norm = parse_hotkey(hotkey)
+                .map(|p| p.canonical)
+                .unwrap_or_else(|_| hotkey.trim().to_ascii_lowercase());
+            return format!("{snapshot_id}:{ref_id}:hotkey:{norm}");
+        }
         format!("{snapshot_id}:{ref_id}:{}", Self::action_tag(action))
+    }
+
+    pub fn expected_window_action_consent_scope(hwnd: u64, action: WindowActionKind) -> String {
+        format!("window:0x{hwnd:x}:{}", action.as_str())
+    }
+
+    /// Evaluate chord-level safety rules for `ActionKind::Hotkey` across UIA and visual targets.
+    pub fn evaluate_hotkey_guard(&self, hotkey: &str) -> Result<bool, WpError> {
+        let parsed = parse_hotkey(hotkey)?;
+        if parsed.is_kill_switch() {
+            return Err(WpError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "hotkey '{}' is reserved as the WinPercept kill-switch",
+                    parsed.canonical
+                ),
+            ));
+        }
+        if parsed.is_hard_blocked() && self.profile != PolicyProfile::VmSandbox {
+            return Err(WpError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "hotkey '{}' is blocked under '{}' policy profile",
+                    parsed.canonical,
+                    self.profile.as_str()
+                ),
+            ));
+        }
+        Ok(parsed.is_destructive())
     }
 
     /// Evaluate Tier 0 read operations (`observe`, `query`, `wait_for`).
@@ -273,16 +312,37 @@ impl PolicyEngine {
             ));
         }
 
+        let hotkey_destructive = match action {
+            ActionKind::Hotkey { hotkey } => match self.evaluate_hotkey_guard(hotkey) {
+                Ok(d) => d,
+                Err(e) => return PolicyDecision::Deny(e),
+            },
+            ActionKind::Drag { points, .. } => {
+                if points.len() < 2 || points.len() > 256 {
+                    return PolicyDecision::Deny(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("drag requires 2..=256 points (got {})", points.len()),
+                    ));
+                }
+                false
+            }
+            _ => false,
+        };
+
         // Pure selection/display items (e.g. Explorer file listitem "delete-me") should not
         // require destructive consent merely to select or focus. Double-click (open/execute),
-        // toggle, set_value, and all command/button/menu/custom/unknown roles remain gated.
+        // toggle, set_value, type_text, hotkey, drag, and all command/button/menu/custom/unknown roles remain gated.
         let selection_only_item = matches!(
             bound.fingerprint.role.as_str(),
             "listitem" | "treeitem" | "dataitem" | "tabitem" | "text"
         ) && matches!(action, ActionKind::Click | ActionKind::Focus);
-        let target_destructive = !selection_only_item
-            && (bound.is_destructive
-                || self.is_destructive(&bound.fingerprint.name, &bound.fingerprint.automation_id));
+        let target_destructive = hotkey_destructive
+            || (!selection_only_item
+                && (bound.is_destructive
+                    || self.is_destructive(
+                        &bound.fingerprint.name,
+                        &bound.fingerprint.automation_id,
+                    )));
         let tier = self.classify_action(process_name, title, target_destructive);
 
         if tier == RiskTier::BlockedAuthSecurity && self.profile != PolicyProfile::VmSandbox {
@@ -325,6 +385,74 @@ impl PolicyEngine {
                                 Self::action_tag(action),
                                 bound.ref_id,
                                 bound.fingerprint.name.as_str()
+                            ),
+                            expected_scope,
+                        }
+                    }
+                } else {
+                    PolicyDecision::Allow
+                }
+            }
+        }
+    }
+
+    /// Evaluate explicit window-level actions (`window_close`, `close_tab`).
+    pub fn evaluate_window_action(
+        &self,
+        process_name: &str,
+        title: &str,
+        hwnd: u64,
+        action: WindowActionKind,
+        consent_token: Option<&str>,
+    ) -> PolicyDecision {
+        if self.is_privacy_blocked(process_name, title) {
+            return PolicyDecision::Deny(WpError::new(
+                ErrorCode::PrivacyAppBlocked,
+                format!(
+                    "access to privacy-protected application '{}' is blocked by [pii_deny_apps]",
+                    if process_name.is_empty() {
+                        title
+                    } else {
+                        process_name
+                    }
+                ),
+            ));
+        }
+
+        if self.is_risk_blocked(process_name, title) && self.profile != PolicyProfile::VmSandbox {
+            return PolicyDecision::Deny(WpError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "Tier 3 security/registry/auth target '{}' is denied under '{}' profile",
+                    if process_name.is_empty() {
+                        title
+                    } else {
+                        process_name
+                    },
+                    self.profile.as_str()
+                ),
+            ));
+        }
+
+        match self.profile {
+            PolicyProfile::Readonly => PolicyDecision::Deny(WpError::new(
+                ErrorCode::PolicyDenied,
+                format!(
+                    "window action '{}' on 0x{hwnd:x} is denied under 'readonly' policy profile",
+                    action.as_str()
+                ),
+            )),
+            PolicyProfile::VmSandbox => PolicyDecision::Allow,
+            PolicyProfile::Standard => {
+                if self.safety.require_consent_on_destructive {
+                    let expected_scope = Self::expected_window_action_consent_scope(hwnd, action);
+                    if consent_token == Some(expected_scope.as_str()) {
+                        PolicyDecision::Allow
+                    } else {
+                        PolicyDecision::RequireConsent {
+                            reason: format!(
+                                "window action '{}' on 0x{hwnd:x} requires explicit consent token",
+                                action.as_str()
                             ),
                             expected_scope,
                         }

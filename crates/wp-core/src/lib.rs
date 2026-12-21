@@ -12,6 +12,7 @@ pub mod diff;
 pub mod error;
 pub mod evidence;
 pub mod flight;
+pub mod hotkey;
 pub mod identity;
 pub mod journal;
 pub mod pack;

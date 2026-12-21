@@ -4,6 +4,7 @@
 pub(crate) mod capture;
 pub mod events;
 pub mod gates;
+pub mod input;
 pub(crate) mod som;
 pub mod visual;
 
@@ -1077,6 +1078,22 @@ pub fn execute_action(
                 false
             }
         }
+        ActionKind::TypeText { .. } | ActionKind::Hotkey { .. } => force_pointer,
+        ActionKind::Drag { points, .. } => {
+            if points.len() < 2 || points.len() > 256 {
+                return Err(WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("drag requires 2..=256 points (got {})", points.len()),
+                ));
+            }
+            if !allow_pointer_fallback && !force_pointer {
+                return Err(WpError::new(
+                    ErrorCode::ActionUnsupported,
+                    "drag requires allow_pointer_fallback=true or force_pointer=true",
+                ));
+            }
+            true
+        }
     };
 
     // G4: Bounds & Reachability (ScrollIntoView once + 80ms wait if offscreen)
@@ -1243,6 +1260,110 @@ pub fn execute_action(
                 )
             }
         }
+        ActionKind::TypeText { text, clear_first } => {
+            let mut focused = false;
+            if !force_pointer {
+                focused = unsafe { live.elem.SetFocus().is_ok() }
+                    && unsafe {
+                        live.elem
+                            .CurrentHasKeyboardFocus()
+                            .map(|b| b.as_bool())
+                            .unwrap_or(false)
+                    };
+            }
+            if !focused {
+                if !allow_pointer_fallback && !force_pointer {
+                    return Err(WpError::new(
+                        ErrorCode::ActionUnsupported,
+                        "type_text could not focus target element and allow_pointer_fallback=false",
+                    ));
+                }
+                if is_destructive_label(&fingerprint.name, &fingerprint.automation_id) {
+                    return Err(WpError::new(
+                        ErrorCode::DestructiveRebindForbidden,
+                        "pointer click-to-focus type_text is forbidden on destructive controls",
+                    ));
+                }
+                let stable_rect = run_pointer_gates()?;
+                let (cx, cy) = stable_rect.center();
+                send_physical_click(cx, cy, false, takeover_flag)?;
+            }
+            input::ensure_window_foreground(hwnd_raw, true)?;
+            input::send_unicode_text(text, *clear_first, takeover_flag, modifier_tracker)?;
+            (
+                "send_input_type_text".to_string(),
+                format!(
+                    "KEYEVENTF_UNICODE sent (chars={}, clear_first={clear_first})",
+                    text.chars().count()
+                ),
+            )
+        }
+        ActionKind::Hotkey { hotkey } => {
+            let parsed = wp_core::hotkey::parse_hotkey(hotkey)?;
+            if parsed.is_kill_switch() {
+                return Err(WpError::new(
+                    ErrorCode::PolicyDenied,
+                    format!(
+                        "hotkey '{}' is reserved as the WinPercept kill-switch",
+                        parsed.canonical
+                    ),
+                ));
+            }
+            let mut focused = false;
+            if !force_pointer {
+                focused = unsafe { live.elem.SetFocus().is_ok() }
+                    && unsafe {
+                        live.elem
+                            .CurrentHasKeyboardFocus()
+                            .map(|b| b.as_bool())
+                            .unwrap_or(false)
+                    };
+            }
+            if !focused && (allow_pointer_fallback || force_pointer) {
+                let stable_rect = run_pointer_gates()?;
+                let (cx, cy) = stable_rect.center();
+                send_physical_click(cx, cy, false, takeover_flag)?;
+            }
+            input::ensure_window_foreground(hwnd_raw, true)?;
+            input::send_hotkey(&parsed, takeover_flag, modifier_tracker)?;
+            (
+                "send_input_hotkey".to_string(),
+                format!("hotkey '{}' sent", parsed.canonical),
+            )
+        }
+        ActionKind::Drag {
+            points,
+            button,
+            step_ms,
+            hold_ms,
+            focus_first,
+        } => {
+            let needs_now = needs_g6_stability || watch_cache.needs_stability_check(hwnd_raw);
+            let _ = gates::check_gate_g6(&live.elem, live_rect, needs_now, takeover_flag)?;
+            let activated = input::send_drag_path(
+                hwnd_raw,
+                points,
+                *button,
+                *step_ms,
+                *hold_ms,
+                *focus_first,
+                takeover_flag,
+            )?;
+            let p0 = points[0];
+            let pn = points[points.len() - 1];
+            (
+                "send_input_drag".to_string(),
+                format!(
+                    "drag {} pts ({},{})->({},{}) btn={} focus_activated={activated}",
+                    points.len(),
+                    p0.x,
+                    p0.y,
+                    pn.x,
+                    pn.y,
+                    button.as_str()
+                ),
+            )
+        }
     };
 
     // Post-action WatchCache Condvar settle (clamped 40..=2000ms, quiet_debounce=40ms)
@@ -1272,7 +1393,12 @@ pub fn execute_action(
         signals.push("value_changed".into());
         has_direct_readback_signal = true;
     }
-    if let ActionKind::SetValue { text } = action {
+    if let ActionKind::SetValue { text }
+    | ActionKind::TypeText {
+        text,
+        clear_first: true,
+    } = action
+    {
         if post_state.value.as_deref() == Some(text.as_str()) {
             signals.push("value_readback_match".into());
             has_direct_readback_signal = true;

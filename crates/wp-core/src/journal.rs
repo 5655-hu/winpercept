@@ -5,7 +5,9 @@
 //! and never double-fire non-idempotent actions.
 
 use crate::error::{ActionStatus, ErrorCode, WpError};
-use crate::protocol::{ActRequest, ActionReceipt, BatchReceipt, BatchRequest, VisualActRequest};
+use crate::protocol::{
+    ActRequest, ActionReceipt, BatchReceipt, BatchRequest, VisualActRequest, WindowActionRequest,
+};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -889,6 +891,18 @@ impl IdempotencyJournal {
             "action": req.action,
             "settle_ms": req.settle_ms,
             "expect": req.expect,
+        });
+        Self::sha256_hex(canonical.to_string().as_bytes())
+    }
+
+    /// Compute a deterministic SHA-256 hex digest of a `WindowActionRequest`.
+    pub fn compute_window_action_hash(req: &WindowActionRequest, resolved_hwnd: u64) -> String {
+        let canonical = serde_json::json!({
+            "kind": "window_action",
+            "hwnd": resolved_hwnd,
+            "action": req.action,
+            "settle_ms": req.settle_ms,
+            "wait_closed_ms": req.wait_closed_ms,
         });
         Self::sha256_hex(canonical.to_string().as_bytes())
     }
