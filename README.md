@@ -52,7 +52,7 @@ WinPercept separates deterministic safety logic (`wp-core`, zero Win32 calls) fr
 </div>
 
 - **`wp-core`** ([`crates/wp-core/`](./crates/wp-core)): Pure-Rust invariants—tri-state `Evidence<T>` (`Known | Absent | Unknown`), 5-tier `ElementFingerprint` + tombstoned `RefRegistry`, hard UTF-8 byte/node compiler (`pack`), semantic `diff` (`> 60%` auto-reset), 4-tier `PolicyEngine`, 3-layer PII `redact`, `TakeoverCore`, opt-in post-redaction `flight_recorder` (`F1–F6` + zero-dep stored-PKZIP `zip_store`), `VisualCaptureStore` / `VisualCircuitBreaker` / `dHash` (`visual`), and `SQLite WAL` `IdempotencyJournal`.
-- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`), killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`) with `max_restarts`/`ping_timeout_ms` budget enforcement, default-on click-through HUD status pill + active-op screen-edge border (`--no-hud` / `WINPERCEPT_HUD=0` to disable; auto-disabled in CI) + self-PID UIA filtering, `WinEventHook` + UIA event cache (3-HWND LRU), `Raw Input` + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys`, `Excel COM STA`, `Edge CDP` WebSocket), and `WGC` + `WinRT OCR` + cropped `SoM` visual fallback.
+- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`), killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`) with `max_restarts`/`ping_timeout_ms` budget enforcement, default-on click-through HUD status pill + active-op screen-edge border (`--no-hud` / `WINPERCEPT_HUD=0` to disable; auto-disabled in CI) + self-PID UIA filtering, `WinEventHook` + UIA event cache (3-HWND LRU), `Raw Input` + `TakeoverMouseTelemetry` displacement sampling + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys`, `Excel COM STA`, `Edge CDP` WebSocket with HTTP/1.1 keep-alive reader), and `WGC` + `WinRT OCR` + cropped `SoM` visual fallback.
 - **`sdks/python/`** ([`sdks/python/`](./sdks/python)): Zero-dependency async `ctypes` Named-Pipe Python SDK (`WinPerceptClient`).
 
 ---
@@ -66,7 +66,7 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 | `desktop_list` | Enumerate visible top-level windows (`HWND`, `PID`, DPI, awareness, title) | Masks `[pii_deny_apps]` titles and scrubs secrets |
 | `observe` | Capture `UIA3 CacheRequest` tree as `full` snapshot or semantic `diff` | `<= 4 KB` / `40` nodes (`<= 1.2 KB` diff); flags `escalate_ocr` when `quality < 0.25` |
 | `query` | Filter active snapshot by `role`, `name_contains`, `automation_id`, `interactive_only` | Read-only against committed `RefRegistry` snapshot |
-| `act` | Execute `click`, `double_click`, `focus`, `toggle`, `set_value`, `type_text`, `hotkey`, `drag`, `window_close`, or `close_tab` | 7-gate pre-check, Tier 2 `consent_token` (incl. `:hotkey:` & `window:0x<hwnd>:`), RAII key/button cleanup, `EffectWitness`, `idempotency_key` |
+| `act` | Execute `click`, `double_click`, `focus`, `toggle`, `set_value`, `type_text`, `hotkey`, `drag`, `window_close`, or `close_tab` | 7-gate pre-check, Tier 2 `consent_token` (incl. `:hotkey:` & `window:0x<hwnd>:`), RAII key/button cleanup, `type_text` normalized readback + pure-reordering `SetValue` recovery, `EffectWitness`, `idempotency_key` |
 | `batch` | Run sequential `act` / `wait_for` steps (`stop_on_error` default) | Aborts mid-flight on `Raw Input` takeover and emits bounded `delta_compact` |
 | `wait_for` | Event-driven wait (`window_open/closed`, `control_appear/disappear`, `control_enabled`, `value_changed`, `ui_idle`) | Backed by `WinEventHook` + `Condvar` (zero tight polling); `< 1 ms` takeover wakeup |
 | `session_control` | `status`, `pause`, `resume`, `shutdown` on `wp-daemon` | `resume` invalidates all prior `ref_id`s to prevent stale post-human actions |
@@ -78,8 +78,8 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
-- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (latest local `main`: **129/129 passed** — `65` `wp-cli` + `5` `worker_recovery` + `1` `wp-core` unit + `54` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
-- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (latest local `main`: **6/6 passed** in `0.707s`, `0` external dependencies).
+- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (latest `main`: **138/138 passed** — `74` `wp-cli` + `5` `worker_recovery` + `1` `wp-core` unit + `54` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
+- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (latest `main`: **6/6 passed** in `0.944s`, `0` external dependencies).
 - **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed**:
   - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
@@ -107,7 +107,7 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHA
 - **Fail-Closed Channel Controls (`v1.1.0`)**:
   - `ch-sys` defaults to `allowed_read_roots = []` and `allow_clipboard_read = false` under `Standard` and `Readonly` profiles; enable explicitly per session via `--allow-read-root <DIR>` (repeatable) and `--allow-clipboard-read`.
   - File reads canonicalize roots/targets (resolving symlinks/junctions and nearest existing ancestors for `FileStat`), reject verbatim/device paths, drive-relative paths, `..` traversal, and NTFS ADS streams, and enforce an unbypassable built-in + configured sensitive-path denylist (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.azure`, Chrome/Edge/Firefox profiles, `Windows/System32/config`, `NTUSER.DAT`, `.env`).
-  - All 5 mutating channel ops (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`) require an exact per-operation `consent_token` under `Standard` (`CONSENT_REQUIRED` otherwise) and are denied under `Readonly`. Value-carrying ops bind the **full 64-hex `SHA-256` payload hash** into the token scope.
+  - All 5 mutating channel ops (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`) require an exact per-operation `consent_token` under `Standard` (`CONSENT_REQUIRED` otherwise) and are denied under `Readonly`. Value-carrying ops bind the **full 64-hex `SHA-256` payload hash** into the token scope. On `main`, Excel writes also require an explicit non-empty `workbook` (and refuse `ReadOnly=true` workbooks, `WP-045`), while mutating CDP ops reject `first`/`active` aliases, bind tokens to `:origin=<sha256>:nav=<loaderId>` with same-WebSocket `Page.getFrameTree` re-verification (`WP-047`), and label synthetic DOM clicks `is_trusted: false` (`OBS-018`).
   - Worker-side `ch-sys` reads (`FileStat`, `ReadFileTail`) re-verify the already-opened kernel `File` handle via `GetFinalPathNameByHandleW` against `allowed_read_roots` and the sensitive-path denylist before reading metadata or bytes, closing path check-vs-open (TOCTOU) swap races.
   - **`consent_token` Trust Boundary**: Because `consent_token` (for both UI Tier 2 destructive ops and mutating channel ops) is a deterministic per-operation string returned as `expected_consent_token=<scope>` on `CONSENT_REQUIRED` (`disposition: need_user_approval`), it enforces exact operation scoping and a two-step call barrier—not standalone proof of human approval. True human confirmation depends on the MCP client/host intercepting `CONSENT_REQUIRED` and prompting the user before retrying (see [`SECURITY.md`](./SECURITY.md)).
 - **Calibrated Evidence Scope**: `S1`–`S4`, `Layer A`, and `Layer B` (`4`-task `offline_harness_verified`) verify deterministic invariants against controlled WinForms/Canvas/mock-CDP fixtures and local Windows targets. They do not replace extended real-world application testing or an independent third-party security audit.
@@ -164,7 +164,7 @@ uv run python .\packaging\winget\validate_winget.py
 > [!NOTE]
 > `winpercept` is **not yet published** on the public `npm` registry (`registry.npmjs.org`) or merged into the official `microsoft/winget-pkgs` repository. The files under `packaging/npm/` and `packaging/winget/` are validated packaging definitions ready for local invocation or future registry submission.
 
-See [`docs/SIGNING_SIGNPATH.md`](./docs/SIGNING_SIGNPATH.md) for SmartScreen notes and the `SignPath.io` OSS signing workflow.
+See [`docs/SIGNING_SIGNPATH.md`](./docs/SIGNING_SIGNPATH.md) and [`.github/workflows/release.yml`](./.github/workflows/release.yml) for SmartScreen notes and the ready-to-configure `SignPath.io` OSS signing workflow template.
 
 ### Build & Test from Source
 
@@ -197,7 +197,7 @@ cargo build --release
 .\target\release\winpercept.exe act --ref e4 --action click
 .\target\release\winpercept.exe session-control status
 # Start daemon explicitly (HUD indicator is on by default on desktop; pass --no-hud or WINPERCEPT_HUD=0 to disable, WINPERCEPT_HUD_EXCLUDE_CAPTURE=0 to show it in screenshots)
-.\target\release\winpercept.exe daemon --hud --record-failures --allow-read-root .\data --allow-clipboard-read
+.\target\release\winpercept.exe daemon --record-failures --allow-read-root .\data --allow-clipboard-read
 .\target\release\winpercept.exe flight-record status
 .\target\release\winpercept.exe flight-record export --out .\flight_bundle.zip
 
@@ -233,7 +233,7 @@ winpercept/
 │   ├── budget.default.toml    # Hard UTF-8 byte & node caps (4096B / 40 nodes; 1200B diff)
 │   └── policy.standard.toml   # 4-tier safety policy, PII deny-list, Raw Input thresholds
 ├── crates/
-│   ├── wp-core/               # Pure-Rust core logic & 43 deterministic contract tests
+│   ├── wp-core/               # Pure-Rust core logic & 54 deterministic contract tests
 │   └── wp-cli/                # Single binary: daemon, --worker-mode, channels, WGC/OCR/SoM, MCP & CLI
 ├── sdks/
 │   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK
@@ -257,6 +257,7 @@ winpercept/
 - [x] **Phase 2 (`v0.2.0`)**: 7-gate verifier, `EffectWitness`, semantic `diff`, `batch` & `wait_for`, 3-layer PII redaction, `Raw Input` `< 1 ms` takeover, `15/15` `S1` adversarial suite
 - [x] **Phase 3 (`v0.3.0`)**: Killable `--worker-mode` (`Job Object`), `ch-sys`, `Excel COM (STA)`, `Edge CDP`, `WGC` + `WinRT OCR` + cropped `SoM`, Python Named-Pipe SDK, `S2–S4` suites
 - [x] **Phase 4 (`v1.0.0`)**: `ProcessWorker` `max_restarts`/`ping_timeout_ms` budget, `F1–F6` opt-in redacted `flight_recorder` zip export, optional `--hud` + self-PID filter, `Layer A` & `Layer B` (`offline_harness_verified`) ablation, `SHA-256` GitHub Release + validated in-repo `packaging/winget/` & `packaging/npm/` definitions ([`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md))
+- [x] **Post-`v1.1.1` Hardening (`main`)**: Default-on HUD border + `TakeoverMouseTelemetry`, mandatory Excel `workbook` + read-only refusal (`WP-045`), CDP HTTP/1.1 keep-alive reader (`WP-046`), CDP `origin+loaderId` consent binding + `is_trusted: false` (`WP-047`/`OBS-018`), `type_text` exact readback guard + pure-reordering `ValuePattern::SetValue` self-healing (`WP-048`/`OBS-019`), Node 24 (`@v6`) CI actions, and `.github/workflows/release.yml` `SignPath.io` template (`WP-009`)
 
 ---
 
