@@ -226,6 +226,8 @@ pub(crate) fn send_unicode_text(
             ));
         }
         mod_guard.disarm();
+        // Give modern WinUI3 / RichEdit editors a brief moment to apply selection before replacement text.
+        sleep_takeover_aware(15, takeover_flag)?;
 
         if text.is_empty() {
             if takeover_flag.load(Ordering::SeqCst) {

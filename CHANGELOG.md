@@ -6,6 +6,16 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 ## [Unreleased]
 
 ### Changed & Fixed
+- **Default-On On-Screen HUD Indicator & Screen-Edge Highlight Border (`wp-cli`)**:
+  - Upgraded `WinPerceptHudOverlay` (`daemon/hud.rs`) from an opt-in badge to default-on for interactive desktop sessions (auto-disabled when `CI=1` / `GITHUB_ACTIONS=true` or via `--no-hud` / `WINPERCEPT_HUD=0`), so MCP and CLI auto-spawned daemons display visible control feedback without manual flags.
+  - Added a 4-edge click-through work-area highlight border (`WinPerceptHudOverlay` class, automatically excluded by `should_exclude_self_window` / `is_hud_overlay_hwnd` / `is_hud_overlay_element`) and an upgraded two-line status pill (`RUNNING` / `ACTIVE` / `PAUSED` / `TAKEOVER`, `Ctrl+Alt+Pause stop` hint).
+  - Tracked in-flight daemon requests via RAII `HudOpGuard` with static PII-safe operation tags (`observe`, `act:type_text`, `channel:excel:read`, etc. — never typed text, titles, selectors, paths, or tokens) and a `1600ms` post-op visual pulse; defaulted `WDA_EXCLUDEFROMCAPTURE` to `true` (opt out via `WINPERCEPT_HUD_EXCLUDE_CAPTURE=0`) so `inspect_visual` / OCR stay clean.
+- **CDP HTTP/1.1 Keep-Alive Response Reader (`WP-046`, `wp-cli`)**:
+  - Replaced `stream.read_to_end()` in `channels/cdp.rs` with `read_http_response()` (parsing `Content-Length`, `Transfer-Encoding: chunked`, and `204`/`304` headers, returning immediately without waiting for EOF, and reporting `headers_complete`, `content_length`, `chunked`, `body_bytes`, and `total_bytes` on read errors/timeouts).
+  - Added local `TcpListener` keep-alive integration tests covering `Content-Length`, `chunked`, and truncated-body diagnostics.
+- **`type_text` Exact Normalized Readback Guard (`OBS-019`, `WP-048`, `wp-cli`)**:
+  - Added `evaluate_type_text_readback()` (`win/mod.rs`) normalizing CRLF/CR and flagging `value_readback_mismatch` (downgrading `verified` to `false` / `LowVisualOnly`, without echoing text) instead of returning `verified`/`High` when post-action readback differs from expected input; emits `value_readback_unavailable` when `ValuePattern` is absent.
+  - Added a takeover-aware `15ms` settle after `Ctrl+A` in `send_unicode_text(..., clear_first: true, ...)` (`win/input.rs`).
 - **Stale Freeze Latency Fix & Native Lifecycle/Input/Drag Primitives (`WP-032`–`WP-035`, `wp-core`, `wp-cli`)**:
   - Added non-mutating `TakeoverController::last_freeze_latency_ms()` and stopped pre-flight rejections (`act`, `batch`, `wait_for`, `channel_op`, `visual_act`, `window_action`) from calling `measure_freeze_latency()`, fixing stale `trigger_instant` values (e.g., `48035ms` after idle takeover) while keeping true mid-flight abort measurement intact.
   - Added `wp_core::hotkey` strict chord parser, normalizer, and fail-closed safety classifier: blocks WinPercept's reserved kill-switch (`ctrl+alt+pause`/`cancel`) across all profiles, blocks OS lock/security chords (`ctrl+alt+delete`, `ctrl+shift+esc`, `win+l`, `win+r`, `win+x`) under `Standard`/`Readonly`, and requires normalized `:hotkey:<canonical>` consent tokens under `Standard` for destructive/closing chords (`delete`, `shift+delete`, `alt+f4`, `ctrl+w`, `ctrl+f4`, `ctrl+q`, `ctrl+shift+w`, `ctrl+shift+q`) even on non-destructive `listitem` controls.

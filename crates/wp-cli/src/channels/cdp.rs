@@ -16,7 +16,10 @@ use wp_core::redact::{scrub_secrets, strip_invisible_chars};
 
 const DEFAULT_CDP_PORT: u16 = 9222;
 const CDP_CONNECT_TIMEOUT_MS: u64 = 1500;
+const CDP_READ_TIMEOUT_MS: u64 = 2000;
 const CDP_CALL_TIMEOUT_MS: u64 = 3500;
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+const MAX_HTTP_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -256,7 +259,7 @@ impl CdpClient {
     }
 }
 
-fn fetch_cdp_targets(port: u16) -> Result<Vec<CdpTargetInfo>, WpError> {
+fn fetch_cdp_json_bytes(port: u16, path: &str) -> Result<Vec<u8>, WpError> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream =
         TcpStream::connect_timeout(&addr, Duration::from_millis(CDP_CONNECT_TIMEOUT_MS)).map_err(
@@ -269,11 +272,10 @@ fn fetch_cdp_targets(port: u16) -> Result<Vec<CdpTargetInfo>, WpError> {
                 )
             },
         )?;
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(CDP_CONNECT_TIMEOUT_MS)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(CDP_READ_TIMEOUT_MS)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(CDP_CONNECT_TIMEOUT_MS)));
 
-    let req =
-        format!("GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).map_err(|e| {
         WpError::new(
             ErrorCode::CdpUnavailable,
@@ -281,21 +283,207 @@ fn fetch_cdp_targets(port: u16) -> Result<Vec<CdpTargetInfo>, WpError> {
         )
     })?;
 
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw).map_err(|e| {
-        WpError::new(
-            ErrorCode::CdpUnavailable,
-            format!("CDP HTTP read failed on 127.0.0.1:{port}: {e}"),
-        )
-    })?;
+    let raw = read_http_response(&mut stream, &format!("127.0.0.1:{port}{path}"))?;
+    decode_http_body(&raw)
+}
 
-    let body = decode_http_body(&raw)?;
+fn fetch_cdp_targets(port: u16) -> Result<Vec<CdpTargetInfo>, WpError> {
+    let body = fetch_cdp_json_bytes(port, "/json/list")?;
     serde_json::from_slice::<Vec<CdpTargetInfo>>(&body).map_err(|e| {
         WpError::new(
             ErrorCode::CdpUnavailable,
             format!("invalid CDP /json/list JSON from 127.0.0.1:{port}: {e}"),
         )
     })
+}
+
+fn parse_http_meta(header_bytes: &[u8]) -> (Option<u16>, Option<usize>, bool) {
+    let text = String::from_utf8_lossy(header_bytes);
+    let mut lines = text.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok());
+    let mut content_length = None;
+    let mut chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = val.parse::<usize>().ok();
+            } else if key.eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
+            }
+        }
+    }
+    (status, content_length, chunked)
+}
+
+fn chunked_body_complete(rest: &[u8]) -> bool {
+    let mut pos = 0usize;
+    loop {
+        let Some(crlf_rel) = rest[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return false;
+        };
+        let size_line = String::from_utf8_lossy(&rest[pos..pos + crlf_rel]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
+            return false;
+        };
+        pos += crlf_rel + 2;
+        if chunk_len == 0 {
+            if rest[pos..].starts_with(b"\r\n") {
+                return true;
+            }
+            return rest[pos..].windows(4).any(|w| w == b"\r\n\r\n");
+        }
+        let Some(next_pos) = pos.checked_add(chunk_len).and_then(|n| n.checked_add(2)) else {
+            return false;
+        };
+        if next_pos > rest.len() {
+            return false;
+        }
+        pos = next_pos;
+    }
+}
+
+/// Read one HTTP/1.1 response without waiting for EOF when `Content-Length` or
+/// `Transfer-Encoding: chunked` completes (fixes keep-alive timeouts on Edge/Chrome).
+pub fn read_http_response<R: Read>(reader: &mut R, target: &str) -> Result<Vec<u8>, WpError> {
+    let mut raw = Vec::with_capacity(4096);
+    let mut buf = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut status_code: Option<u16> = None;
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+
+    let diag_err = |msg: &str,
+                    raw_len: usize,
+                    hdr_done: bool,
+                    hdr_end: Option<usize>,
+                    cl: Option<usize>,
+                    is_chunked: bool| {
+        let body_bytes = hdr_end.map(|h| raw_len.saturating_sub(h)).unwrap_or(0);
+        WpError::new(
+            ErrorCode::CdpUnavailable,
+            format!(
+                "CDP HTTP read failed on {target}: {msg} (headers_complete={hdr_done}, content_length={cl:?}, chunked={is_chunked}, body_bytes={body_bytes}, total_bytes={raw_len})"
+            ),
+        )
+    };
+
+    loop {
+        if header_end.is_none() {
+            if let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                let (st, cl, ch) = parse_http_meta(&raw[..split]);
+                if cl.map(|n| n > MAX_HTTP_BODY_BYTES).unwrap_or(false) {
+                    return Err(diag_err(
+                        "Content-Length exceeds max allowed body size",
+                        raw.len(),
+                        true,
+                        Some(split + 4),
+                        cl,
+                        ch,
+                    ));
+                }
+                header_end = Some(split + 4);
+                status_code = st;
+                content_length = cl;
+                chunked = ch;
+            } else if raw.len() > MAX_HTTP_HEADER_BYTES {
+                return Err(diag_err(
+                    "HTTP headers exceeded maximum size",
+                    raw.len(),
+                    false,
+                    None,
+                    None,
+                    false,
+                ));
+            }
+        }
+
+        if let Some(hend) = header_end {
+            let body = &raw[hend..];
+            if matches!(status_code, Some(204 | 304)) {
+                raw.truncate(hend);
+                return Ok(raw);
+            }
+            if chunked {
+                if chunked_body_complete(body) {
+                    return Ok(raw);
+                }
+            } else if let Some(cl) = content_length {
+                if body.len() >= cl {
+                    raw.truncate(hend + cl);
+                    return Ok(raw);
+                }
+            }
+            if body.len() > MAX_HTTP_BODY_BYTES {
+                return Err(diag_err(
+                    "HTTP body exceeded maximum size",
+                    raw.len(),
+                    true,
+                    Some(hend),
+                    content_length,
+                    chunked,
+                ));
+            }
+        }
+
+        match reader.read(&mut buf) {
+            Ok(0) => {
+                if let Some(hend) = header_end {
+                    let body_len = raw.len().saturating_sub(hend);
+                    if !chunked {
+                        if let Some(cl) = content_length {
+                            if body_len < cl {
+                                return Err(diag_err(
+                                    "unexpected EOF before Content-Length satisfied",
+                                    raw.len(),
+                                    true,
+                                    Some(hend),
+                                    content_length,
+                                    chunked,
+                                ));
+                            }
+                        }
+                    } else if !chunked_body_complete(&raw[hend..]) {
+                        return Err(diag_err(
+                            "unexpected EOF before chunked body terminated",
+                            raw.len(),
+                            true,
+                            Some(hend),
+                            content_length,
+                            chunked,
+                        ));
+                    }
+                    return Ok(raw);
+                }
+                return Err(diag_err(
+                    "unexpected EOF before HTTP headers completed",
+                    raw.len(),
+                    false,
+                    None,
+                    content_length,
+                    chunked,
+                ));
+            }
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            Err(e) => {
+                return Err(diag_err(
+                    &e.to_string(),
+                    raw.len(),
+                    header_end.is_some(),
+                    header_end,
+                    content_length,
+                    chunked,
+                ));
+            }
+        }
+    }
 }
 
 pub fn decode_http_body(raw: &[u8]) -> Result<Vec<u8>, WpError> {
@@ -531,5 +719,79 @@ mod tests {
 
         assert!(is_loopback_ws_url("ws://127.0.0.1:9222/devtools/page/1"));
         assert!(!is_loopback_ws_url("ws://example.com:9222/devtools/page/1"));
+    }
+
+    #[test]
+    fn cdp_keep_alive_content_length_returns_without_eof() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = r#"[{"id":"T1","type":"page","title":"Demo","url":"http://127.0.0.1/","webSocketDebuggerUrl":"ws://127.0.0.1:9222/devtools/page/T1"}]"#;
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = sock.read(&mut req_buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+            std::thread::sleep(Duration::from_millis(2600));
+        });
+
+        let start = Instant::now();
+        let targets = fetch_cdp_targets(port).expect("keep-alive Content-Length should succeed");
+        let elapsed = start.elapsed();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].id, "T1");
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "expected fast return without waiting for EOF, got {elapsed:?}"
+        );
+        let _ = server.join();
+    }
+
+    #[test]
+    fn cdp_keep_alive_chunked_returns_without_eof() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = r#"[{"id":"C1","type":"page","title":"Chunked","url":"http://127.0.0.1/","webSocketDebuggerUrl":"ws://127.0.0.1:9222/devtools/page/C1"}]"#;
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = sock.read(&mut req_buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes());
+            let _ = sock.flush();
+            std::thread::sleep(Duration::from_millis(2600));
+        });
+
+        let start = Instant::now();
+        let targets = fetch_cdp_targets(port).expect("keep-alive chunked should succeed");
+        let elapsed = start.elapsed();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].id, "C1");
+        assert!(
+            elapsed < Duration::from_millis(1200),
+            "expected fast return for chunked keep-alive, got {elapsed:?}"
+        );
+        let _ = server.join();
+    }
+
+    #[test]
+    fn cdp_http_reader_reports_diagnostics_on_truncated_body() {
+        let mut cursor = std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc");
+        let err = read_http_response(&mut cursor, "127.0.0.1:9222/json/list").unwrap_err();
+        assert_eq!(err.code, ErrorCode::CdpUnavailable);
+        assert!(err.message.contains("headers_complete=true"));
+        assert!(err.message.contains("content_length=Some(10)"));
+        assert!(err.message.contains("body_bytes=3"));
     }
 }

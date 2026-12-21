@@ -52,7 +52,7 @@ WinPercept separates deterministic safety logic (`wp-core`, zero Win32 calls) fr
 </div>
 
 - **`wp-core`** ([`crates/wp-core/`](./crates/wp-core)): Pure-Rust invariants—tri-state `Evidence<T>` (`Known | Absent | Unknown`), 5-tier `ElementFingerprint` + tombstoned `RefRegistry`, hard UTF-8 byte/node compiler (`pack`), semantic `diff` (`> 60%` auto-reset), 4-tier `PolicyEngine`, 3-layer PII `redact`, `TakeoverCore`, opt-in post-redaction `flight_recorder` (`F1–F6` + zero-dep stored-PKZIP `zip_store`), `VisualCaptureStore` / `VisualCircuitBreaker` / `dHash` (`visual`), and `SQLite WAL` `IdempotencyJournal`.
-- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`), killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`) with `max_restarts`/`ping_timeout_ms` budget enforcement, optional `--hud` status badge + self-PID UIA filtering, `WinEventHook` + UIA event cache (3-HWND LRU), `Raw Input` + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys`, `Excel COM STA`, `Edge CDP` WebSocket), and `WGC` + `WinRT OCR` + cropped `SoM` visual fallback.
+- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`), killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`) with `max_restarts`/`ping_timeout_ms` budget enforcement, default-on click-through HUD status pill + active-op screen-edge border (`--no-hud` / `WINPERCEPT_HUD=0` to disable; auto-disabled in CI) + self-PID UIA filtering, `WinEventHook` + UIA event cache (3-HWND LRU), `Raw Input` + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys`, `Excel COM STA`, `Edge CDP` WebSocket), and `WGC` + `WinRT OCR` + cropped `SoM` visual fallback.
 - **`sdks/python/`** ([`sdks/python/`](./sdks/python)): Zero-dependency async `ctypes` Named-Pipe Python SDK (`WinPerceptClient`).
 
 ---
@@ -196,7 +196,7 @@ cargo build --release
 # Execute a verified semantic action & inspect daemon status
 .\target\release\winpercept.exe act --ref e4 --action click
 .\target\release\winpercept.exe session-control status
-# Start daemon with optional HUD badge, redacted F1-F6 recorder, and scoped ch-sys opt-ins
+# Start daemon explicitly (HUD indicator is on by default on desktop; pass --no-hud or WINPERCEPT_HUD=0 to disable, WINPERCEPT_HUD_EXCLUDE_CAPTURE=0 to show it in screenshots)
 .\target\release\winpercept.exe daemon --hud --record-failures --allow-read-root .\data --allow-clipboard-read
 .\target\release\winpercept.exe flight-record status
 .\target\release\winpercept.exe flight-record export --out .\flight_bundle.zip
