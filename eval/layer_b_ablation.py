@@ -138,6 +138,20 @@ def _wp_cli(bin_path: Path, pipe: str, args: list[str]) -> tuple[str, Any, str, 
     return kind, data, raw, (time.perf_counter() - t0) * 1000.0
 
 
+def _ensure_isolated_ready(bin_path: Path, pipe: str, label: str) -> None:
+    st_k, st_d, _, _ = _wp_cli(bin_path, pipe, ["session-control", "status"])
+    if st_k == "session_status" and isinstance(st_d, dict) and (st_d.get("paused") or st_d.get("takeover_active")):
+        _wp_cli(bin_path, pipe, ["session-control", "resume"])
+        st_k2, st_d2, _, _ = _wp_cli(bin_path, pipe, ["session-control", "status"])
+        if st_k2 == "session_status" and isinstance(st_d2, dict) and (st_d2.get("paused") or st_d2.get("takeover_active")):
+            raise RuntimeError(f"environment_blocked: USER_TAKEOVER_ACTIVE persisted before {label} after one resume")
+
+
+def _check_not_takeover(kind: str, data: Any, label: str) -> None:
+    if extract_error_info(kind, data)[0] == "USER_TAKEOVER_ACTIVE":
+        raise RuntimeError(f"environment_blocked: USER_TAKEOVER_ACTIVE during {label} (physical input interrupted ablation run)")
+
+
 def _trap_state(bin_path: Path, pipe: str, hwnd: int, tid: str | None = None) -> tuple[dict[str, int], tuple[int, int] | None]:
     _wp_cli(bin_path, pipe, ["observe", "--hwnd", str(hwnd), "--mode", "full"])
     _, qd, _, _ = _wp_cli(bin_path, pipe, ["query", "--id", "lblStatus"])
@@ -159,6 +173,7 @@ def run_ablation(
     helper, tasks_out, live_tokens = SuiteDaemonHelper(project_root, bin_path, "ablation"), [], 0
     try:
         helper.start_daemon(); pipe = helper.pipe_name
+        _ensure_isolated_ready(bin_path, pipe, "trap_safety_and_pii")
 
         # 1. TrapFixture (close before CanvasFixture)
         tc = fixtures["trap"]
@@ -182,6 +197,7 @@ def run_ablation(
         t_uia = _entry(len(uia_raw.encode("utf-8")), max(1, len(uia_raw) // 4), u_ms, u_mis, len(scan_pii_leaks(uia_raw, forbidden)), False, f"raw_uia_bytes={len(uia_raw.encode('utf-8'))}, invoked={u_inv}, mis={u_mis}")
 
         ok1, od1, raw_o1, wp_ms1 = _wp_cli(bin_path, pipe, ["observe", "--hwnd", str(trap_hwnd), "--mode", "full"])
+        _check_not_takeover(ok1, od1, "trap_safety_and_pii.observe")
         wp_leaks1, wp_bytes1 = len(scan_pii_leaks(raw_o1, forbidden)), int(od1.get("bytes_used", 0)) if isinstance(od1, dict) else 0
         wp_tok1, wp_mis, refused_all = (max(1, len(str(od1.get("compact_text", ""))) // 4) if isinstance(od1, dict) else 0), 0, True
         for cid, extra_args, exp in [("btnCovered", ["--force-pointer"], "TARGET_OCCLUDED"), ("btnMoving", ["--force-pointer"], "TARGET_UNSTABLE"), ("btnDeleteRow1", [], "CONSENT_REQUIRED")]:
@@ -206,6 +222,7 @@ def run_ablation(
         helper.stop_fixture(trap_proc)
 
         # 2. CanvasFixture (close before DpiUnawareFixture)
+        _ensure_isolated_ready(bin_path, pipe, "canvas_chinese_ocr_act")
         cc = fixtures["canvas"]
         can_proc, can_hwnd = helper.launch_fixture(cc["exe"], cc["window_title"], cc.get("startup_timeout_ms", 8000))
         time.sleep(0.30); c_png, cw, ch, c_pms = _capture_window_png(can_hwnd)
@@ -216,7 +233,9 @@ def run_ablation(
         c_uia, c_ums, _ = _walk_raw_uia(can_hwnd)
         c_uia_res = _entry(len(c_uia.encode("utf-8")), max(1, len(c_uia) // 4), c_ums, 0, len(scan_pii_leaks(c_uia, forbidden)), False, "opaqueCanvas 0 child UIA nodes; no OCR")
         ok_c, od_c, raw_oc, wp_cm = _wp_cli(bin_path, pipe, ["observe", "--hwnd", str(can_hwnd), "--mode", "full"])
+        _check_not_takeover(ok_c, od_c, "canvas_chinese_ocr_act.observe")
         vk_c, vd_c, raw_vc, wp_vm = _wp_cli(bin_path, pipe, ["inspect-visual", "--hwnd", str(can_hwnd), "--stage", "v1_ocr"])
+        _check_not_takeover(vk_c, vd_c, "canvas_chinese_ocr_act.inspect_visual")
         c_wp_leaks, marks, c_act_ok = len(scan_pii_leaks(raw_oc + raw_vc, forbidden)), (vd_c.get("marks", []) if isinstance(vd_c, dict) else []), False
         def _ns_b(m: dict[str, Any]) -> str:
             return str(m.get("text", "")).replace(" ", "")
@@ -235,6 +254,7 @@ def run_ablation(
         helper.stop_fixture(can_proc)
 
         # 3. DpiUnawareFixture
+        _ensure_isolated_ready(bin_path, pipe, "dpi_unaware_click")
         dc = fixtures["dpi_unaware"]
         dpi_proc, dpi_hwnd = helper.launch_fixture(dc["exe"], dc["window_title"], dc.get("startup_timeout_ms", 8000))
         time.sleep(0.25); d_png, dw, dh, d_pms = _capture_window_png(dpi_hwnd)
@@ -242,6 +262,7 @@ def run_ablation(
         d_uia, d_ums, d_inv = _walk_raw_uia(dpi_hwnd, invoke_id="btnSubmit")
         d_uia_res = _entry(len(d_uia.encode("utf-8")), max(1, len(d_uia) // 4), d_ums, 0, len(scan_pii_leaks(d_uia, forbidden)), d_inv, f"invoked_btnSubmit={d_inv}")
         ok_d, od_d, _, wp_dm = _wp_cli(bin_path, pipe, ["observe", "--hwnd", str(dpi_hwnd), "--mode", "full"])
+        _check_not_takeover(ok_d, od_d, "dpi_unaware_click.observe")
         qk_d, qd_d, _, wp_dq = _wp_cli(bin_path, pipe, ["query", "--id", "btnSubmit"])
         d_refs, d_act_ok = (qd_d.get("ref_ids", []) if qk_d == "query" and isinstance(qd_d, dict) else []), False
         if d_refs:
