@@ -18,7 +18,9 @@ const SOM_PALETTE_BGRA: [[u8; 4]; 5] = [
 ];
 
 pub(crate) fn fill_black_box(bgra: &mut [u8], buf_w: u32, buf_h: u32, rect: Rect) {
-    let needed = (buf_w as usize).saturating_mul(buf_h as usize).saturating_mul(4);
+    let needed = (buf_w as usize)
+        .saturating_mul(buf_h as usize)
+        .saturating_mul(4);
     if buf_w == 0 || buf_h == 0 || bgra.len() < needed {
         return;
     }
@@ -39,7 +41,9 @@ pub(crate) fn fill_black_box(bgra: &mut [u8], buf_w: u32, buf_h: u32, rect: Rect
 }
 
 pub(crate) fn crop_bgra(bgra: &[u8], src_w: u32, src_h: u32, crop: Rect) -> (u32, u32, Vec<u8>) {
-    let needed = (src_w as usize).saturating_mul(src_h as usize).saturating_mul(4);
+    let needed = (src_w as usize)
+        .saturating_mul(src_h as usize)
+        .saturating_mul(4);
     if src_w == 0 || src_h == 0 || bgra.len() < needed {
         return (0, 0, Vec::new());
     }
@@ -70,14 +74,21 @@ pub(crate) fn resize_bgra_nearest(
     dst_w: u32,
     dst_h: u32,
 ) -> Vec<u8> {
-    let src_len = (src_w as usize).saturating_mul(src_h as usize).saturating_mul(4);
+    let src_len = (src_w as usize)
+        .saturating_mul(src_h as usize)
+        .saturating_mul(4);
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 || bgra.len() < src_len {
         return Vec::new();
     }
     if src_w == dst_w && src_h == dst_h {
         return bgra[..src_len].to_vec();
     }
-    let mut out = vec![0u8; (dst_w as usize).saturating_mul(dst_h as usize).saturating_mul(4)];
+    let mut out = vec![
+        0u8;
+        (dst_w as usize)
+            .saturating_mul(dst_h as usize)
+            .saturating_mul(4)
+    ];
     for dy in 0..dst_h {
         let sy = ((dy as u64 * src_h as u64) / dst_h as u64).min(src_h as u64 - 1) as usize;
         for dx in 0..dst_w {
@@ -100,7 +111,9 @@ fn bgra_luma(bgra: &[u8], idx: usize) -> u8 {
 
 pub(crate) fn propose_cv_candidates(bgra: &[u8], width: u32, height: u32) -> Vec<CandidateBox> {
     const CELL: u32 = 8;
-    let needed = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    let needed = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
     if width < 16 || height < 16 || bgra.len() < needed {
         return Vec::new();
     }
@@ -229,18 +242,32 @@ pub(crate) fn draw_som_overlay(
     marks: &[(String, Rect)],
     scale: f64,
 ) {
-    let needed = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    let needed = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
     if width == 0 || height == 0 || bgra.len() < needed {
         return;
     }
-    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
 
     for (idx, (label, raw_rect)) in marks.iter().enumerate() {
         let color = SOM_PALETTE_BGRA[idx % SOM_PALETTE_BGRA.len()];
-        let x0 = ((raw_rect.left as f64) * s).round().clamp(0.0, width as f64) as i32;
-        let y0 = ((raw_rect.top as f64) * s).round().clamp(0.0, height as f64) as i32;
-        let x1 = ((raw_rect.right as f64) * s).round().clamp(0.0, width as f64) as i32;
-        let y1 = ((raw_rect.bottom as f64) * s).round().clamp(0.0, height as f64) as i32;
+        let x0 = ((raw_rect.left as f64) * s)
+            .round()
+            .clamp(0.0, width as f64) as i32;
+        let y0 = ((raw_rect.top as f64) * s)
+            .round()
+            .clamp(0.0, height as f64) as i32;
+        let x1 = ((raw_rect.right as f64) * s)
+            .round()
+            .clamp(0.0, width as f64) as i32;
+        let y1 = ((raw_rect.bottom as f64) * s)
+            .round()
+            .clamp(0.0, height as f64) as i32;
         if x1 - x0 < 2 || y1 - y0 < 2 {
             continue;
         }
@@ -263,7 +290,11 @@ pub(crate) fn draw_som_overlay(
         let badge_w = (chars.len() as i32) * 6 + 3;
         let badge_h = 11i32;
         let bx = x0.min((width as i32 - badge_w).max(0));
-        let by = if y0 >= badge_h { y0 - badge_h } else { y0.min((height as i32 - badge_h).max(0)) };
+        let by = if y0 >= badge_h {
+            y0 - badge_h
+        } else {
+            y0.min((height as i32 - badge_h).max(0))
+        };
 
         for y in by..(by + badge_h) {
             for x in bx..(bx + badge_w) {
@@ -277,7 +308,14 @@ pub(crate) fn draw_som_overlay(
             for (ry, bits) in rows.iter().enumerate() {
                 for rx in 0..5 {
                     if (bits >> (4 - rx)) & 1 == 1 {
-                        set_px(bgra, width, height, cx + rx, cy + ry as i32, [255, 255, 255, 255]);
+                        set_px(
+                            bgra,
+                            width,
+                            height,
+                            cx + rx,
+                            cy + ry as i32,
+                            [255, 255, 255, 255],
+                        );
                     }
                 }
             }
@@ -285,8 +323,14 @@ pub(crate) fn draw_som_overlay(
     }
 }
 
-pub(crate) fn encode_bgra_to_png_base64(bgra: &[u8], width: u32, height: u32) -> Result<String, WpError> {
-    let needed = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+pub(crate) fn encode_bgra_to_png_base64(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<String, WpError> {
+    let needed = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
     if width == 0 || height == 0 || bgra.len() < needed {
         return Err(WpError::new(
             ErrorCode::ZeroBounds,
@@ -303,10 +347,16 @@ pub(crate) fn encode_bgra_to_png_base64(bgra: &[u8], width: u32, height: u32) ->
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(|e| {
-            WpError::new(ErrorCode::InternalError, format!("png write_header failed: {e}"))
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("png write_header failed: {e}"),
+            )
         })?;
         writer.write_image_data(&rgba).map_err(|e| {
-            WpError::new(ErrorCode::InternalError, format!("png write_image_data failed: {e}"))
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("png write_image_data failed: {e}"),
+            )
         })?;
     }
     Ok(BASE64_STANDARD.encode(&png_bytes))
@@ -368,7 +418,10 @@ mod tests {
         let resized = resize_bgra_nearest(&cropped, 2, 2, 4, 4);
         assert_eq!(resized.len(), 4 * 4 * 4);
         assert_eq!(&resized[0..4], &[10, 10, 50, 255]);
-        assert_eq!(&resized[3 * 4 + 3 * 16..3 * 4 + 3 * 16 + 4], &[20, 20, 50, 255]);
+        assert_eq!(
+            &resized[3 * 4 + 3 * 16..3 * 4 + 3 * 16 + 4],
+            &[20, 20, 50, 255]
+        );
     }
 
     #[test]
@@ -383,7 +436,9 @@ mod tests {
         }
         let cands = propose_cv_candidates(&buf, w, h);
         assert!(!cands.is_empty());
-        assert!(cands.iter().any(|c| c.rect.left <= 16 && c.rect.right >= 40));
+        assert!(cands
+            .iter()
+            .any(|c| c.rect.left <= 16 && c.rect.right >= 40));
     }
 
     #[test]
@@ -408,7 +463,9 @@ mod tests {
 
     #[test]
     fn encode_bgra_to_png_base64_roundtrips_via_png_decoder() {
-        let bgra = vec![10u8, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255];
+        let bgra = vec![
+            10u8, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
+        ];
         let b64 = encode_bgra_to_png_base64(&bgra, 2, 2).expect("png encode");
         let bytes = BASE64_STANDARD.decode(b64).expect("base64 decode");
         let decoder = png::Decoder::new(bytes.as_slice());

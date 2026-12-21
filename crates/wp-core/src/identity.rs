@@ -151,7 +151,10 @@ impl RefRegistry {
 
     /// Resolve nodes for `query`, matching an explicit `snapshot_id` against any
     /// cached HWND baseline or falling back to the most recent snapshot.
-    pub fn nodes_for_snapshot(&self, snapshot_id: Option<&str>) -> Option<(u64, &str, &[FlatNode])> {
+    pub fn nodes_for_snapshot(
+        &self,
+        snapshot_id: Option<&str>,
+    ) -> Option<(u64, &str, &[FlatNode])> {
         match snapshot_id {
             Some(id) => self
                 .baselines
@@ -371,7 +374,10 @@ impl RefRegistry {
                 if exact.len() > 1 {
                     return Err(WpError::new(
                         ErrorCode::TargetAmbiguous,
-                        format!("multiple fresh nodes matched runtime_id for '{}'", target.ref_id),
+                        format!(
+                            "multiple fresh nodes matched runtime_id for '{}'",
+                            target.ref_id
+                        ),
                     ));
                 }
             }

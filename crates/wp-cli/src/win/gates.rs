@@ -344,7 +344,10 @@ pub(crate) fn find_live_element_g1(
             _ => {
                 return Err(WpError::new(
                     ErrorCode::TargetAmbiguous,
-                    format!("ambiguous live control match ({} close candidates)", scored.len()),
+                    format!(
+                        "ambiguous live control match ({} close candidates)",
+                        scored.len()
+                    ),
                 ));
             }
         };
@@ -590,10 +593,7 @@ unsafe fn is_hud_overlay_hwnd(hwnd: HWND) -> bool {
     cls == "WinPerceptHudOverlay"
 }
 
-unsafe fn is_hud_overlay_element(
-    automation: &IUIAutomation,
-    el: &IUIAutomationElement,
-) -> bool {
+unsafe fn is_hud_overlay_element(automation: &IUIAutomation, el: &IUIAutomationElement) -> bool {
     let walker = automation.ControlViewWalker().ok();
     let mut cur = el.clone();
     for level in 0..=4 {
@@ -671,7 +671,8 @@ pub(crate) fn check_gate_g5(
                 }
             } else if occluder_desc.is_none() {
                 if let Ok(occ) = crate::win::inspect_hwnd(hit_root) {
-                    occluder_desc = Some(format!("window \"{}\" ({})", occ.title, occ.process_name));
+                    occluder_desc =
+                        Some(format!("window \"{}\" ({})", occ.title, occ.process_name));
                 }
             }
 
@@ -801,7 +802,13 @@ pub fn hit_test_5pt(
         }
     }
 
-    Ok((hwnd_matches, uia_matches, occluder_title, max_drift_x, max_drift_y))
+    Ok((
+        hwnd_matches,
+        uia_matches,
+        occluder_title,
+        max_drift_x,
+        max_drift_y,
+    ))
 }
 
 const G6_SAMPLE_INTERVAL_MS: u64 = 20;

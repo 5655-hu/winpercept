@@ -180,7 +180,11 @@ fn real_daemon_recovers_killed_worker_mode_child_and_serves_desktop_list() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let pipe_name = format!(r"\\.\pipe\winpercept-test-rec-{}-{}", std::process::id(), nonce);
+    let pipe_name = format!(
+        r"\\.\pipe\winpercept-test-rec-{}-{}",
+        std::process::id(),
+        nonce
+    );
     let temp_dir = std::env::temp_dir().join(format!("wp_rec_test_{nonce}"));
     std::fs::create_dir_all(&temp_dir).unwrap();
     let _dir_guard = TempDirGuard(temp_dir.clone());
@@ -246,7 +250,10 @@ fn real_daemon_recovers_killed_worker_mode_child_and_serves_desktop_list() {
     };
 
     let pid2 = status2.worker_pid.expect("recovered worker_pid");
-    assert!(status2.worker_restarts >= 1, "expected worker_restarts >= 1");
+    assert!(
+        status2.worker_restarts >= 1,
+        "expected worker_restarts >= 1"
+    );
     assert_ne!(pid1, pid2, "expected new worker_pid after recovery");
 
     let _ = send_pipe_req(
@@ -267,10 +274,15 @@ fn doctor_json_diagnoses_corrupt_journal_and_quarantines_with_confirmation() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let temp_dir = std::env::temp_dir().join(format!("wp_doc_test_{}-{}", std::process::id(), nonce));
+    let temp_dir =
+        std::env::temp_dir().join(format!("wp_doc_test_{}-{}", std::process::id(), nonce));
     std::fs::create_dir_all(&temp_dir).unwrap();
     let _dir_guard = TempDirGuard(temp_dir.clone());
-    let pipe_name = format!(r"\\.\pipe\winpercept-doc-test-{}-{}", std::process::id(), nonce);
+    let pipe_name = format!(
+        r"\\.\pipe\winpercept-doc-test-{}-{}",
+        std::process::id(),
+        nonce
+    );
     let journal_path = temp_dir.join("journal.db");
     let wal_path = temp_dir.join("journal.db-wal");
     std::fs::write(&journal_path, b"CORRUPT_HEADER_BYTES_0123456789").unwrap();
@@ -324,7 +336,8 @@ fn doctor_json_diagnoses_corrupt_journal_and_quarantines_with_confirmation() {
         .output()
         .expect("run doctor quarantine with --yes");
     assert_eq!(q_out.status.code(), Some(0));
-    let qval: serde_json::Value = serde_json::from_slice(&q_out.stdout).expect("valid quarantine json");
+    let qval: serde_json::Value =
+        serde_json::from_slice(&q_out.stdout).expect("valid quarantine json");
     assert_eq!(qval["ok"], true);
     assert_eq!(qval["moved_files"].as_array().unwrap().len(), 2);
     assert!(!journal_path.exists() && !wal_path.exists());
@@ -370,7 +383,8 @@ fn doctor_decouples_pipe_guards_live_custom_journal_and_validates_cli() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let temp_dir = std::env::temp_dir().join(format!("wp_doc2_test_{}-{}", std::process::id(), nonce));
+    let temp_dir =
+        std::env::temp_dir().join(format!("wp_doc2_test_{}-{}", std::process::id(), nonce));
     std::fs::create_dir_all(&temp_dir).unwrap();
     let _dir_guard = TempDirGuard(temp_dir.clone());
 
@@ -394,7 +408,11 @@ fn doctor_decouples_pipe_guards_live_custom_journal_and_validates_cli() {
     assert_eq!(unk.status.code(), Some(2));
 
     // 3. --pipe=VALUE + corrupt journal keeps unrelated daemon_pipe as warn (WP-026, WP-028, OBS-006).
-    let unused_pipe = format!(r"\\.\pipe\winpercept-unused-{}-{}", std::process::id(), nonce);
+    let unused_pipe = format!(
+        r"\\.\pipe\winpercept-unused-{}-{}",
+        std::process::id(),
+        nonce
+    );
     let corrupt_db = temp_dir.join("journal.db");
     std::fs::write(&corrupt_db, b"BAD_HEADER_BYTES_0123456789").unwrap();
     let doc = Command::new(bin)
@@ -434,7 +452,11 @@ fn doctor_decouples_pipe_guards_live_custom_journal_and_validates_cli() {
     std::fs::create_dir_all(&alias_sub).unwrap();
     let live_journal = live_dir.join("journal.db");
     let alias_journal = alias_sub.join("..").join("journal.db");
-    let live_pipe = format!(r"\\.\pipe\winpercept-live-q-{}-{}", std::process::id(), nonce);
+    let live_pipe = format!(
+        r"\\.\pipe\winpercept-live-q-{}-{}",
+        std::process::id(),
+        nonce
+    );
 
     let daemon = Command::new(bin)
         .args([
@@ -487,13 +509,23 @@ fn doctor_decouples_pipe_guards_live_custom_journal_and_validates_cli() {
     let qval: serde_json::Value = serde_json::from_slice(&q_blocked.stdout).expect("valid json");
     assert_eq!(qval["ok"], false);
     assert_eq!(qval["code"], "JOURNAL_IN_USE");
-    assert!(qval["shutdown_command"].as_str().unwrap_or("").contains(&live_pipe));
+    assert!(qval["shutdown_command"]
+        .as_str()
+        .unwrap_or("")
+        .contains(&live_pipe));
     let backups: Vec<_> = std::fs::read_dir(&live_dir)
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with("journal-backup-"))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("journal-backup-")
+        })
         .collect();
-    assert!(backups.is_empty(), "must not leave empty backup dir: {backups:?}");
+    assert!(
+        backups.is_empty(),
+        "must not leave empty backup dir: {backups:?}"
+    );
 
     let _ = send_pipe_req(
         &live_pipe,

@@ -6,7 +6,7 @@ use serde_json::json;
 use std::ffi::c_void;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use windows::core::{w, BSTR, GUID, HRESULT, Interface, PCWSTR, VARIANT};
+use windows::core::{w, Interface, BSTR, GUID, HRESULT, PCWSTR, VARIANT};
 use windows::Win32::System::Com::{
     CLSIDFromProgID, CoInitializeEx, CoUninitialize, IDispatch, COINIT_APARTMENTTHREADED,
     DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS,
@@ -58,7 +58,10 @@ pub fn classify_excel_com_error(context: &str, hr: HRESULT, excep_scode: Option<
     }
     WpError::new(
         ErrorCode::ExcelUnavailable,
-        format!("{context}: Excel COM call failed (hr=0x{:08X})", hr.0 as u32),
+        format!(
+            "{context}: Excel COM call failed (hr=0x{:08X})",
+            hr.0 as u32
+        ),
     )
 }
 
@@ -220,13 +223,21 @@ unsafe fn invoke_dispatch(
         } else {
             None
         };
-        return Err(classify_excel_com_error(&format!("Invoke({name})"), hr, scode));
+        return Err(classify_excel_com_error(
+            &format!("Invoke({name})"),
+            hr,
+            scode,
+        ));
     }
 
     Ok(result)
 }
 
-unsafe fn disp_get_obj(disp: &IDispatch, prop: &str, args: &[VARIANT]) -> Result<IDispatch, WpError> {
+unsafe fn disp_get_obj(
+    disp: &IDispatch,
+    prop: &str,
+    args: &[VARIANT],
+) -> Result<IDispatch, WpError> {
     let flags = if args.is_empty() {
         DISPATCH_PROPERTYGET
     } else {
@@ -315,14 +326,30 @@ unsafe fn variant_to_2d_rows(var: &VARIANT) -> Result<Vec<Vec<String>>, WpError>
             format!("expected 2D SAFEARRAY from Excel range, got {dims}D"),
         ));
     }
-    let r_lb = SafeArrayGetLBound(psa, 1)
-        .map_err(|e| WpError::new(ErrorCode::InternalError, format!("SafeArrayGetLBound(1): {e:?}")))?;
-    let r_ub = SafeArrayGetUBound(psa, 1)
-        .map_err(|e| WpError::new(ErrorCode::InternalError, format!("SafeArrayGetUBound(1): {e:?}")))?;
-    let c_lb = SafeArrayGetLBound(psa, 2)
-        .map_err(|e| WpError::new(ErrorCode::InternalError, format!("SafeArrayGetLBound(2): {e:?}")))?;
-    let c_ub = SafeArrayGetUBound(psa, 2)
-        .map_err(|e| WpError::new(ErrorCode::InternalError, format!("SafeArrayGetUBound(2): {e:?}")))?;
+    let r_lb = SafeArrayGetLBound(psa, 1).map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("SafeArrayGetLBound(1): {e:?}"),
+        )
+    })?;
+    let r_ub = SafeArrayGetUBound(psa, 1).map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("SafeArrayGetUBound(1): {e:?}"),
+        )
+    })?;
+    let c_lb = SafeArrayGetLBound(psa, 2).map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("SafeArrayGetLBound(2): {e:?}"),
+        )
+    })?;
+    let c_ub = SafeArrayGetUBound(psa, 2).map_err(|e| {
+        WpError::new(
+            ErrorCode::InternalError,
+            format!("SafeArrayGetUBound(2): {e:?}"),
+        )
+    })?;
 
     let mut rows = Vec::with_capacity((r_ub - r_lb + 1).max(0) as usize);
     for r in r_lb..=r_ub {
@@ -332,7 +359,10 @@ unsafe fn variant_to_2d_rows(var: &VARIANT) -> Result<Vec<Vec<String>>, WpError>
             let mut cell = VARIANT::default();
             SafeArrayGetElement(psa, idx.as_mut_ptr(), &mut cell as *mut _ as *mut c_void)
                 .map_err(|e| {
-                    WpError::new(ErrorCode::InternalError, format!("SafeArrayGetElement: {e:?}"))
+                    WpError::new(
+                        ErrorCode::InternalError,
+                        format!("SafeArrayGetElement: {e:?}"),
+                    )
                 })?;
             row.push(variant_scalar_to_string(&cell));
         }
@@ -374,9 +404,11 @@ unsafe fn vec_2d_to_variant(values: &[Vec<String>]) -> Result<VARIANT, WpError> 
             let text = row.get(ci).map(|s| s.as_str()).unwrap_or("");
             let cell_var = VARIANT::from(BSTR::from(text));
             let mut idx = [(ri + 1) as i32, (ci + 1) as i32];
-            if let Err(e) =
-                SafeArrayPutElement(psa, idx.as_mut_ptr(), &cell_var as *const _ as *const c_void)
-            {
+            if let Err(e) = SafeArrayPutElement(
+                psa,
+                idx.as_mut_ptr(),
+                &cell_var as *const _ as *const c_void,
+            ) {
                 let _ = windows::Win32::System::Ole::SafeArrayDestroy(psa);
                 return Err(WpError::new(
                     ErrorCode::InternalError,
@@ -472,11 +504,8 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
 
                 let row_count = rows.len();
                 let col_count = rows.first().map(|r| r.len()).unwrap_or(0);
-                let preview_lines: Vec<String> = rows
-                    .iter()
-                    .take(25)
-                    .map(|r| r.join("\t"))
-                    .collect();
+                let preview_lines: Vec<String> =
+                    rows.iter().take(25).map(|r| r.join("\t")).collect();
                 let summary_raw = format!(
                     "sheet=\"{}\" range={} rows={} cols={}\n{}",
                     sheet_name,
@@ -576,11 +605,8 @@ mod tests {
 
     #[test]
     fn excel_rpc_e_call_rejected_maps_to_excel_edit_mode() {
-        let err = classify_excel_com_error(
-            "Invoke(Value2)",
-            HRESULT(RPC_E_CALL_REJECTED_HRESULT),
-            None,
-        );
+        let err =
+            classify_excel_com_error("Invoke(Value2)", HRESULT(RPC_E_CALL_REJECTED_HRESULT), None);
         assert_eq!(err.code, ErrorCode::ExcelEditMode);
 
         let err2 = classify_excel_com_error(
@@ -590,18 +616,11 @@ mod tests {
         );
         assert_eq!(err2.code, ErrorCode::ExcelEditMode);
 
-        let err3 = classify_excel_com_error(
-            "Invoke(Range)",
-            HRESULT(VBA_E_IGNORE_HRESULT),
-            None,
-        );
+        let err3 = classify_excel_com_error("Invoke(Range)", HRESULT(VBA_E_IGNORE_HRESULT), None);
         assert_eq!(err3.code, ErrorCode::ExcelEditMode);
 
-        let unavail = classify_excel_com_error(
-            "GetActiveObject",
-            HRESULT(0x8004_01E3_u32 as i32),
-            None,
-        );
+        let unavail =
+            classify_excel_com_error("GetActiveObject", HRESULT(0x8004_01E3_u32 as i32), None);
         assert_eq!(unavail.code, ErrorCode::ExcelUnavailable);
     }
 }

@@ -105,7 +105,12 @@ fn ref_registry_tombstones_previous_epoch_and_refuses_stale_ref() {
         "",
         vec![1, 1],
         true,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     let nodes1 = fold_and_assign_refs(&root1, &mut reg);
     let old_ref = nodes1[0].ref_id.clone();
@@ -139,7 +144,12 @@ fn ref_registry_tier1_exact_runtime_id_matches_uniquely() {
         "",
         vec![42, 1],
         true,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     root.children.push(raw_ctrl(
         "button",
@@ -147,7 +157,12 @@ fn ref_registry_tier1_exact_runtime_id_matches_uniquely() {
         "btnDel",
         vec![42, 99],
         true,
-        Rect { left: 10, top: 10, right: 110, bottom: 50 },
+        Rect {
+            left: 10,
+            top: 10,
+            right: 110,
+            bottom: 50,
+        },
     ));
     let nodes = fold_and_assign_refs(&root, &mut reg);
     let btn_ref = nodes[1].ref_id.clone();
@@ -156,7 +171,10 @@ fn ref_registry_tier1_exact_runtime_id_matches_uniquely() {
 
     let fresh = fold_and_assign_refs(&root, &mut reg);
     let matched = RefRegistry::match_fresh(&bound, &fresh).unwrap();
-    assert_eq!(matched.fingerprint.runtime_id, Evidence::Known(vec![42, 99]));
+    assert_eq!(
+        matched.fingerprint.runtime_id,
+        Evidence::Known(vec![42, 99])
+    );
 }
 
 #[test]
@@ -168,7 +186,12 @@ fn ref_registry_forbids_silent_rebind_on_destructive_english_label() {
         "",
         vec![1, 1],
         true,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     root1.children.push(raw_ctrl(
         "button",
@@ -176,7 +199,12 @@ fn ref_registry_forbids_silent_rebind_on_destructive_english_label() {
         "btnDelete",
         vec![1, 10],
         true,
-        Rect { left: 10, top: 10, right: 120, bottom: 50 },
+        Rect {
+            left: 10,
+            top: 10,
+            right: 120,
+            bottom: 50,
+        },
     ));
     let nodes1 = fold_and_assign_refs(&root1, &mut reg);
     let del_ref = nodes1[1].ref_id.clone();
@@ -217,7 +245,12 @@ fn ref_registry_refuses_ambiguous_duplicate_candidates() {
         "",
         vec![1, 1],
         true,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     root.children.push(raw_ctrl(
         "button",
@@ -225,7 +258,12 @@ fn ref_registry_refuses_ambiguous_duplicate_candidates() {
         "btnApply",
         vec![1, 10],
         true,
-        Rect { left: 20, top: 20, right: 120, bottom: 60 },
+        Rect {
+            left: 20,
+            top: 20,
+            right: 120,
+            bottom: 60,
+        },
     ));
     let nodes1 = fold_and_assign_refs(&root, &mut reg);
     let target_ref = nodes1[1].ref_id.clone();
@@ -239,7 +277,12 @@ fn ref_registry_refuses_ambiguous_duplicate_candidates() {
         "",
         vec![1, 1],
         true,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     root2.children.push(raw_ctrl(
         "button",
@@ -247,7 +290,12 @@ fn ref_registry_refuses_ambiguous_duplicate_candidates() {
         "btnApply",
         vec![1, 50],
         true,
-        Rect { left: 22, top: 22, right: 122, bottom: 62 },
+        Rect {
+            left: 22,
+            top: 22,
+            right: 122,
+            bottom: 62,
+        },
     ));
     root2.children.push(raw_ctrl(
         "button",
@@ -255,7 +303,12 @@ fn ref_registry_refuses_ambiguous_duplicate_candidates() {
         "btnApply",
         vec![1, 51],
         true,
-        Rect { left: 24, top: 24, right: 124, bottom: 64 },
+        Rect {
+            left: 24,
+            top: 24,
+            right: 124,
+            bottom: 64,
+        },
     ));
     let fresh = fold_and_assign_refs(&root2, &mut reg);
     let err = RefRegistry::match_fresh(&bound, &fresh).unwrap_err();
@@ -271,7 +324,12 @@ fn ref_registry_rebinds_non_destructive_unique_automation_id() {
         "",
         vec![1, 1],
         true,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     root.children.push(raw_ctrl(
         "button",
@@ -279,7 +337,12 @@ fn ref_registry_rebinds_non_destructive_unique_automation_id() {
         "btnSaveDraft",
         vec![1, 10],
         true,
-        Rect { left: 20, top: 20, right: 120, bottom: 60 },
+        Rect {
+            left: 20,
+            top: 20,
+            right: 120,
+            bottom: 60,
+        },
     ));
     let nodes1 = fold_and_assign_refs(&root, &mut reg);
     let target_ref = nodes1[1].ref_id.clone();
@@ -302,7 +365,12 @@ fn pack_folds_anonymous_wrappers_and_preserves_children() {
         "",
         vec![],
         false,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     wrapper.children.push(raw_ctrl(
         "button",
@@ -310,7 +378,12 @@ fn pack_folds_anonymous_wrappers_and_preserves_children() {
         "btnOk",
         vec![1, 2],
         true,
-        Rect { left: 10, top: 10, right: 90, bottom: 40 },
+        Rect {
+            left: 10,
+            top: 10,
+            right: 90,
+            bottom: 40,
+        },
     ));
     let mut root = raw_ctrl(
         "window",
@@ -318,7 +391,12 @@ fn pack_folds_anonymous_wrappers_and_preserves_children() {
         "",
         vec![1, 1],
         true,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     root.children.push(wrapper);
 
@@ -338,7 +416,12 @@ fn pack_enforces_hard_utf8_byte_and_node_caps_with_chinese_text() {
         "",
         vec![1, 0],
         true,
-        Rect { left: 0, top: 0, right: 1200, bottom: 800 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 1200,
+            bottom: 800,
+        },
     );
     for i in 0..100 {
         root.children.push(raw_ctrl(
@@ -347,7 +430,12 @@ fn pack_enforces_hard_utf8_byte_and_node_caps_with_chinese_text() {
             &format!("btn_{i}"),
             vec![1, i + 1],
             true,
-            Rect { left: 10, top: i * 30, right: 200, bottom: i * 30 + 25 },
+            Rect {
+                left: 10,
+                top: i * 30,
+                right: 200,
+                bottom: i * 30 + 25,
+            },
         ));
     }
     let flat = fold_and_assign_refs(&root, &mut reg);
@@ -371,7 +459,12 @@ fn pack_redacts_password_fields_in_text_and_fingerprint() {
         "txtPwd",
         vec![1, 5],
         true,
-        Rect { left: 10, top: 10, right: 200, bottom: 40 },
+        Rect {
+            left: 10,
+            top: 10,
+            right: 200,
+            bottom: 40,
+        },
     );
     pwd.is_password = Evidence::Known(true);
     let mut root = raw_ctrl(
@@ -380,7 +473,12 @@ fn pack_redacts_password_fields_in_text_and_fingerprint() {
         "",
         vec![1, 1],
         true,
-        Rect { left: 0, top: 0, right: 600, bottom: 400 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 600,
+            bottom: 400,
+        },
     );
     root.children.push(pwd);
 
@@ -405,7 +503,12 @@ fn pack_truncate_utf8_never_splits_multibyte_char() {
 #[test]
 fn quality_score_flags_weixin_qt_focusable_panes_below_threshold() {
     let mut reg = RefRegistry::new();
-    let win_rect = Rect { left: 616, top: 328, right: 2054, bottom: 1406 };
+    let win_rect = Rect {
+        left: 616,
+        top: 328,
+        right: 2054,
+        bottom: 1406,
+    };
     let mut root = raw_ctrl("window", "微信", "", vec![1, 1], true, win_rect);
     root.children.push(raw_ctrl(
         "pane",
@@ -413,7 +516,12 @@ fn quality_score_flags_weixin_qt_focusable_panes_below_threshold() {
         "",
         vec![1, 2],
         true,
-        Rect { left: 627, top: 328, right: 2043, bottom: 1395 },
+        Rect {
+            left: 627,
+            top: 328,
+            right: 2043,
+            bottom: 1395,
+        },
     ));
     let flat = fold_and_assign_refs(&root, &mut reg);
     let score = compute_uia_quality_score(win_rect, &flat, false);
@@ -423,7 +531,12 @@ fn quality_score_flags_weixin_qt_focusable_panes_below_threshold() {
 #[test]
 fn quality_score_excludes_titlebar_chrome_on_opaque_canvas() {
     let mut reg = RefRegistry::new();
-    let win_rect = Rect { left: 160, top: 140, right: 942, bottom: 716 };
+    let win_rect = Rect {
+        left: 160,
+        top: 140,
+        right: 942,
+        bottom: 716,
+    };
     let mut root = raw_ctrl("window", "Opaque Canvas", "", vec![1, 1], true, win_rect);
     root.children.push(raw_ctrl(
         "pane",
@@ -431,7 +544,12 @@ fn quality_score_excludes_titlebar_chrome_on_opaque_canvas() {
         "opaqueCanvas",
         vec![1, 2],
         true,
-        Rect { left: 191, top: 205, right: 911, bottom: 685 },
+        Rect {
+            left: 191,
+            top: 205,
+            right: 911,
+            bottom: 685,
+        },
     ));
     let mut tb = raw_ctrl(
         "titlebar",
@@ -439,11 +557,52 @@ fn quality_score_excludes_titlebar_chrome_on_opaque_canvas() {
         "",
         vec![1, 3],
         true,
-        Rect { left: 195, top: 143, right: 931, bottom: 185 },
+        Rect {
+            left: 195,
+            top: 143,
+            right: 931,
+            bottom: 185,
+        },
     );
-    tb.children.push(raw_ctrl("button", "最小化", "", vec![1, 4], false, Rect { left: 720, top: 141, right: 791, bottom: 185 }));
-    tb.children.push(raw_ctrl("button", "最大化", "", vec![1, 5], false, Rect { left: 791, top: 141, right: 861, bottom: 185 }));
-    tb.children.push(raw_ctrl("button", "关闭", "", vec![1, 6], false, Rect { left: 861, top: 141, right: 932, bottom: 185 }));
+    tb.children.push(raw_ctrl(
+        "button",
+        "最小化",
+        "",
+        vec![1, 4],
+        false,
+        Rect {
+            left: 720,
+            top: 141,
+            right: 791,
+            bottom: 185,
+        },
+    ));
+    tb.children.push(raw_ctrl(
+        "button",
+        "最大化",
+        "",
+        vec![1, 5],
+        false,
+        Rect {
+            left: 791,
+            top: 141,
+            right: 861,
+            bottom: 185,
+        },
+    ));
+    tb.children.push(raw_ctrl(
+        "button",
+        "关闭",
+        "",
+        vec![1, 6],
+        false,
+        Rect {
+            left: 861,
+            top: 141,
+            right: 932,
+            bottom: 185,
+        },
+    ));
     root.children.push(tb);
 
     let flat = fold_and_assign_refs(&root, &mut reg);
@@ -454,7 +613,12 @@ fn quality_score_excludes_titlebar_chrome_on_opaque_canvas() {
 #[test]
 fn quality_score_passes_real_client_controls() {
     let mut reg = RefRegistry::new();
-    let win_rect = Rect { left: 0, top: 0, right: 800, bottom: 600 };
+    let win_rect = Rect {
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+    };
     let mut root = raw_ctrl("window", "Form", "", vec![1, 1], true, win_rect);
     for i in 0..4 {
         root.children.push(raw_ctrl(
@@ -463,7 +627,12 @@ fn quality_score_passes_real_client_controls() {
             &format!("b{i}"),
             vec![1, i + 2],
             true,
-            Rect { left: 20 + i * 100, top: 100, right: 100 + i * 100, bottom: 140 },
+            Rect {
+                left: 20 + i * 100,
+                top: 100,
+                right: 100 + i * 100,
+                bottom: 140,
+            },
         ));
     }
     let flat = fold_and_assign_refs(&root, &mut reg);
@@ -480,7 +649,12 @@ fn query_filter_matches_role_name_automation_id_and_interactive_only() {
         "",
         vec![1, 1],
         true,
-        Rect { left: 0, top: 0, right: 800, bottom: 600 },
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
     );
     root.children.push(raw_ctrl(
         "button",
@@ -488,7 +662,12 @@ fn query_filter_matches_role_name_automation_id_and_interactive_only() {
         "btnSave",
         vec![1, 2],
         true,
-        Rect { left: 20, top: 20, right: 120, bottom: 50 },
+        Rect {
+            left: 20,
+            top: 20,
+            right: 120,
+            bottom: 50,
+        },
     ));
     root.children.push(raw_ctrl(
         "text",
@@ -496,7 +675,12 @@ fn query_filter_matches_role_name_automation_id_and_interactive_only() {
         "lblSave",
         vec![1, 3],
         false,
-        Rect { left: 20, top: 60, right: 200, bottom: 80 },
+        Rect {
+            left: 20,
+            top: 60,
+            right: 200,
+            bottom: 80,
+        },
     ));
     let flat = fold_and_assign_refs(&root, &mut reg);
 
@@ -528,7 +712,10 @@ fn sqlite_journal_replays_identical_request_as_idempotent_replay() {
         force_pointer: false,
     };
     let hash = IdempotencyJournal::compute_request_hash(&req);
-    assert!(matches!(journal.check("op-1001", &hash).unwrap(), JournalCheck::Proceed));
+    assert!(matches!(
+        journal.check("op-1001", &hash).unwrap(),
+        JournalCheck::Proceed
+    ));
 
     let receipt = ActionReceipt {
         status: ActionStatus::Verified,
@@ -597,15 +784,15 @@ fn sqlite_journal_rejects_same_key_with_different_request_hash() {
 
 #[test]
 fn sqlite_journal_persists_across_reopen_in_wal_mode() {
-    let tmp = std::env::temp_dir().join(format!(
-        "winpercept_journal_test_{}.db",
-        std::process::id()
-    ));
+    let tmp =
+        std::env::temp_dir().join(format!("winpercept_journal_test_{}.db", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
 
     let req = ActRequest {
         ref_id: "e9".into(),
-        action: ActionKind::SetValue { text: "hello".into() },
+        action: ActionKind::SetValue {
+            text: "hello".into(),
+        },
         idempotency_key: Some("persist-key".into()),
         allow_pointer_fallback: false,
         expect: None,
@@ -656,7 +843,12 @@ fn worker_and_daemon_protocol_serde_roundtrip() {
             role: "button".into(),
             name: Evidence::Known("Save".into()),
             path: "0/button[0]".into(),
-            rect: Rect { left: 10, top: 20, right: 110, bottom: 60 },
+            rect: Rect {
+                left: 10,
+                top: 20,
+                right: 110,
+                bottom: 60,
+            },
         },
         action: ActionKind::Click,
         allow_pointer_fallback: false,
@@ -666,7 +858,10 @@ fn worker_and_daemon_protocol_serde_roundtrip() {
     };
     let json = serde_json::to_string(&wreq).unwrap();
     let back: WorkerRequest = serde_json::from_str(&json).unwrap();
-    assert!(matches!(back, WorkerRequest::ExecuteAction { hwnd: 0x1234, .. }));
+    assert!(matches!(
+        back,
+        WorkerRequest::ExecuteAction { hwnd: 0x1234, .. }
+    ));
 
     let wres = WorkerResponse::ActionExecuted {
         channel: "uia_invoke".into(),
@@ -676,7 +871,13 @@ fn worker_and_daemon_protocol_serde_roundtrip() {
     };
     let rjson = serde_json::to_string(&wres).unwrap();
     let rback: WorkerResponse = serde_json::from_str(&rjson).unwrap();
-    assert!(matches!(rback, WorkerResponse::ActionExecuted { verified_by_readback: true, .. }));
+    assert!(matches!(
+        rback,
+        WorkerResponse::ActionExecuted {
+            verified_by_readback: true,
+            ..
+        }
+    ));
 
     let dreq = DaemonRequest::Observe {
         target: WindowTarget::TitleContains("Trap Fixture".into()),
@@ -693,14 +894,38 @@ fn worker_and_daemon_protocol_serde_roundtrip() {
 
 #[test]
 fn phase2_error_dispositions_match_contract() {
-    assert_eq!(ErrorCode::ControlDisabled.default_disposition(), ErrorDisposition::InspectBeforeRetry);
-    assert_eq!(ErrorCode::ControlReadOnly.default_disposition(), ErrorDisposition::InspectBeforeRetry);
-    assert_eq!(ErrorCode::ZeroBounds.default_disposition(), ErrorDisposition::ReobserveRequired);
-    assert_eq!(ErrorCode::TargetMutated.default_disposition(), ErrorDisposition::ReobserveRequired);
-    assert_eq!(ErrorCode::TargetUnstable.default_disposition(), ErrorDisposition::ReobserveRequired);
-    assert_eq!(ErrorCode::PolicyDenied.default_disposition(), ErrorDisposition::NeedUserApproval);
-    assert_eq!(ErrorCode::ConsentRequired.default_disposition(), ErrorDisposition::NeedUserApproval);
-    assert_eq!(ErrorCode::PrivacyAppBlocked.default_disposition(), ErrorDisposition::NeedUserApproval);
+    assert_eq!(
+        ErrorCode::ControlDisabled.default_disposition(),
+        ErrorDisposition::InspectBeforeRetry
+    );
+    assert_eq!(
+        ErrorCode::ControlReadOnly.default_disposition(),
+        ErrorDisposition::InspectBeforeRetry
+    );
+    assert_eq!(
+        ErrorCode::ZeroBounds.default_disposition(),
+        ErrorDisposition::ReobserveRequired
+    );
+    assert_eq!(
+        ErrorCode::TargetMutated.default_disposition(),
+        ErrorDisposition::ReobserveRequired
+    );
+    assert_eq!(
+        ErrorCode::TargetUnstable.default_disposition(),
+        ErrorDisposition::ReobserveRequired
+    );
+    assert_eq!(
+        ErrorCode::PolicyDenied.default_disposition(),
+        ErrorDisposition::NeedUserApproval
+    );
+    assert_eq!(
+        ErrorCode::ConsentRequired.default_disposition(),
+        ErrorDisposition::NeedUserApproval
+    );
+    assert_eq!(
+        ErrorCode::PrivacyAppBlocked.default_disposition(),
+        ErrorDisposition::NeedUserApproval
+    );
 }
 
 #[test]
@@ -720,22 +945,30 @@ fn config_loads_workspace_toml_and_rejects_malformed_toml() {
     assert_eq!(cfg.takeover.raw_input_window_ms, 250);
     assert_eq!(cfg.takeover.raw_input_threshold_units, 40);
     assert!(cfg.pii_deny_apps.iter().any(|p| p == "KeePass.exe"));
-    assert!(cfg.risk_blocked.process_names.iter().any(|p| p == "regedit.exe"));
+    assert!(cfg
+        .risk_blocked
+        .process_names
+        .iter()
+        .any(|p| p == "regedit.exe"));
 
     let mut bad = RuntimeConfig::default();
-    let err = bad.parse_policy_toml("[policy]\nprofile = \"unknown_profile\"").unwrap_err();
+    let err = bad
+        .parse_policy_toml("[policy]\nprofile = \"unknown_profile\"")
+        .unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidRequest);
 
-    let err2 = bad.parse_budget_toml("[observe]\nmax_bytes = \"not_a_num\"").unwrap_err();
+    let err2 = bad
+        .parse_budget_toml("[observe]\nmax_bytes = \"not_a_num\"")
+        .unwrap_err();
     assert_eq!(err2.code, ErrorCode::InvalidRequest);
 }
 
 #[test]
 fn redact_strips_bidi_and_scrubs_secrets_and_luhn_cards() {
+    use wp_core::protocol::WindowSummary;
     use wp_core::redact::{
         passes_luhn, redact_raw_node, redact_window_summary, scrub_secrets, strip_invisible_chars,
     };
-    use wp_core::protocol::WindowSummary;
 
     // Bidi / zero-width spoofing stripped
     let spoofed = "Hello\u{202E}World\u{200B}!";
@@ -768,11 +1001,18 @@ fn redact_strips_bidi_and_scrubs_secrets_and_luhn_cards() {
     assert!(out.contains("password=[REDACTED:SECRET]"));
 
     // Luhn cards scrubbed, non-Luhn / hex / geometry untouched
-    assert!(passes_luhn(&[4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]));
-    assert!(!passes_luhn(&[4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]));
+    assert!(passes_luhn(&[
+        4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
+    ]));
+    assert!(!passes_luhn(&[
+        4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2
+    ]));
 
     let card_msg = "Card 4111-1111-1111-1111 and 4111 1111 1111 1111";
-    assert_eq!(scrub_secrets(card_msg), "Card [REDACTED:CARD] and [REDACTED:CARD]");
+    assert_eq!(
+        scrub_secrets(card_msg),
+        "Card [REDACTED:CARD] and [REDACTED:CARD]"
+    );
 
     let safe_nums = "hwnd=0x4111111111111111 @10,20,4111x1111 rid=42,41111111111111111";
     let safe_out = scrub_secrets(safe_nums);
@@ -780,8 +1020,22 @@ fn redact_strips_bidi_and_scrubs_secrets_and_luhn_cards() {
     assert!(safe_out.contains("@10,20,4111x1111"));
 
     // Layer 1 + Layer 3 on RawNode
-    let mut root = raw_ctrl("window", "Bearer abcdef1234567890_token_xyz", "", vec![1, 1], true, Rect::default());
-    let mut pwd = raw_ctrl("edit", "secretName", "txtPwd", vec![1, 2], true, Rect::default());
+    let mut root = raw_ctrl(
+        "window",
+        "Bearer abcdef1234567890_token_xyz",
+        "",
+        vec![1, 1],
+        true,
+        Rect::default(),
+    );
+    let mut pwd = raw_ctrl(
+        "edit",
+        "secretName",
+        "txtPwd",
+        vec![1, 2],
+        true,
+        Rect::default(),
+    );
     pwd.is_password = Evidence::Known(true);
     pwd.value = Evidence::Known("SuperSecret_999!".into());
     root.children.push(pwd);
@@ -812,9 +1066,45 @@ fn policy_enforces_4_tier_rules_and_consent_scope() {
     use wp_core::policy::{PolicyDecision, PolicyEngine, PolicyProfile};
 
     let mut reg = RefRegistry::new();
-    let mut root = raw_ctrl("window", "App", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
-    root.children.push(raw_ctrl("button", "Save", "btnSave", vec![1, 2], true, Rect { left: 10, top: 10, right: 90, bottom: 40 }));
-    root.children.push(raw_ctrl("button", "Delete", "btnDelete", vec![1, 3], true, Rect { left: 100, top: 10, right: 190, bottom: 40 }));
+    let mut root = raw_ctrl(
+        "window",
+        "App",
+        "",
+        vec![1, 1],
+        true,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
+    );
+    root.children.push(raw_ctrl(
+        "button",
+        "Save",
+        "btnSave",
+        vec![1, 2],
+        true,
+        Rect {
+            left: 10,
+            top: 10,
+            right: 90,
+            bottom: 40,
+        },
+    ));
+    root.children.push(raw_ctrl(
+        "button",
+        "Delete",
+        "btnDelete",
+        vec![1, 3],
+        true,
+        Rect {
+            left: 100,
+            top: 10,
+            right: 190,
+            bottom: 40,
+        },
+    ));
     let nodes = fold_and_assign_refs(&root, &mut reg);
     let save_ref = nodes[1].ref_id.clone();
     let del_ref = nodes[2].ref_id.clone();
@@ -827,40 +1117,96 @@ fn policy_enforces_4_tier_rules_and_consent_scope() {
     let std_policy = PolicyEngine::from_config(&std_cfg);
 
     // Privacy deny-list blocked across ALL profiles
-    for profile in [PolicyProfile::Readonly, PolicyProfile::Standard, PolicyProfile::VmSandbox] {
+    for profile in [
+        PolicyProfile::Readonly,
+        PolicyProfile::Standard,
+        PolicyProfile::VmSandbox,
+    ] {
         let mut c = RuntimeConfig::default();
         c.profile = profile;
         let pe = PolicyEngine::from_config(&c);
         let d_read = pe.evaluate_read("KeePass.exe", "My Vault");
-        assert!(matches!(d_read, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PrivacyAppBlocked));
-        let d_act = pe.evaluate_act("1Password.exe", "1Password", &snap_id, &save_bound, &ActionKind::Click, None);
-        assert!(matches!(d_act, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PrivacyAppBlocked));
+        assert!(
+            matches!(d_read, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PrivacyAppBlocked)
+        );
+        let d_act = pe.evaluate_act(
+            "1Password.exe",
+            "1Password",
+            &snap_id,
+            &save_bound,
+            &ActionKind::Click,
+            None,
+        );
+        assert!(
+            matches!(d_act, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PrivacyAppBlocked)
+        );
     }
 
     // Tier 3 blocked in Standard & Readonly, allowed in VmSandbox
     let d_uac_std = std_policy.evaluate_read("CredentialUIBroker.exe", "Windows Security");
     assert!(matches!(d_uac_std, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied));
-    let d_reg_std = std_policy.evaluate_act("notepad.exe", "注册表编辑器", &snap_id, &save_bound, &ActionKind::Click, None);
+    let d_reg_std = std_policy.evaluate_act(
+        "notepad.exe",
+        "注册表编辑器",
+        &snap_id,
+        &save_bound,
+        &ActionKind::Click,
+        None,
+    );
     assert!(matches!(d_reg_std, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied));
 
     let mut vm_cfg = RuntimeConfig::default();
     vm_cfg.profile = PolicyProfile::VmSandbox;
     let vm_policy = PolicyEngine::from_config(&vm_cfg);
-    assert!(vm_policy.evaluate_read("regedit.exe", "Registry Editor").is_allowed());
-    assert!(vm_policy.evaluate_act("app.exe", "App", &snap_id, &del_bound, &ActionKind::Click, None).is_allowed());
+    assert!(vm_policy
+        .evaluate_read("regedit.exe", "Registry Editor")
+        .is_allowed());
+    assert!(vm_policy
+        .evaluate_act(
+            "app.exe",
+            "App",
+            &snap_id,
+            &del_bound,
+            &ActionKind::Click,
+            None
+        )
+        .is_allowed());
 
     // Readonly denies Tier 1 & Tier 2
     let mut ro_cfg = RuntimeConfig::default();
     ro_cfg.profile = PolicyProfile::Readonly;
     let ro_policy = PolicyEngine::from_config(&ro_cfg);
     assert!(ro_policy.evaluate_read("app.exe", "App").is_allowed());
-    let d_ro = ro_policy.evaluate_act("app.exe", "App", &snap_id, &save_bound, &ActionKind::Click, None);
+    let d_ro = ro_policy.evaluate_act(
+        "app.exe",
+        "App",
+        &snap_id,
+        &save_bound,
+        &ActionKind::Click,
+        None,
+    );
     assert!(matches!(d_ro, PolicyDecision::Deny(ref e) if e.code == ErrorCode::PolicyDenied));
 
     // Standard: Tier 1 allowed without token; Tier 2 requires exact scope token
-    assert!(std_policy.evaluate_act("app.exe", "App", &snap_id, &save_bound, &ActionKind::Click, None).is_allowed());
+    assert!(std_policy
+        .evaluate_act(
+            "app.exe",
+            "App",
+            &snap_id,
+            &save_bound,
+            &ActionKind::Click,
+            None
+        )
+        .is_allowed());
     let expected = format!("{snap_id}:{del_ref}:click");
-    let d_consent = std_policy.evaluate_act("app.exe", "App", &snap_id, &del_bound, &ActionKind::Click, None);
+    let d_consent = std_policy.evaluate_act(
+        "app.exe",
+        "App",
+        &snap_id,
+        &del_bound,
+        &ActionKind::Click,
+        None,
+    );
     assert_eq!(
         d_consent,
         PolicyDecision::RequireConsent {
@@ -871,11 +1217,32 @@ fn policy_enforces_4_tier_rules_and_consent_scope() {
     let err = d_consent.into_result().unwrap_err();
     assert_eq!(err.code, ErrorCode::ConsentRequired);
     assert_eq!(err.disposition, ErrorDisposition::NeedUserApproval);
-    assert_eq!(err.details.as_deref(), Some(format!("expected_consent_token={expected}").as_str()));
+    assert_eq!(
+        err.details.as_deref(),
+        Some(format!("expected_consent_token={expected}").as_str())
+    );
 
     // Mismatched token rejected, exact token allowed
-    assert!(!std_policy.evaluate_act("app.exe", "App", &snap_id, &del_bound, &ActionKind::Click, Some("wrong")).is_allowed());
-    assert!(std_policy.evaluate_act("app.exe", "App", &snap_id, &del_bound, &ActionKind::Click, Some(&expected)).is_allowed());
+    assert!(!std_policy
+        .evaluate_act(
+            "app.exe",
+            "App",
+            &snap_id,
+            &del_bound,
+            &ActionKind::Click,
+            Some("wrong")
+        )
+        .is_allowed());
+    assert!(std_policy
+        .evaluate_act(
+            "app.exe",
+            "App",
+            &snap_id,
+            &del_bound,
+            &ActionKind::Click,
+            Some(&expected)
+        )
+        .is_allowed());
 }
 
 #[test]
@@ -890,13 +1257,13 @@ fn takeover_sliding_window_kill_switch_and_modifier_tracker() {
     let mut win = SlidingMouseWindow::new(250, 40);
     assert!(!win.record_relative(100, 15, 10)); // 25 <= 40
     assert!(!win.record_relative(400, 15, 10)); // 100ms aged out, sum=25 <= 40
-    assert!(win.record_relative(450, 10, 10));  // 25+20=45 > 40 -> trigger
+    assert!(win.record_relative(450, 10, 10)); // 25+20=45 > 40 -> trigger
 
     // Absolute pointer deltas
     let mut abs_win = SlidingMouseWindow::new(250, 40);
     assert!(!abs_win.record_absolute(0, 100, 100));
     assert!(!abs_win.record_absolute(10, 110, 110)); // +20
-    assert!(abs_win.record_absolute(20, 130, 120));  // +30 -> 50 > 40
+    assert!(abs_win.record_absolute(20, 130, 120)); // +30 -> 50 > 40
 
     // Injected Raw Input ignored; physical key/mouse triggers; VK_PAUSE & VK_CANCEL both trigger KillSwitch
     let mut core = TakeoverCore::new(250, 40);
@@ -904,17 +1271,35 @@ fn takeover_sliding_window_kill_switch_and_modifier_tracker() {
     assert!(core.on_raw_key(false, 0x41, false).is_none());
     assert!(!core.is_frozen());
 
-    assert_eq!(core.on_raw_key(true, VK_CONTROL, false), Some(TakeoverReason::PhysicalKeyboard));
-    assert_eq!(core.on_raw_key(true, VK_MENU, false), Some(TakeoverReason::PhysicalKeyboard));
-    assert_eq!(core.on_raw_key(true, VK_PAUSE, false), Some(TakeoverReason::KillSwitch));
+    assert_eq!(
+        core.on_raw_key(true, VK_CONTROL, false),
+        Some(TakeoverReason::PhysicalKeyboard)
+    );
+    assert_eq!(
+        core.on_raw_key(true, VK_MENU, false),
+        Some(TakeoverReason::PhysicalKeyboard)
+    );
+    assert_eq!(
+        core.on_raw_key(true, VK_PAUSE, false),
+        Some(TakeoverReason::KillSwitch)
+    );
     assert_eq!(core.reason, Some(TakeoverReason::KillSwitch));
     core.resume();
     assert!(!core.is_frozen());
 
     // Ctrl+Alt+Pause translated by Windows to VK_CANCEL (0x03)
-    assert_eq!(core.on_raw_key(true, VK_CONTROL, false), Some(TakeoverReason::PhysicalKeyboard));
-    assert_eq!(core.on_raw_key(true, VK_MENU, false), Some(TakeoverReason::PhysicalKeyboard));
-    assert_eq!(core.on_raw_key(true, VK_CANCEL, false), Some(TakeoverReason::KillSwitch));
+    assert_eq!(
+        core.on_raw_key(true, VK_CONTROL, false),
+        Some(TakeoverReason::PhysicalKeyboard)
+    );
+    assert_eq!(
+        core.on_raw_key(true, VK_MENU, false),
+        Some(TakeoverReason::PhysicalKeyboard)
+    );
+    assert_eq!(
+        core.on_raw_key(true, VK_CANCEL, false),
+        Some(TakeoverReason::KillSwitch)
+    );
     assert_eq!(core.reason, Some(TakeoverReason::KillSwitch));
 
     // ModifierTracker + RAII ScopedModifier
@@ -941,8 +1326,32 @@ fn identity_lru_3_hwnd_cache_and_invalidate_all() {
     let mut reg = RefRegistry::new();
     let mut refs = Vec::new();
     for hwnd in [0x101u64, 0x102, 0x103, 0x104] {
-        let mut root = raw_ctrl("window", &format!("Win{hwnd:x}"), "", vec![hwnd as i32, 1], true, Rect { left: 0, top: 0, right: 400, bottom: 300 });
-        root.children.push(raw_ctrl("button", "OK", "btnOk", vec![hwnd as i32, 2], true, Rect { left: 10, top: 10, right: 90, bottom: 40 }));
+        let mut root = raw_ctrl(
+            "window",
+            &format!("Win{hwnd:x}"),
+            "",
+            vec![hwnd as i32, 1],
+            true,
+            Rect {
+                left: 0,
+                top: 0,
+                right: 400,
+                bottom: 300,
+            },
+        );
+        root.children.push(raw_ctrl(
+            "button",
+            "OK",
+            "btnOk",
+            vec![hwnd as i32, 2],
+            true,
+            Rect {
+                left: 10,
+                top: 10,
+                right: 90,
+                bottom: 40,
+            },
+        ));
         let nodes = fold_and_assign_refs(&root, &mut reg);
         refs.push(nodes[1].ref_id.clone());
         reg.commit_snapshot(hwnd, nodes);
@@ -955,7 +1364,10 @@ fn identity_lru_3_hwnd_cache_and_invalidate_all() {
     assert!(reg.baseline_nodes(0x104).is_some());
 
     // Evicted 0x101 ref is tombstoned; 0x102..0x104 remain live
-    assert_eq!(reg.resolve(&refs[0]).unwrap_err().code, ErrorCode::RefTombstoned);
+    assert_eq!(
+        reg.resolve(&refs[0]).unwrap_err().code,
+        ErrorCode::RefTombstoned
+    );
     assert!(reg.resolve(&refs[1]).is_ok());
     assert!(reg.resolve(&refs[2]).is_ok());
     assert!(reg.resolve(&refs[3]).is_ok());
@@ -963,7 +1375,10 @@ fn identity_lru_3_hwnd_cache_and_invalidate_all() {
     reg.invalidate_all();
     assert_eq!(reg.live_count(), 0);
     assert_eq!(reg.cached_hwnd_count(), 0);
-    assert_eq!(reg.resolve(&refs[1]).unwrap_err().code, ErrorCode::RefTombstoned);
+    assert_eq!(
+        reg.resolve(&refs[1]).unwrap_err().code,
+        ErrorCode::RefTombstoned
+    );
 }
 
 #[test]
@@ -975,7 +1390,19 @@ fn semantic_diff_preserves_refs_and_auto_resets_above_60_percent() {
     let diff_cfg = DiffBudgetConfig::default();
     let obs_cfg = BudgetConfig::default();
 
-    let mut root1 = raw_ctrl("window", "Editor", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
+    let mut root1 = raw_ctrl(
+        "window",
+        "Editor",
+        "",
+        vec![1, 1],
+        true,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
+    );
     for i in 0..5 {
         root1.children.push(raw_ctrl(
             "button",
@@ -983,12 +1410,25 @@ fn semantic_diff_preserves_refs_and_auto_resets_above_60_percent() {
             &format!("btn{i}"),
             vec![1, i + 10],
             true,
-            Rect { left: 10, top: 20 + i * 40, right: 120, bottom: 50 + i * 40 },
+            Rect {
+                left: 10,
+                top: 20 + i * 40,
+                right: 120,
+                bottom: 50 + i * 40,
+            },
         ));
     }
 
     // First call with no baseline -> full_replaced
-    let (_, _, first) = compute_and_commit_diff(0x700, "win: Editor", &root1, &mut reg, &diff_cfg, &obs_cfg, &[]);
+    let (_, _, first) = compute_and_commit_diff(
+        0x700,
+        "win: Editor",
+        &root1,
+        &mut reg,
+        &diff_cfg,
+        &obs_cfg,
+        &[],
+    );
     assert_eq!(first.mode_used, "full_replaced");
     let orig_btn0_ref = first.committed_nodes[1].ref_id.clone();
     let orig_btn1_ref = first.committed_nodes[2].ref_id.clone();
@@ -996,7 +1436,15 @@ fn semantic_diff_preserves_refs_and_auto_resets_above_60_percent() {
     // Mutate only 1 out of 6 nodes (<60%): btn1 value/name changed -> diff mode preserves btn0 & btn1 ref_ids
     let mut root2 = root1.clone();
     root2.children[1].name = Evidence::Known("Item 1 Updated".into());
-    let (_, _, second) = compute_and_commit_diff(0x700, "win: Editor", &root2, &mut reg, &diff_cfg, &obs_cfg, &[]);
+    let (_, _, second) = compute_and_commit_diff(
+        0x700,
+        "win: Editor",
+        &root2,
+        &mut reg,
+        &diff_cfg,
+        &obs_cfg,
+        &[],
+    );
     assert_eq!(second.mode_used, "diff");
     assert_eq!(second.modified, 1);
     assert_eq!(second.unchanged, 5);
@@ -1015,19 +1463,66 @@ fn semantic_diff_preserves_refs_and_auto_resets_above_60_percent() {
         root3.children[i as usize].name = Evidence::Known(format!("Replaced {i}"));
         root3.children[i as usize].automation_id = Evidence::Known(format!("newBtn{i}"));
     }
-    let (_, _, third) = compute_and_commit_diff(0x700, "win: Editor", &root3, &mut reg, &diff_cfg, &obs_cfg, &[]);
+    let (_, _, third) = compute_and_commit_diff(
+        0x700,
+        "win: Editor",
+        &root3,
+        &mut reg,
+        &diff_cfg,
+        &obs_cfg,
+        &[],
+    );
     assert_eq!(third.mode_used, "full_replaced");
     assert!(third.change_ratio > 0.60);
-    assert_eq!(reg.resolve(&orig_btn0_ref).unwrap_err().code, ErrorCode::RefTombstoned);
+    assert_eq!(
+        reg.resolve(&orig_btn0_ref).unwrap_err().code,
+        ErrorCode::RefTombstoned
+    );
 }
 
 #[test]
 fn pack_compact_line_emits_value_and_toggle_state_within_budget() {
     let mut reg = RefRegistry::new();
-    let mut root = raw_ctrl("window", "Form", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
-    let mut edit = raw_ctrl("edit", "Email", "txtEmail", vec![1, 2], true, Rect { left: 10, top: 10, right: 200, bottom: 40 });
+    let mut root = raw_ctrl(
+        "window",
+        "Form",
+        "",
+        vec![1, 1],
+        true,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
+    );
+    let mut edit = raw_ctrl(
+        "edit",
+        "Email",
+        "txtEmail",
+        vec![1, 2],
+        true,
+        Rect {
+            left: 10,
+            top: 10,
+            right: 200,
+            bottom: 40,
+        },
+    );
     edit.value = Evidence::Known("user@example.com".into());
-    let mut chk = raw_ctrl("checkbox", "Accept", "chkAccept", vec![1, 3], true, Rect { left: 10, top: 50, right: 150, bottom: 80 });
+    let mut chk = raw_ctrl(
+        "checkbox",
+        "Accept",
+        "chkAccept",
+        vec![1, 3],
+        true,
+        Rect {
+            left: 10,
+            top: 50,
+            right: 150,
+            bottom: 80,
+        },
+    );
     chk.toggle_state = Evidence::Known("on".into());
     root.children.push(edit);
     root.children.push(chk);
@@ -1085,7 +1580,9 @@ fn journal_batch_replay_and_act_vs_batch_collision() {
         freeze_latency_ms: None,
         delta_compact: None,
     };
-    journal.record_batch("shared-key", &batch_hash, &breceipt).unwrap();
+    journal
+        .record_batch("shared-key", &batch_hash, &breceipt)
+        .unwrap();
 
     // Replaying batch succeeds
     match journal.check_batch("shared-key", &batch_hash).unwrap() {
@@ -1101,12 +1598,17 @@ fn journal_batch_replay_and_act_vs_batch_collision() {
 #[test]
 fn phase2_worker_and_daemon_protocol_roundtrip() {
     use wp_core::protocol::{
-        EffectWitness, SessionStatus, UiEventRecord, WaitCondition, WaitForRequest, WitnessConfidence,
+        EffectWitness, SessionStatus, UiEventRecord, WaitCondition, WaitForRequest,
+        WitnessConfidence,
     };
 
     let watch = WorkerRequest::WatchWindow { hwnd: 0x999 };
-    let back_watch: WorkerRequest = serde_json::from_str(&serde_json::to_string(&watch).unwrap()).unwrap();
-    assert!(matches!(back_watch, WorkerRequest::WatchWindow { hwnd: 0x999 }));
+    let back_watch: WorkerRequest =
+        serde_json::from_str(&serde_json::to_string(&watch).unwrap()).unwrap();
+    assert!(matches!(
+        back_watch,
+        WorkerRequest::WatchWindow { hwnd: 0x999 }
+    ));
 
     let ev_resp = WorkerResponse::Events {
         events: vec![UiEventRecord {
@@ -1121,15 +1623,20 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         last_location_change_ms: Some(120),
         aborted_by_takeover: false,
     };
-    let back_ev: WorkerResponse = serde_json::from_str(&serde_json::to_string(&ev_resp).unwrap()).unwrap();
-    assert!(matches!(back_ev, WorkerResponse::Events { latest_seq: 1, .. }));
+    let back_ev: WorkerResponse =
+        serde_json::from_str(&serde_json::to_string(&ev_resp).unwrap()).unwrap();
+    assert!(matches!(
+        back_ev,
+        WorkerResponse::Events { latest_seq: 1, .. }
+    ));
 
     let wait_req = DaemonRequest::WaitFor(WaitForRequest {
         target: Some(WindowTarget::Hwnd(0x999)),
         condition: WaitCondition::UiIdle { quiet_ms: 200 },
         timeout_ms: Some(1500),
     });
-    let back_wait: DaemonRequest = serde_json::from_str(&serde_json::to_string(&wait_req).unwrap()).unwrap();
+    let back_wait: DaemonRequest =
+        serde_json::from_str(&serde_json::to_string(&wait_req).unwrap()).unwrap();
     assert!(matches!(back_wait, DaemonRequest::WaitFor(_)));
 
     let status = SessionStatus {
@@ -1154,7 +1661,8 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         hud_enabled: false,
         journal_path: None,
     };
-    let back_st: SessionStatus = serde_json::from_str(&serde_json::to_string(&status).unwrap()).unwrap();
+    let back_st: SessionStatus =
+        serde_json::from_str(&serde_json::to_string(&status).unwrap()).unwrap();
     assert_eq!(back_st.policy_profile, "standard");
 
     let witness = EffectWitness {
@@ -1163,7 +1671,8 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         signals: vec!["value_readback".into()],
         settle_elapsed_ms: 42,
     };
-    let back_w: EffectWitness = serde_json::from_str(&serde_json::to_string(&witness).unwrap()).unwrap();
+    let back_w: EffectWitness =
+        serde_json::from_str(&serde_json::to_string(&witness).unwrap()).unwrap();
     assert_eq!(back_w, witness);
 }
 
@@ -1179,7 +1688,19 @@ fn semantic_diff_auto_resets_when_diff_budget_exceeded() {
     };
     let obs_cfg = BudgetConfig::default();
 
-    let mut root1 = raw_ctrl("window", "Editor", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
+    let mut root1 = raw_ctrl(
+        "window",
+        "Editor",
+        "",
+        vec![1, 1],
+        true,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
+    );
     for i in 0..10 {
         root1.children.push(raw_ctrl(
             "button",
@@ -1187,10 +1708,23 @@ fn semantic_diff_auto_resets_when_diff_budget_exceeded() {
             &format!("btn_{i}"),
             vec![1, i + 10],
             true,
-            Rect { left: 10, top: 20 + i * 35, right: 200, bottom: 50 + i * 35 },
+            Rect {
+                left: 10,
+                top: 20 + i * 35,
+                right: 200,
+                bottom: 50 + i * 35,
+            },
         ));
     }
-    let (_, _, first) = compute_and_commit_diff(0x800, "win: Editor", &root1, &mut reg, &tight_diff, &obs_cfg, &[]);
+    let (_, _, first) = compute_and_commit_diff(
+        0x800,
+        "win: Editor",
+        &root1,
+        &mut reg,
+        &tight_diff,
+        &obs_cfg,
+        &[],
+    );
     assert_eq!(first.mode_used, "full_replaced");
 
     // Modify 3 out of 11 nodes (<60%), but formatted diff exceeds tight_diff.max_bytes (120B) -> full_replaced
@@ -1198,7 +1732,15 @@ fn semantic_diff_auto_resets_when_diff_budget_exceeded() {
     for i in 0..3 {
         root2.children[i].name = Evidence::Known(format!("UpdatedButtonLongName_{i}_Extra"));
     }
-    let (_, _, second) = compute_and_commit_diff(0x800, "win: Editor", &root2, &mut reg, &tight_diff, &obs_cfg, &[]);
+    let (_, _, second) = compute_and_commit_diff(
+        0x800,
+        "win: Editor",
+        &root2,
+        &mut reg,
+        &tight_diff,
+        &obs_cfg,
+        &[],
+    );
     assert_eq!(second.mode_used, "full_replaced");
     assert!(second.change_ratio <= 0.60);
     assert!(second.bytes_used <= obs_cfg.max_bytes);
@@ -1229,10 +1771,22 @@ fn journal_request_hash_covers_phase2_fields_and_reverse_collision() {
     with_force.force_pointer = true;
 
     let h_base = IdempotencyJournal::compute_request_hash(&base);
-    assert_ne!(h_base, IdempotencyJournal::compute_request_hash(&with_expect));
-    assert_ne!(h_base, IdempotencyJournal::compute_request_hash(&with_settle));
-    assert_ne!(h_base, IdempotencyJournal::compute_request_hash(&with_consent));
-    assert_ne!(h_base, IdempotencyJournal::compute_request_hash(&with_force));
+    assert_ne!(
+        h_base,
+        IdempotencyJournal::compute_request_hash(&with_expect)
+    );
+    assert_ne!(
+        h_base,
+        IdempotencyJournal::compute_request_hash(&with_settle)
+    );
+    assert_ne!(
+        h_base,
+        IdempotencyJournal::compute_request_hash(&with_consent)
+    );
+    assert_ne!(
+        h_base,
+        IdempotencyJournal::compute_request_hash(&with_force)
+    );
 
     // Record act first, then check_batch with same key -> IdempotencyKeyConflict
     let journal = IdempotencyJournal::open_in_memory().unwrap();
@@ -1256,7 +1810,9 @@ fn journal_request_hash_covers_phase2_fields_and_reverse_collision() {
     let bhash = IdempotencyJournal::compute_batch_hash(&batch);
     let err = match journal.check_batch("k", &bhash) {
         Err(e) => e,
-        Ok(BatchJournalCheck::Proceed | BatchJournalCheck::Replay(_)) => panic!("expected conflict"),
+        Ok(BatchJournalCheck::Proceed | BatchJournalCheck::Replay(_)) => {
+            panic!("expected conflict")
+        }
     };
     assert_eq!(err.code, ErrorCode::IdempotencyKeyConflict);
 }
@@ -1306,7 +1862,13 @@ fn phase3_error_dispositions_and_protocol_frames_roundtrip() {
     };
     let fjson = serde_json::to_string(&frame).unwrap();
     let fback: WorkerFrame = serde_json::from_str(&fjson).unwrap();
-    assert!(matches!(fback, WorkerFrame::Request { id: 7, req: WorkerRequest::Ping }));
+    assert!(matches!(
+        fback,
+        WorkerFrame::Request {
+            id: 7,
+            req: WorkerRequest::Ping
+        }
+    ));
 
     let takeover_frame = WorkerFrame::SetTakeover { frozen: true };
     let tback: WorkerFrame =
@@ -1488,7 +2050,9 @@ fn visual_capture_store_enforces_one_use_ttl_hwnd_and_dhash() {
 
 #[test]
 fn visual_circuit_breaker_trips_at_3_image_calls_and_resets_on_effect() {
-    use wp_core::visual::{nms_dedup, resize_dims_max_edge, CandidateBox, VisualCircuitBreaker, VisualStage};
+    use wp_core::visual::{
+        nms_dedup, resize_dims_max_edge, CandidateBox, VisualCircuitBreaker, VisualStage,
+    };
 
     let mut cb = VisualCircuitBreaker::new(3);
     // V1Ocr (0 image tokens) never trips the image circuit breaker
@@ -1516,19 +2080,34 @@ fn visual_circuit_breaker_trips_at_3_image_calls_and_resets_on_effect() {
     // NMS dedup merges overlapping boxes and caps at max_marks
     let cands = vec![
         CandidateBox {
-            rect: Rect { left: 10, top: 10, right: 110, bottom: 50 },
+            rect: Rect {
+                left: 10,
+                top: 10,
+                right: 110,
+                bottom: 50,
+            },
             text: "A".into(),
             source: "ocr".into(),
             score: 0.9,
         },
         CandidateBox {
-            rect: Rect { left: 12, top: 12, right: 112, bottom: 52 },
+            rect: Rect {
+                left: 12,
+                top: 12,
+                right: 112,
+                bottom: 52,
+            },
             text: "".into(),
             source: "cv".into(),
             score: 0.5,
         },
         CandidateBox {
-            rect: Rect { left: 200, top: 10, right: 300, bottom: 50 },
+            rect: Rect {
+                left: 200,
+                top: 10,
+                right: 300,
+                bottom: 50,
+            },
             text: "B".into(),
             source: "uia".into(),
             score: 0.8,
@@ -1579,15 +2158,24 @@ fn visual_act_hash_ignores_key_and_consent_and_conflicts_on_diff_payload() {
     diff_action.action = ActionKind::SetValue {
         text: "hello".into(),
     };
-    assert_ne!(h_base, IdempotencyJournal::compute_visual_act_hash(&diff_action));
+    assert_ne!(
+        h_base,
+        IdempotencyJournal::compute_visual_act_hash(&diff_action)
+    );
 
     let mut diff_settle = base.clone();
     diff_settle.settle_ms = Some(500);
-    assert_ne!(h_base, IdempotencyJournal::compute_visual_act_hash(&diff_settle));
+    assert_ne!(
+        h_base,
+        IdempotencyJournal::compute_visual_act_hash(&diff_settle)
+    );
 
     let mut diff_expect = base.clone();
     diff_expect.expect = None;
-    assert_ne!(h_base, IdempotencyJournal::compute_visual_act_hash(&diff_expect));
+    assert_ne!(
+        h_base,
+        IdempotencyJournal::compute_visual_act_hash(&diff_expect)
+    );
 
     // Journal replay & conflict check
     let journal = IdempotencyJournal::open_in_memory().unwrap();
@@ -1682,19 +2270,59 @@ fn visual_dpi_scaling_intersection_and_shift_helpers() {
     );
 
     // rects_intersect
-    let a = Rect { left: 10, top: 10, right: 50, bottom: 50 };
-    let b = Rect { left: 40, top: 40, right: 80, bottom: 80 };
-    let touching = Rect { left: 50, top: 10, right: 90, bottom: 50 };
-    let disjoint = Rect { left: 100, top: 100, right: 140, bottom: 140 };
+    let a = Rect {
+        left: 10,
+        top: 10,
+        right: 50,
+        bottom: 50,
+    };
+    let b = Rect {
+        left: 40,
+        top: 40,
+        right: 80,
+        bottom: 80,
+    };
+    let touching = Rect {
+        left: 50,
+        top: 10,
+        right: 90,
+        bottom: 50,
+    };
+    let disjoint = Rect {
+        left: 100,
+        top: 100,
+        right: 140,
+        bottom: 140,
+    };
     assert!(rects_intersect(a, b));
     assert!(!rects_intersect(a, touching));
     assert!(!rects_intersect(a, disjoint));
 
     // win_rect_shifted
-    let w0 = Rect { left: 100, top: 100, right: 500, bottom: 400 };
-    let w_within = Rect { left: 102, top: 99, right: 501, bottom: 398 };
-    let w_shifted_left = Rect { left: 103, top: 100, right: 500, bottom: 400 };
-    let w_resized = Rect { left: 100, top: 100, right: 503, bottom: 400 };
+    let w0 = Rect {
+        left: 100,
+        top: 100,
+        right: 500,
+        bottom: 400,
+    };
+    let w_within = Rect {
+        left: 102,
+        top: 99,
+        right: 501,
+        bottom: 398,
+    };
+    let w_shifted_left = Rect {
+        left: 103,
+        top: 100,
+        right: 500,
+        bottom: 400,
+    };
+    let w_resized = Rect {
+        left: 100,
+        top: 100,
+        right: 503,
+        bottom: 400,
+    };
     assert!(!win_rect_shifted(w0, w_within, 2));
     assert!(win_rect_shifted(w0, w_shifted_left, 2));
     assert!(win_rect_shifted(w0, w_resized, 2));
@@ -1763,7 +2391,12 @@ fn visual_protocol_win_rect_fields_are_backward_compatible() {
     assert!(!reserialized_act.contains("expected_win_rect"));
 
     // Populated win_rect / expected_win_rect round-trip
-    let win = Rect { left: 10, top: 20, right: 810, bottom: 620 };
+    let win = Rect {
+        left: 10,
+        top: 20,
+        right: 810,
+        bottom: 620,
+    };
     let cap = VisualCaptureData {
         hwnd: 0x100,
         stage: VisualStage::V2Som,
@@ -1782,7 +2415,12 @@ fn visual_protocol_win_rect_fields_are_backward_compatible() {
 
     let act = VisualActionRequest {
         hwnd: 0x100,
-        rect: Rect { left: 20, top: 30, right: 80, bottom: 60 },
+        rect: Rect {
+            left: 20,
+            top: 30,
+            right: 80,
+            bottom: 60,
+        },
         expected_win_rect: Some(win),
         expected_dhash: 99,
         max_dhash_distance: 4,
@@ -2052,7 +2690,10 @@ fn policy_channel_sys_clipboard_and_read_only_ops() {
     }
 
     let clip_req = ChannelRequest::Sys(SysOp::GetClipboardText);
-    assert_eq!(PolicyEngine::expected_channel_consent_scope(&clip_req), None);
+    assert_eq!(
+        PolicyEngine::expected_channel_consent_scope(&clip_req),
+        None
+    );
 
     // Denied by default in Standard and Readonly
     for profile in [PolicyProfile::Standard, PolicyProfile::Readonly] {
@@ -2127,7 +2768,10 @@ fn policy_channel_sys_path_boundaries_and_bypass_guards() {
     let mut vm_cfg = RuntimeConfig::default();
     vm_cfg.profile = PolicyProfile::VmSandbox;
     assert!(PolicyEngine::from_config(&vm_cfg)
-        .evaluate_channel_op(&stat(outside.join("secret.txt").to_string_lossy().into()), None)
+        .evaluate_channel_op(
+            &stat(outside.join("secret.txt").to_string_lossy().into()),
+            None
+        )
         .is_allowed());
 
     // 2. Configure allowed_read_roots + custom pattern (must still enforce built-ins!)
@@ -2137,15 +2781,18 @@ fn policy_channel_sys_path_boundaries_and_bypass_guards() {
     let pe = PolicyEngine::from_config(&cfg);
 
     // Allowed regular file & missing FileStat inside allowed root (case-insensitive on Windows)
-    assert!(pe.evaluate_channel_op(&tail(ok_file.to_string_lossy().into()), None).is_allowed());
-    assert!(pe.evaluate_channel_op(
-        &stat(ok_file.to_string_lossy().to_uppercase()),
-        None
-    ).is_allowed());
-    assert!(pe.evaluate_channel_op(
-        &stat(allowed.join("new_dir/missing.txt").to_string_lossy().into()),
-        None
-    ).is_allowed());
+    assert!(pe
+        .evaluate_channel_op(&tail(ok_file.to_string_lossy().into()), None)
+        .is_allowed());
+    assert!(pe
+        .evaluate_channel_op(&stat(ok_file.to_string_lossy().to_uppercase()), None)
+        .is_allowed());
+    assert!(pe
+        .evaluate_channel_op(
+            &stat(allowed.join("new_dir/missing.txt").to_string_lossy().into()),
+            None
+        )
+        .is_allowed());
 
     // Empty / whitespace -> InvalidRequest
     assert!(matches!(
@@ -2174,12 +2821,18 @@ fn policy_channel_sys_path_boundaries_and_bypass_guards() {
         format!("{}\\.env.", allowed.display()),
         allowed.join("NTUSER.DAT").to_string_lossy().into_owned(),
         format!("{}\\ntuser.dat ", allowed.display()),
-        allowed.join("Windows/System32/config/SAM").to_string_lossy().into_owned(),
+        allowed
+            .join("Windows/System32/config/SAM")
+            .to_string_lossy()
+            .into_owned(),
         allowed
             .join("AppData/Local/Google/Chrome/User Data/Default/Cookies")
             .to_string_lossy()
             .into_owned(),
-        allowed.join("sub/custom_blocked.txt").to_string_lossy().into_owned(),
+        allowed
+            .join("sub/custom_blocked.txt")
+            .to_string_lossy()
+            .into_owned(),
     ];
     for p in denied_paths {
         assert!(
@@ -2275,11 +2928,17 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
 
     let cell_scope = PolicyEngine::expected_channel_consent_scope(&ops[1].0).unwrap();
     assert!(cell_scope.starts_with("channel:excel:write_cell:active:B2:"));
-    assert_eq!(cell_scope.len(), "channel:excel:write_cell:active:B2:".len() + 64);
+    assert_eq!(
+        cell_scope.len(),
+        "channel:excel:write_cell:active:B2:".len() + 64
+    );
 
     let range_scope = PolicyEngine::expected_channel_consent_scope(&ops[2].0).unwrap();
     assert!(range_scope.starts_with("channel:excel:write_range:Sales:A1:B2:"));
-    assert_eq!(range_scope.len(), "channel:excel:write_range:Sales:A1:B2:".len() + 64);
+    assert_eq!(
+        range_scope.len(),
+        "channel:excel:write_range:Sales:A1:B2:".len() + 64
+    );
 
     assert_eq!(
         PolicyEngine::expected_channel_consent_scope(&ops[3].0).as_deref(),
@@ -2288,7 +2947,10 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
 
     let cdp_set_scope = PolicyEngine::expected_channel_consent_scope(&ops[4].0).unwrap();
     assert!(cdp_set_scope.starts_with("channel:cdp:set_value_selector:9333:t2:#pwd:"));
-    assert_eq!(cdp_set_scope.len(), "channel:cdp:set_value_selector:9333:t2:#pwd:".len() + 64);
+    assert_eq!(
+        cdp_set_scope.len(),
+        "channel:cdp:set_value_selector:9333:t2:#pwd:".len() + 64
+    );
 
     // Changing only the payload must produce a different consent_token for all value-carrying ops
     let mut changed_cell = ops[1].0.clone();
@@ -2395,12 +3057,63 @@ fn window_foreground_compat_and_role_summary_helpers() {
     assert_eq!(serde_json::to_string(&fg).unwrap(), r#""foreground""#);
 
     let mut reg = RefRegistry::new();
-    let mut root = raw_ctrl("window", "App", "", vec![1, 1], true, Rect { left: 0, top: 0, right: 800, bottom: 600 });
-    root.children.push(raw_ctrl("document", "Input", "", vec![1, 2], true, Rect { left: 0, top: 0, right: 100, bottom: 30 }));
-    root.children.push(raw_ctrl("button", "Send", "", vec![1, 3], true, Rect { left: 100, top: 0, right: 160, bottom: 30 }));
-    root.children.push(raw_ctrl("button", "Attach", "", vec![1, 4], true, Rect { left: 160, top: 0, right: 220, bottom: 30 }));
+    let mut root = raw_ctrl(
+        "window",
+        "App",
+        "",
+        vec![1, 1],
+        true,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
+    );
+    root.children.push(raw_ctrl(
+        "document",
+        "Input",
+        "",
+        vec![1, 2],
+        true,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 30,
+        },
+    ));
+    root.children.push(raw_ctrl(
+        "button",
+        "Send",
+        "",
+        vec![1, 3],
+        true,
+        Rect {
+            left: 100,
+            top: 0,
+            right: 160,
+            bottom: 30,
+        },
+    ));
+    root.children.push(raw_ctrl(
+        "button",
+        "Attach",
+        "",
+        vec![1, 4],
+        true,
+        Rect {
+            left: 160,
+            top: 0,
+            right: 220,
+            bottom: 30,
+        },
+    ));
     let nodes = fold_and_assign_refs(&root, &mut reg);
-    assert_eq!(summarize_snapshot_roles(&nodes, 3), "button:2, document:1, window:1");
+    assert_eq!(
+        summarize_snapshot_roles(&nodes, 3),
+        "button:2, document:1, window:1"
+    );
     let matched = filter_nodes(
         &nodes,
         &QueryFilter {
@@ -2426,21 +3139,31 @@ fn journal_diagnostics_error_context_and_quarantine() {
     // 1. Directory passed as journal path fails with stage/path context.
     let dir_as_db = base.join("dir_db");
     std::fs::create_dir_all(&dir_as_db).unwrap();
-    let err = IdempotencyJournal::open(&dir_as_db).err().expect("dir must fail");
+    let err = IdempotencyJournal::open(&dir_as_db)
+        .err()
+        .expect("dir must fail");
     assert!(err.message.contains("stage=create_dir"));
     assert!(err.message.contains("dir_db"));
     assert!(err.details.as_deref().unwrap_or("").contains("sidecars=["));
     let ddiag = diagnose_journal(&dir_as_db, true);
     assert!(!ddiag.ok);
-    assert!(ddiag.checks.iter().any(|c| c.name == "journal_files" && c.status == "fail"));
+    assert!(ddiag
+        .checks
+        .iter()
+        .any(|c| c.name == "journal_files" && c.status == "fail"));
 
     // 2. Corrupt header detected by diagnose_journal and open error includes sqlite code.
     let corrupt_db = base.join("corrupt.db");
     std::fs::write(&corrupt_db, b"NOT_A_VALID_SQLITE_HEADER_123456").unwrap();
     let cdiag = diagnose_journal(&corrupt_db, false);
     assert!(!cdiag.ok);
-    assert!(cdiag.checks.iter().any(|c| c.name == "sqlite_header" && c.status == "fail"));
-    let cerr = IdempotencyJournal::open(&corrupt_db).err().expect("corrupt db must fail");
+    assert!(cdiag
+        .checks
+        .iter()
+        .any(|c| c.name == "sqlite_header" && c.status == "fail"));
+    let cerr = IdempotencyJournal::open(&corrupt_db)
+        .err()
+        .expect("corrupt db must fail");
     assert!(cerr.message.contains("sqlite_code="));
     assert!(cerr.message.contains("corrupt.db"));
 
@@ -2456,17 +3179,32 @@ fn journal_diagnostics_error_context_and_quarantine() {
     assert_eq!(qrep.moved_files.len(), 3);
     assert!(!q_db.exists() && !q_wal.exists() && !q_shm.exists());
     let bdir = std::path::PathBuf::from(qrep.backup_dir.unwrap());
-    assert_eq!(std::fs::read(bdir.join("quarantine.db")).unwrap(), b"DB_BYTES_1234567");
-    assert_eq!(std::fs::read(bdir.join("quarantine.db-wal")).unwrap(), b"WAL_BYTES");
-    assert_eq!(std::fs::read(bdir.join("quarantine.db-shm")).unwrap(), b"SHM_BYTES");
+    assert_eq!(
+        std::fs::read(bdir.join("quarantine.db")).unwrap(),
+        b"DB_BYTES_1234567"
+    );
+    assert_eq!(
+        std::fs::read(bdir.join("quarantine.db-wal")).unwrap(),
+        b"WAL_BYTES"
+    );
+    assert_eq!(
+        std::fs::read(bdir.join("quarantine.db-shm")).unwrap(),
+        b"SHM_BYTES"
+    );
 
     let fresh = IdempotencyJournal::open(&q_db).unwrap();
     assert_eq!(fresh.count(), 0);
     drop(fresh);
     let hdiag = diagnose_journal(&q_db, true);
     assert!(hdiag.ok);
-    assert!(hdiag.checks.iter().any(|c| c.name == "wal_mode_probe" && c.status == "ok"));
-    assert!(hdiag.checks.iter().any(|c| c.name == "sqlite_quick_check" && c.status == "ok"));
+    assert!(hdiag
+        .checks
+        .iter()
+        .any(|c| c.name == "wal_mode_probe" && c.status == "ok"));
+    assert!(hdiag
+        .checks
+        .iter()
+        .any(|c| c.name == "sqlite_quick_check" && c.status == "ok"));
 
     let _ = std::fs::remove_dir_all(&base);
 }
@@ -2507,8 +3245,16 @@ fn journal_same_path_noop_and_locked_quarantine() {
     let err = quarantine_journal(&p_direct)
         .err()
         .expect("locked file must refuse quarantine");
-    assert!(err.message.contains("JOURNAL_IN_USE"), "got: {}", err.message);
-    assert!(err.message.contains("os_error=Some(32)"), "got: {}", err.message);
+    assert!(
+        err.message.contains("JOURNAL_IN_USE"),
+        "got: {}",
+        err.message
+    );
+    assert!(
+        err.message.contains("os_error=Some(32)"),
+        "got: {}",
+        err.message
+    );
     assert!(
         err.details
             .as_deref()
@@ -2520,9 +3266,16 @@ fn journal_same_path_noop_and_locked_quarantine() {
     let backups: Vec<_> = std::fs::read_dir(&base)
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().starts_with("journal-backup-"))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("journal-backup-")
+        })
         .collect();
-    assert!(backups.is_empty(), "empty backup dir should be cleaned up: {backups:?}");
+    assert!(
+        backups.is_empty(),
+        "empty backup dir should be cleaned up: {backups:?}"
+    );
     drop(_exclusive);
 
     let _ = std::fs::remove_dir_all(&base);

@@ -612,17 +612,16 @@ impl RuntimeConfig {
                 ("worker", "isolated_worker") => self.worker.isolated_worker = val.as_bool(&key)?,
                 ("worker", "max_restarts") => self.worker.max_restarts = val.as_u64(&key)?,
                 ("worker", "ping_timeout_ms") => self.worker.ping_timeout_ms = val.as_u64(&key)?,
-                ("flight_recorder", "enabled") => self.flight_recorder.enabled = val.as_bool(&key)?,
+                ("flight_recorder", "enabled") => {
+                    self.flight_recorder.enabled = val.as_bool(&key)?
+                }
                 ("flight_recorder", "max_events") => {
                     self.flight_recorder.max_events = val.as_usize(&key)?
                 }
                 ("flight_recorder", "output_dir") => {
                     let s = val.as_str(&key)?;
-                    self.flight_recorder.output_dir = if s.trim().is_empty() {
-                        None
-                    } else {
-                        Some(s)
-                    };
+                    self.flight_recorder.output_dir =
+                        if s.trim().is_empty() { None } else { Some(s) };
                 }
                 _ => {}
             }
@@ -727,7 +726,8 @@ impl RuntimeConfig {
     /// Search `./config/`, `<exe_dir>/config/`, `../config/`, and `../../config/`,
     /// falling back cleanly to compiled defaults if absent.
     pub fn load_default() -> Self {
-        let mut candidates: Vec<PathBuf> = vec![PathBuf::from("config"), PathBuf::from("../config")];
+        let mut candidates: Vec<PathBuf> =
+            vec![PathBuf::from("config"), PathBuf::from("../config")];
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
                 candidates.push(exe_dir.join("config"));

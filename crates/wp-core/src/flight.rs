@@ -104,7 +104,11 @@ pub struct FlightConfig {
 
 impl Default for FlightConfig {
     fn default() -> Self {
-        Self { enabled: false, max_events: 256, output_dir: None }
+        Self {
+            enabled: false,
+            max_events: 256,
+            output_dir: None,
+        }
     }
 }
 
@@ -190,10 +194,20 @@ pub fn sanitize_json_value(val: &mut Value) {
 fn sanitize_filename_tag(raw: &str) -> String {
     let clean: String = raw
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let trimmed = clean.trim_matches('_');
-    if trimmed.is_empty() { "event".to_string() } else { trimmed.chars().take(48).collect() }
+    if trimmed.is_empty() {
+        "event".to_string()
+    } else {
+        trimmed.chars().take(48).collect()
+    }
 }
 
 /// Bounded in-memory ring buffer + post-redaction PKZIP exporter (`enabled = false` by default).
@@ -231,10 +245,18 @@ impl FlightRecorder {
         }
     }
 
-    pub fn is_enabled(&self) -> bool { self.enabled }
-    pub fn set_enabled(&mut self, enabled: bool) { self.enabled = enabled; }
-    pub fn auto_export_dir(&self) -> Option<&Path> { self.output_dir.as_deref() }
-    pub fn events_count(&self) -> usize { self.events.len() }
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+    pub fn auto_export_dir(&self) -> Option<&Path> {
+        self.output_dir.as_deref()
+    }
+    pub fn events_count(&self) -> usize {
+        self.events.len()
+    }
 
     pub fn clear(&mut self) {
         self.events.clear();
@@ -261,9 +283,17 @@ impl FlightRecorder {
         }
     }
 
-    pub fn build_auto_export_path(&self, ts_ms: u64, seq: u64, code_or_op: &str) -> Option<PathBuf> {
+    pub fn build_auto_export_path(
+        &self,
+        ts_ms: u64,
+        seq: u64,
+        code_or_op: &str,
+    ) -> Option<PathBuf> {
         let dir = self.output_dir.as_ref()?;
-        Some(dir.join(format!("{ts_ms}_{seq:06}_{}.zip", sanitize_filename_tag(code_or_op))))
+        Some(dir.join(format!(
+            "{ts_ms}_{seq:06}_{}.zip",
+            sanitize_filename_tag(code_or_op)
+        )))
     }
 
     /// Record a `(raw_tree, compact_text)` pair after 3-layer redaction (no-op when disabled).
@@ -321,7 +351,11 @@ impl FlightRecorder {
     }
 
     /// Export redacted `manifest.json`, `env.json`, `trace.jsonl`, and `tree_pair.json` to a zip file.
-    pub fn export_zip(&self, dest_path: &Path, env_meta: &FlightEnvMeta) -> Result<FlightRecordReceipt, WpError> {
+    pub fn export_zip(
+        &self,
+        dest_path: &Path,
+        env_meta: &FlightEnvMeta,
+    ) -> Result<FlightRecordReceipt, WpError> {
         let taxonomy_counts = self.taxonomy_counts();
         let manifest = FlightManifest {
             version: "1.0.0".to_string(),
@@ -329,8 +363,12 @@ impl FlightRecorder {
             taxonomy_counts: taxonomy_counts.clone(),
             redacted: true,
         };
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
-            .map_err(|e| WpError::new(ErrorCode::InternalError, format!("serialize manifest.json failed: {e}")))?;
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("serialize manifest.json failed: {e}"),
+            )
+        })?;
 
         let safe_env = FlightEnvMeta {
             version: scrub_secrets(&strip_invisible_chars(&env_meta.version)),
@@ -341,18 +379,30 @@ impl FlightRecorder {
             worker_pid: env_meta.worker_pid,
             dpi_awareness: scrub_secrets(&strip_invisible_chars(&env_meta.dpi_awareness)),
         };
-        let env_bytes = serde_json::to_vec_pretty(&safe_env)
-            .map_err(|e| WpError::new(ErrorCode::InternalError, format!("serialize env.json failed: {e}")))?;
+        let env_bytes = serde_json::to_vec_pretty(&safe_env).map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("serialize env.json failed: {e}"),
+            )
+        })?;
 
         let mut trace_jsonl = String::new();
         for ev in &self.events {
-            let line = serde_json::to_string(ev)
-                .map_err(|e| WpError::new(ErrorCode::InternalError, format!("serialize trace.jsonl event failed: {e}")))?;
+            let line = serde_json::to_string(ev).map_err(|e| {
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("serialize trace.jsonl event failed: {e}"),
+                )
+            })?;
             trace_jsonl.push_str(&line);
             trace_jsonl.push('\n');
         }
-        let tree_pair_bytes = serde_json::to_vec_pretty(&self.last_tree_pair)
-            .map_err(|e| WpError::new(ErrorCode::InternalError, format!("serialize tree_pair.json failed: {e}")))?;
+        let tree_pair_bytes = serde_json::to_vec_pretty(&self.last_tree_pair).map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("serialize tree_pair.json failed: {e}"),
+            )
+        })?;
 
         let zip_bytes = build_stored_zip(&[
             ("manifest.json", &manifest_bytes),
@@ -362,11 +412,18 @@ impl FlightRecorder {
         ])?;
 
         if let Some(parent) = dest_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| WpError::new(ErrorCode::InternalError, format!("create flight export dir failed: {e}")))?;
+            std::fs::create_dir_all(parent).map_err(|e| {
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("create flight export dir failed: {e}"),
+                )
+            })?;
         }
         std::fs::write(dest_path, &zip_bytes).map_err(|e| {
-            WpError::new(ErrorCode::InternalError, format!("write flight zip '{}' failed: {e}", dest_path.display()))
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("write flight zip '{}' failed: {e}", dest_path.display()),
+            )
         })?;
 
         Ok(FlightRecordReceipt {

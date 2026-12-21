@@ -280,10 +280,7 @@ fn build_journal_error(
     if let Some(os) = os_error {
         parts.push(format!("os_error={os}"));
     }
-    let msg = format!(
-        "SQLite journal failed ({}): {err_msg}",
-        parts.join(" ")
-    );
+    let msg = format!("SQLite journal failed ({}): {err_msg}", parts.join(" "));
     let mut err = WpError::new(ErrorCode::InternalError, msg);
     if let Some(p) = path {
         let sidecars = format_sidecars_summary(&describe_journal_files(p));
@@ -387,7 +384,11 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
         }
         checks.push(DiagnosticCheck::warn(
             "parent_dir",
-            format!("parent directory '{}' does not exist yet (nearest ancestor: '{}')", abs_display(parent), abs_display(anc)),
+            format!(
+                "parent directory '{}' does not exist yet (nearest ancestor: '{}')",
+                abs_display(parent),
+                abs_display(anc)
+            ),
             "daemon will create it on first start if permissions allow",
         ));
     } else if !parent.is_dir() {
@@ -397,7 +398,11 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
             "choose a valid directory or pass --journal <PATH>",
         ));
     } else if run_write_probe {
-        let probe_path = parent.join(format!(".wp-write-probe-{}-{}", std::process::id(), now_nanos_u128()));
+        let probe_path = parent.join(format!(
+            ".wp-write-probe-{}-{}",
+            std::process::id(),
+            now_nanos_u128()
+        ));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -414,7 +419,11 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
             Err(e) => {
                 checks.push(DiagnosticCheck::fail(
                     "parent_dir",
-                    format!("directory '{}' is not writable (os_error={:?}): {e}", abs_display(parent), e.raw_os_error()),
+                    format!(
+                        "directory '{}' is not writable (os_error={:?}): {e}",
+                        abs_display(parent),
+                        e.raw_os_error()
+                    ),
                     "check folder ACL/read-only/AV controls or pass --journal <PATH>",
                 ));
             }
@@ -456,7 +465,10 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
     } else {
         checks.push(DiagnosticCheck::ok(
             "journal_files",
-            format!("no existing journal yet ({})", format_sidecars_summary(&files)),
+            format!(
+                "no existing journal yet ({})",
+                format_sidecars_summary(&files)
+            ),
         ));
     }
 
@@ -483,7 +495,10 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
                     match f.read_exact(&mut hdr) {
                         Ok(()) if &hdr == SQLITE_HEADER_MAGIC => {
                             header_valid = true;
-                            checks.push(DiagnosticCheck::ok("sqlite_header", "valid SQLite 3 header"));
+                            checks.push(DiagnosticCheck::ok(
+                                "sqlite_header",
+                                "valid SQLite 3 header",
+                            ));
                         }
                         Ok(()) => {
                             checks.push(DiagnosticCheck::fail(
@@ -495,7 +510,10 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
                         Err(e) => {
                             checks.push(DiagnosticCheck::fail(
                                 "sqlite_header",
-                                format!("failed reading header (os_error={:?}): {e}", e.raw_os_error()),
+                                format!(
+                                    "failed reading header (os_error={:?}): {e}",
+                                    e.raw_os_error()
+                                ),
                                 "check file lock, AV, or disk/filter driver errors",
                             ));
                         }
@@ -504,7 +522,10 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
                 Err(e) => {
                     checks.push(DiagnosticCheck::fail(
                         "sqlite_header",
-                        format!("failed opening file for header check (os_error={:?}): {e}", e.raw_os_error()),
+                        format!(
+                            "failed opening file for header check (os_error={:?}): {e}",
+                            e.raw_os_error()
+                        ),
                         "check ACL, exclusive lock, or AV blocking access",
                     ));
                 }
@@ -526,7 +547,10 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
             match Connection::open_with_flags(path, flags) {
                 Ok(conn) => {
                     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
-                    checks.push(DiagnosticCheck::ok("sqlite_readonly_open", "opened read-only"));
+                    checks.push(DiagnosticCheck::ok(
+                        "sqlite_readonly_open",
+                        "opened read-only",
+                    ));
                     match run_pragma_quick_check(&conn) {
                         Ok(res) if res.eq_ignore_ascii_case("ok") => {
                             checks.push(DiagnosticCheck::ok("sqlite_quick_check", "ok"));
@@ -563,7 +587,11 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
     }
 
     if run_write_probe && parent_writable {
-        let probe_db = parent.join(format!(".wp-wal-probe-{}-{}.db", std::process::id(), now_nanos_u128()));
+        let probe_db = parent.join(format!(
+            ".wp-wal-probe-{}-{}.db",
+            std::process::id(),
+            now_nanos_u128()
+        ));
         let probe_wal = sidecar_path(&probe_db, "-wal");
         let probe_shm = sidecar_path(&probe_db, "-shm");
         let probe_res = IdempotencyJournal::open(&probe_db).map(|_| ());
@@ -609,7 +637,10 @@ pub fn quarantine_journal(path: &Path) -> Result<QuarantineReport, WpError> {
     if existing.iter().any(|f| f.is_dir) {
         return Err(WpError::new(
             ErrorCode::InvalidRequest,
-            format!("cannot quarantine '{}': path is a directory, not a file", abs_display(path)),
+            format!(
+                "cannot quarantine '{}': path is a directory, not a file",
+                abs_display(path)
+            ),
         ));
     }
 

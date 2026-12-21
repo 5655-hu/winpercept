@@ -154,13 +154,19 @@ pub fn tool_definitions() -> Value {
 fn parse_optional_target(args: &Value) -> Result<Option<WindowTarget>, WpError> {
     if let Some(h_val) = args.get("hwnd").filter(|v| !v.is_null()) {
         let h = h_val.as_u64().ok_or_else(|| {
-            WpError::new(ErrorCode::InvalidRequest, "'hwnd' must be an unsigned integer")
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                "'hwnd' must be an unsigned integer",
+            )
         })?;
         return Ok(Some(WindowTarget::Hwnd(h)));
     }
     if let Some(t_val) = args.get("title_contains").filter(|v| !v.is_null()) {
         let t = t_val.as_str().ok_or_else(|| {
-            WpError::new(ErrorCode::InvalidRequest, "'title_contains' must be a string")
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                "'title_contains' must be a string",
+            )
         })?;
         return Ok(Some(WindowTarget::TitleContains(t.to_string())));
     }
@@ -184,24 +190,30 @@ fn parse_optional_target(args: &Value) -> Result<Option<WindowTarget>, WpError> 
 fn parse_optional_usize(args: &Value, key: &str) -> Result<Option<usize>, WpError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_u64()
-            .map(|n| Some(n as usize))
-            .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, format!("'{key}' must be an integer"))),
+        Some(v) => v.as_u64().map(|n| Some(n as usize)).ok_or_else(|| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("'{key}' must be an integer"),
+            )
+        }),
     }
 }
 
 fn parse_optional_u64(args: &Value, key: &str) -> Result<Option<u64>, WpError> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, format!("'{key}' must be an integer"))),
+        Some(v) => v.as_u64().map(Some).ok_or_else(|| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("'{key}' must be an integer"),
+            )
+        }),
     }
 }
 
-fn parse_action_and_expect(args: &Value) -> Result<(ActionKind, Option<ExpectCondition>, Option<u64>), WpError> {
+fn parse_action_and_expect(
+    args: &Value,
+) -> Result<(ActionKind, Option<ExpectCondition>, Option<u64>), WpError> {
     let action_val = args
         .get("action")
         .ok_or_else(|| WpError::new(ErrorCode::InvalidRequest, "act requires 'action'"))?;
@@ -242,12 +254,14 @@ fn parse_action_and_expect(args: &Value) -> Result<(ActionKind, Option<ExpectCon
 
     let expect = match args.get("expect") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(serde_json::from_value::<ExpectCondition>(v.clone()).map_err(|e| {
-            WpError::new(
-                ErrorCode::InvalidRequest,
-                format!("invalid act 'expect' condition: {e}"),
-            )
-        })?),
+        Some(v) => Some(
+            serde_json::from_value::<ExpectCondition>(v.clone()).map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("invalid act 'expect' condition: {e}"),
+                )
+            })?,
+        ),
     };
 
     let settle_ms = parse_optional_u64(args, "settle_ms")?;
@@ -350,7 +364,10 @@ pub fn parse_wait_condition(
         if let Some(f) = map.get_mut("filter") {
             ensure_filter_defaults(f);
         }
-        let kind = map.get("kind").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let kind = map
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         if matches!(kind.as_deref(), Some("window_open") | Some("window_closed"))
             && !map.contains_key("target")
         {
@@ -368,7 +385,13 @@ pub fn parse_wait_condition(
         }
         if kind.as_deref() == Some("control_appear") && !map.contains_key("filter") {
             let mut filter_map = Map::new();
-            for k in ["role", "name_contains", "automation_id", "interactive_only", "limit"] {
+            for k in [
+                "role",
+                "name_contains",
+                "automation_id",
+                "interactive_only",
+                "limit",
+            ] {
                 if let Some(v) = map.get(k) {
                     filter_map.insert(k.to_string(), v.clone());
                 }
@@ -462,7 +485,9 @@ pub fn parse_batch_step(step: &Value, index: usize) -> Result<BatchStep, WpError
         )),
         None => Err(WpError::new(
             ErrorCode::InvalidRequest,
-            format!("batch step[{index}] requires 'type' ('act'|'wait_for') or 'act'/'wait_for' object"),
+            format!(
+                "batch step[{index}] requires 'type' ('act'|'wait_for') or 'act'/'wait_for' object"
+            ),
         )),
     }
 }
@@ -503,24 +528,37 @@ pub fn parse_batch_request(args: &Value) -> Result<BatchRequest, WpError> {
 }
 
 fn parse_channel_tool_op(channel: &str, args: &Value) -> Result<ChannelRequest, WpError> {
-    let payload = args
-        .get("channel_op")
-        .ok_or_else(|| {
-            WpError::new(
-                ErrorCode::InvalidRequest,
-                format!("channel '{channel}' requires 'channel_op' object"),
-            )
-        })?;
+    let payload = args.get("channel_op").ok_or_else(|| {
+        WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("channel '{channel}' requires 'channel_op' object"),
+        )
+    })?;
     match channel {
         "sys" => serde_json::from_value::<SysOp>(payload.clone())
             .map(ChannelRequest::Sys)
-            .map_err(|e| WpError::new(ErrorCode::InvalidRequest, format!("invalid sys channel_op: {e}"))),
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("invalid sys channel_op: {e}"),
+                )
+            }),
         "excel_com" | "excel" => serde_json::from_value::<ExcelOp>(payload.clone())
             .map(ChannelRequest::Excel)
-            .map_err(|e| WpError::new(ErrorCode::InvalidRequest, format!("invalid excel_com channel_op: {e}"))),
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("invalid excel_com channel_op: {e}"),
+                )
+            }),
         "cdp" => serde_json::from_value::<CdpOp>(payload.clone())
             .map(ChannelRequest::Cdp)
-            .map_err(|e| WpError::new(ErrorCode::InvalidRequest, format!("invalid cdp channel_op: {e}"))),
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("invalid cdp channel_op: {e}"),
+                )
+            }),
         other => Err(WpError::new(
             ErrorCode::InvalidRequest,
             format!("unknown channel '{other}'"),
@@ -747,7 +785,10 @@ where
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
 
             let daemon_req = match parse_tool_call(tool_name, &args) {
                 Ok(r) => r,
@@ -825,7 +866,15 @@ where
                         let fg_tag = if w.is_foreground { " fg=1" } else { "" };
                         text.push_str(&format!(
                             "hwnd={} (0x{:X}) pid={} proc={} dpi={}({}){} cls={} \"{}\"\n",
-                            w.hwnd, w.hwnd, w.pid, proc_label, w.dpi, w.awareness, fg_tag, w.class_name, w.title
+                            w.hwnd,
+                            w.hwnd,
+                            w.pid,
+                            proc_label,
+                            w.dpi,
+                            w.awareness,
+                            fg_tag,
+                            w.class_name,
+                            w.title
                         ));
                     }
                     Some(json!({
@@ -921,7 +970,9 @@ pub fn run_mcp_stdio(pipe_name: &str) -> Result<(), WpError> {
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(resp) = handle_jsonrpc(trimmed, |req| daemon::call_or_spawn_daemon(pipe_name, &req)) {
+        if let Some(resp) =
+            handle_jsonrpc(trimmed, |req| daemon::call_or_spawn_daemon(pipe_name, &req))
+        {
             if let Ok(s) = serde_json::to_string(&resp) {
                 let _ = writeln!(stdout, "{s}");
                 let _ = stdout.flush();
@@ -1033,7 +1084,12 @@ mod tests {
         match act {
             DaemonRequest::Act(r) => {
                 assert_eq!(r.ref_id, "e7");
-                assert_eq!(r.action, ActionKind::SetValue { text: "hello".into() });
+                assert_eq!(
+                    r.action,
+                    ActionKind::SetValue {
+                        text: "hello".into()
+                    }
+                );
                 assert_eq!(r.settle_ms, Some(500));
                 assert_eq!(r.consent_token.as_deref(), Some("snap_1_1:e7:set_value"));
                 assert!(r.force_pointer);

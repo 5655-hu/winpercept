@@ -248,14 +248,12 @@ fn read_file_tail(
 
     let read_len = (total_len.min(cap as u64)) as usize;
     let start_offset = total_len.saturating_sub(read_len as u64);
-    file.seek(SeekFrom::Start(start_offset)).map_err(|e| {
-        WpError::new(ErrorCode::InternalError, format!("seek failed: {e}"))
-    })?;
+    file.seek(SeekFrom::Start(start_offset))
+        .map_err(|e| WpError::new(ErrorCode::InternalError, format!("seek failed: {e}")))?;
 
     let mut raw = vec![0u8; read_len];
-    file.read_exact(&mut raw).map_err(|e| {
-        WpError::new(ErrorCode::InternalError, format!("read_exact failed: {e}"))
-    })?;
+    file.read_exact(&mut raw)
+        .map_err(|e| WpError::new(ErrorCode::InternalError, format!("read_exact failed: {e}")))?;
 
     // If we sliced mid-UTF-8 codepoint at start_offset > 0, drop leading continuation bytes.
     let start_trim = if start_offset > 0 {
@@ -273,10 +271,7 @@ fn read_file_tail(
     Ok(ChannelResponse {
         channel: ChannelKind::Sys,
         ok: true,
-        summary: format!(
-            "read tail {}B/{}B from {}",
-            bytes_used, total_len, path
-        ),
+        summary: format!("read tail {}B/{}B from {}", bytes_used, total_len, path),
         data: json!({
             "path": path,
             "total_bytes": total_len,

@@ -353,8 +353,12 @@ fn flight_ring_buffer_auto_export_naming_and_protocol_roundtrip() {
         .build_auto_export_path(100, s2, "TargetOccluded")
         .unwrap();
     assert_ne!(p1, p2);
-    assert!(p1.to_string_lossy().ends_with("100_000001_TargetOccluded.zip"));
-    assert!(p2.to_string_lossy().ends_with("100_000002_TargetOccluded.zip"));
+    assert!(p1
+        .to_string_lossy()
+        .ends_with("100_000001_TargetOccluded.zip"));
+    assert!(p2
+        .to_string_lossy()
+        .ends_with("100_000002_TargetOccluded.zip"));
 
     let mut ch_val = json!({
         "rows": ["ok", "secret_sk=sk-test1234567890abcdefghijklmnop"],

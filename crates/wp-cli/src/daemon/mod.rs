@@ -38,9 +38,8 @@ use wp_core::flight::{classify_outcome, sanitize_json_value, FlightEnvMeta, Flig
 use wp_core::identity::RefRegistry;
 use wp_core::journal::{IdempotencyJournal, JournalCheck};
 use wp_core::pack::{
-    compute_uia_quality_score, count_raw_nodes, filter_nodes, fold_and_assign_refs,
-    fold_raw_nodes, format_compact_line, pack_compact, sanitize_label, summarize_snapshot_roles,
-    truncate_utf8,
+    compute_uia_quality_score, count_raw_nodes, filter_nodes, fold_and_assign_refs, fold_raw_nodes,
+    format_compact_line, pack_compact, sanitize_label, summarize_snapshot_roles, truncate_utf8,
 };
 use wp_core::policy::{PolicyEngine, PolicyProfile};
 use wp_core::protocol::{
@@ -292,10 +291,10 @@ impl DaemonEngine {
         if hwnd == 0 {
             return;
         }
-        if let WorkerResponse::WatchUpdated { watched_hwnds } = self
-            .worker
-            .execute(WorkerRequest::WatchWindow { hwnd }, Duration::from_millis(800))
-        {
+        if let WorkerResponse::WatchUpdated { watched_hwnds } = self.worker.execute(
+            WorkerRequest::WatchWindow { hwnd },
+            Duration::from_millis(800),
+        ) {
             self.watched_hwnds = watched_hwnds;
         }
     }
@@ -323,10 +322,10 @@ impl DaemonEngine {
     }
 
     pub(crate) fn preflight_hwnd_read(&mut self, hwnd: u64) -> Result<(String, String), WpError> {
-        match self
-            .worker
-            .execute(WorkerRequest::CheckWindowGates { hwnd }, Duration::from_secs(2))
-        {
+        match self.worker.execute(
+            WorkerRequest::CheckWindowGates { hwnd },
+            Duration::from_secs(2),
+        ) {
             WorkerResponse::WindowGatesChecked {
                 uipi_ok,
                 process_name,
@@ -341,7 +340,9 @@ impl DaemonEngine {
                     .get(&hwnd)
                     .map(|(_, t)| t.clone())
                     .unwrap_or_default();
-                self.policy.evaluate_read(&process_name, &title).into_result()?;
+                self.policy
+                    .evaluate_read(&process_name, &title)
+                    .into_result()?;
                 if !process_name.is_empty() || !title.is_empty() {
                     self.window_meta
                         .insert(hwnd, (process_name.clone(), title.clone()));
@@ -423,8 +424,10 @@ impl DaemonEngine {
                 self.policy
                     .evaluate_read(&window.process_name, &window.title)
                     .into_result()?;
-                self.window_meta
-                    .insert(window.hwnd, (window.process_name.clone(), window.title.clone()));
+                self.window_meta.insert(
+                    window.hwnd,
+                    (window.process_name.clone(), window.title.clone()),
+                );
                 redact_window_summary(&mut window, false);
                 redact_raw_node(&mut root);
                 Ok((window, fold_raw_nodes(&root)))
@@ -532,7 +535,9 @@ impl DaemonEngine {
         out_path: Option<String>,
     ) -> DaemonResponse {
         match action {
-            FlightRecordAction::Status => DaemonResponse::FlightRecord(self.flight.status_receipt()),
+            FlightRecordAction::Status => {
+                DaemonResponse::FlightRecord(self.flight.status_receipt())
+            }
             FlightRecordAction::Enable => {
                 self.flight.set_enabled(true);
                 DaemonResponse::FlightRecord(self.flight.status_receipt())
@@ -547,7 +552,9 @@ impl DaemonEngine {
             }
             FlightRecordAction::Export => {
                 let ts = now_ms();
-                let dest = if let Some(raw) = out_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let dest = if let Some(raw) =
+                    out_path.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                {
                     PathBuf::from(raw)
                 } else if let Some(dir) = self.flight.auto_export_dir() {
                     dir.join(format!("{ts}_000000_manual.zip"))
@@ -785,8 +792,10 @@ impl DaemonEngine {
             return DaemonResponse::Error(scrub_wp_error(e));
         }
 
-        self.window_meta
-            .insert(window.hwnd, (window.process_name.clone(), window.title.clone()));
+        self.window_meta.insert(
+            window.hwnd,
+            (window.process_name.clone(), window.title.clone()),
+        );
         self.ensure_watched(window.hwnd);
 
         // Synchronous 3-layer PII redaction BEFORE commit, pack, or diff.
@@ -794,12 +803,12 @@ impl DaemonEngine {
         redact_raw_node(&mut root);
 
         let raw_nodes = count_raw_nodes(&root);
-        let next_snap = format!("snap_{}_{:x}", self.registry.current_epoch() + 1, window.hwnd);
-        let provisional_quality = if mode == ObserveMode::Full {
-            0.0
-        } else {
-            0.0
-        };
+        let next_snap = format!(
+            "snap_{}_{:x}",
+            self.registry.current_epoch() + 1,
+            window.hwnd
+        );
+        let provisional_quality = if mode == ObserveMode::Full { 0.0 } else { 0.0 };
         let _ = provisional_quality;
 
         if mode == ObserveMode::Diff {
@@ -809,12 +818,7 @@ impl DaemonEngine {
             }
             let header = format!(
                 "snap={} win=\"{}\" [hwnd=0x{:X} dpi={}({}) mode=diff timed_out={}]",
-                next_snap,
-                window.title,
-                window.hwnd,
-                window.dpi,
-                window.awareness,
-                timed_out
+                next_snap, window.title, window.hwnd, window.dpi, window.awareness, timed_out
             );
             let (epoch, snapshot_id, diff_res) = compute_and_commit_diff(
                 window.hwnd,
@@ -886,13 +890,8 @@ impl DaemonEngine {
         );
         let packed = pack_compact(&header, &flat, &cfg);
         if self.flight.is_enabled() {
-            self.flight.record_tree_pair(
-                now_ms(),
-                window.hwnd,
-                &snapshot_id,
-                root,
-                &packed.text,
-            );
+            self.flight
+                .record_tree_pair(now_ms(), window.hwnd, &snapshot_id, root, &packed.text);
         }
 
         DaemonResponse::Observe(ObserveReceipt {
@@ -929,7 +928,8 @@ impl DaemonEngine {
             ));
         }
 
-        let Some((hwnd, active_id, nodes)) = self.registry.nodes_for_snapshot(snapshot_id.as_deref())
+        let Some((hwnd, active_id, nodes)) =
+            self.registry.nodes_for_snapshot(snapshot_id.as_deref())
         else {
             return DaemonResponse::Error(WpError::new(
                 ErrorCode::RefTombstoned,
@@ -955,7 +955,12 @@ impl DaemonEngine {
             text.push_str(&format_compact_line(m));
         }
         if matches.is_empty() {
-            if let Some(role) = filter.role.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+            if let Some(role) = filter
+                .role
+                .as_deref()
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+            {
                 let safe_role = sanitize_label(role, 24);
                 let roles = summarize_snapshot_roles(nodes, 6);
                 if roles.is_empty() {
@@ -1562,10 +1567,8 @@ mod flight_daemon_tests {
 
     #[test]
     fn daemon_flight_recorder_scrubs_channel_data_and_auto_exports_on_failure() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "wp_daemon_flight_test_{}",
-            std::process::id()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("wp_daemon_flight_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp_dir);
 
         let mut cfg = RuntimeConfig::default();
@@ -1576,12 +1579,8 @@ mod flight_daemon_tests {
             InProcessMtaWorker::spawn_with_control(Arc::clone(&frozen), Arc::clone(&tracker));
         let tk = Arc::new(TakeoverController::new(250, 40, frozen, tracker, wake));
         let journal = IdempotencyJournal::open_in_memory().unwrap();
-        let mut eng = DaemonEngine::with_worker(
-            journal,
-            cfg,
-            Box::new(ChannelSecretMockWorker),
-            tk,
-        );
+        let mut eng =
+            DaemonEngine::with_worker(journal, cfg, Box::new(ChannelSecretMockWorker), tk);
 
         // Disabled by default -> status shows false and 0 events.
         let DaemonResponse::SessionStatus(st0) = eng.handle(DaemonRequest::SessionControl {

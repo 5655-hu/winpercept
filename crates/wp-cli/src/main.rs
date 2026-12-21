@@ -24,10 +24,9 @@ use std::io::Read;
 use std::path::PathBuf;
 use wp_core::error::ActionStatus;
 use wp_core::protocol::{
-    ActRequest, ActionKind, CdpOp, ChannelOpRequest, ChannelRequest, DaemonRequest,
-    DaemonResponse, ExcelOp, ExpectCondition, FlightRecordAction, InspectVisualRequest,
-    ObserveMode, QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition,
-    WaitForRequest, WindowTarget,
+    ActRequest, ActionKind, CdpOp, ChannelOpRequest, ChannelRequest, DaemonRequest, DaemonResponse,
+    ExcelOp, ExpectCondition, FlightRecordAction, InspectVisualRequest, ObserveMode, QueryFilter,
+    Rect, SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -290,9 +289,8 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
             }
             "set-value" => {
                 let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
-                let selector = flag_val(flags, "--selector").ok_or_else(|| {
-                    "channel cdp set-value requires --selector <CSS>".to_string()
-                })?;
+                let selector = flag_val(flags, "--selector")
+                    .ok_or_else(|| "channel cdp set-value requires --selector <CSS>".to_string())?;
                 let value = flag_val(flags, "--value")
                     .ok_or_else(|| "channel cdp set-value requires --value <V>".to_string())?;
                 ChannelRequest::Cdp(CdpOp::SetValueSelector {
@@ -304,7 +302,11 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
             }
             other => return Err(format!("unknown channel cdp op '{other}'")),
         },
-        other => return Err(format!("unknown channel '{other}' (expected sys|excel|cdp)")),
+        other => {
+            return Err(format!(
+                "unknown channel '{other}' (expected sys|excel|cdp)"
+            ))
+        }
     };
     let consent_token = flag_val(flags, "--consent-token").map(|s| s.to_string());
     Ok(DaemonRequest::ChannelOp(ChannelOpRequest {
@@ -393,15 +395,13 @@ fn parse_cli_expect(rest: &[String]) -> Option<ExpectCondition> {
 }
 
 fn parse_batch_json_str(raw: &str, rest: &[String]) -> Result<DaemonRequest, String> {
-    let val: Value =
-        serde_json::from_str(raw).map_err(|e| format!("invalid batch JSON: {e}"))?;
+    let val: Value = serde_json::from_str(raw).map_err(|e| format!("invalid batch JSON: {e}"))?;
     let wrapped = if val.is_array() {
         serde_json::json!({ "steps": val })
     } else {
         val
     };
-    let mut batch_req =
-        mcp::parse_batch_request(&wrapped).map_err(|e| e.message)?;
+    let mut batch_req = mcp::parse_batch_request(&wrapped).map_err(|e| e.message)?;
 
     if let Some(raw_stop) = flag_val(rest, "--stop-on-error") {
         batch_req.stop_on_error = match raw_stop {
@@ -565,7 +565,8 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
         }),
         "inspect-visual" => {
             let target = parse_optional_window_target(rest)?.ok_or_else(|| {
-                "inspect-visual requires --hwnd <HEX|DEC>, --title <SUBSTR>, or --foreground".to_string()
+                "inspect-visual requires --hwnd <HEX|DEC>, --title <SUBSTR>, or --foreground"
+                    .to_string()
             })?;
             let stage = match flag_val(rest, "--stage") {
                 None | Some("v1_ocr") => VisualStage::V1Ocr,
@@ -611,8 +612,9 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                     consent_token: flag_val(rest, "--consent-token").map(|s| s.to_string()),
                 }))
             } else {
-                let ref_id = flag_val(rest, "--ref")
-                    .ok_or_else(|| "act requires --ref <eN> or (--capture-id & --mark-id)".to_string())?;
+                let ref_id = flag_val(rest, "--ref").ok_or_else(|| {
+                    "act requires --ref <eN> or (--capture-id & --mark-id)".to_string()
+                })?;
                 Ok(DaemonRequest::Act(ActRequest {
                     ref_id: ref_id.to_string(),
                     action,
@@ -812,7 +814,11 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
                 eprintln!("[error] {e}");
                 return 1;
             }
-            if w.satisfied { 0 } else { 1 }
+            if w.satisfied {
+                0
+            } else {
+                1
+            }
         }
         DaemonResponse::SessionStatus(st) => {
             println!(
@@ -847,7 +853,11 @@ fn emit_response(resp: &DaemonResponse, as_json: bool) -> i32 {
                     serde_json::to_string_pretty(&c.data).unwrap_or_default()
                 );
             }
-            if c.ok { 0 } else { 1 }
+            if c.ok {
+                0
+            } else {
+                1
+            }
         }
         DaemonResponse::FlightRecord(fr) => {
             println!(
@@ -972,13 +982,18 @@ fn run_doctor(pipe_name: &str, rest: &[String], as_json: bool) -> i32 {
                 "command": format!("winpercept doctor --quarantine-journal --journal \"{}\" --yes", journal_path.display()),
             });
             if as_json {
-                println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
             } else {
                 eprintln!("[refused] pass --yes to back up and quarantine journal files:");
                 for f in &files {
                     eprintln!("  - {f}");
                 }
-                eprintln!("note: old idempotency_key replay history will NOT migrate to the new journal.");
+                eprintln!(
+                    "note: old idempotency_key replay history will NOT migrate to the new journal."
+                );
                 eprintln!(
                     "run: winpercept doctor --quarantine-journal --journal \"{}\" --yes",
                     journal_path.display()
@@ -1018,7 +1033,10 @@ fn run_doctor(pipe_name: &str, rest: &[String], as_json: bool) -> i32 {
         return match quarantine_journal(&journal_path) {
             Ok(report) => {
                 if as_json {
-                    println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).unwrap_or_default()
+                    );
                 } else {
                     println!("quarantine ok={}", report.ok);
                     if let Some(dir) = report.backup_dir {
@@ -1117,7 +1135,10 @@ fn run_doctor(pipe_name: &str, rest: &[String], as_json: bool) -> i32 {
     });
 
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
     } else {
         println!("winpercept v{}", env!("CARGO_PKG_VERSION"));
         println!("pipe   : {pipe_name}");
@@ -1135,7 +1156,11 @@ fn run_doctor(pipe_name: &str, rest: &[String], as_json: bool) -> i32 {
         }
     }
 
-    if ok { 0 } else { 1 }
+    if ok {
+        0
+    } else {
+        1
+    }
 }
 
 fn main() {
@@ -1179,7 +1204,13 @@ fn main() {
         "daemon" => {
             if let Err(msg) = validate_flags(
                 rest,
-                &["--pipe", "--journal", "--idle-secs", "--flight-dir", "--allow-read-root"],
+                &[
+                    "--pipe",
+                    "--journal",
+                    "--idle-secs",
+                    "--flight-dir",
+                    "--allow-read-root",
+                ],
                 &["--record-failures", "--hud", "--allow-clipboard-read"],
                 0,
             ) {
@@ -1218,17 +1249,8 @@ fn main() {
         "doctor" => {
             std::process::exit(run_doctor(&pipe_name, rest, as_json));
         }
-        "desktop-list"
-        | "observe"
-        | "query"
-        | "inspect-visual"
-        | "act"
-        | "visual-act"
-        | "batch"
-        | "wait-for"
-        | "channel"
-        | "session-control"
-        | "flight-record" => {
+        "desktop-list" | "observe" | "query" | "inspect-visual" | "act" | "visual-act"
+        | "batch" | "wait-for" | "channel" | "session-control" | "flight-record" => {
             let req = match parse_rpc_subcommand(sub, rest) {
                 Ok(r) => r,
                 Err(msg) => {
@@ -1276,10 +1298,8 @@ mod tests {
             }
         ));
 
-        let bad_mode = parse_rpc_subcommand(
-            "observe",
-            &vec_args(&["--hwnd", "0x10", "--mode", "bogus"]),
-        );
+        let bad_mode =
+            parse_rpc_subcommand("observe", &vec_args(&["--hwnd", "0x10", "--mode", "bogus"]));
         assert!(bad_mode.is_err());
 
         let act = parse_rpc_subcommand(
@@ -1383,7 +1403,10 @@ mod tests {
         .unwrap();
         match wf3 {
             DaemonRequest::WaitFor(w) => {
-                assert_eq!(w.target, Some(WindowTarget::TitleContains("Notepad".into())));
+                assert_eq!(
+                    w.target,
+                    Some(WindowTarget::TitleContains("Notepad".into()))
+                );
                 assert_eq!(w.condition, WaitCondition::UiIdle { quiet_ms: 180 });
             }
             other => panic!("unexpected: {other:?}"),
@@ -1615,13 +1638,24 @@ mod tests {
 
     #[test]
     fn cli_accepts_global_pipe_before_subcommand() {
-        let args = vec_args(&["winpercept.exe", "--pipe", r"\\.\pipe\wp-a", "observe", "--foreground"]);
+        let args = vec_args(&[
+            "winpercept.exe",
+            "--pipe",
+            r"\\.\pipe\wp-a",
+            "observe",
+            "--foreground",
+        ]);
         let (lead, sub, rest) = parse_cli_entry(&args).unwrap();
         assert_eq!(lead, Some(r"\\.\pipe\wp-a"));
         assert_eq!(sub, "observe");
         assert_eq!(rest, &vec_args(&["--foreground"])[..]);
 
-        let eq_args = vec_args(&["winpercept.exe", r"--pipe=\\.\pipe\wp-eq", "doctor", "--json"]);
+        let eq_args = vec_args(&[
+            "winpercept.exe",
+            r"--pipe=\\.\pipe\wp-eq",
+            "doctor",
+            "--json",
+        ]);
         let (lead2, sub2, rest2) = parse_cli_entry(&eq_args).unwrap();
         assert_eq!(lead2, Some(r"\\.\pipe\wp-eq"));
         assert_eq!(sub2, "doctor");
@@ -1637,17 +1671,29 @@ mod tests {
 
     #[test]
     fn cli_flag_validation_and_equals_form() {
+        assert_eq!(flag_val(&vec_args(&["--text=a=b"]), "--text"), Some("a=b"));
         assert_eq!(
-            flag_val(&vec_args(&["--text=a=b"]), "--text"),
-            Some("a=b")
+            flag_val(&vec_args(&["--journal", "--json"]), "--journal"),
+            None
         );
-        assert_eq!(flag_val(&vec_args(&["--journal", "--json"]), "--journal"), None);
 
         let vflags = ["--pipe", "--journal"];
         let bflags = ["--quarantine-journal", "--yes", "--json"];
-        assert!(validate_flags(&vec_args(&[r"--journal=C:\x\j.db", "--json"]), &vflags, &bflags, 0).is_ok());
+        assert!(validate_flags(
+            &vec_args(&[r"--journal=C:\x\j.db", "--json"]),
+            &vflags,
+            &bflags,
+            0
+        )
+        .is_ok());
         assert!(validate_flags(&vec_args(&["--journal", "--json"]), &vflags, &bflags, 0).is_err());
-        assert!(validate_flags(&vec_args(&["--definitely-unknown", "--json"]), &vflags, &bflags, 0).is_err());
+        assert!(validate_flags(
+            &vec_args(&["--definitely-unknown", "--json"]),
+            &vflags,
+            &bflags,
+            0
+        )
+        .is_err());
         assert!(validate_flags(&vec_args(&["--json=true"]), &vflags, &bflags, 0).is_err());
         assert!(validate_flags(&vec_args(&["--journal="]), &vflags, &bflags, 0).is_err());
         assert!(validate_flags(&vec_args(&["extra-pos"]), &vflags, &bflags, 0).is_err());
