@@ -205,7 +205,8 @@ cargo build --release
 .\target\release\winpercept.exe channel sys stat --path .\data\sample.csv
 .\target\release\winpercept.exe channel excel status
 .\target\release\winpercept.exe channel cdp targets --port 9222
-.\target\release\winpercept.exe channel cdp click --port 9222 --target t1 --selector "#go" --consent-token "channel:cdp:click_selector:9222:t1:#go"
+# CDP 变更操作需传显式 target_id，以及 CONSENT_REQUIRED 返回的 origin+nav 绑定 token
+.\target\release\winpercept.exe channel cdp click --port 9222 --target t1 --selector "#go" --consent-token "<token-from-CONSENT_REQUIRED>"
 .\target\release\winpercept.exe inspect-visual --title "Canvas" --stage v1_ocr
 ```
 

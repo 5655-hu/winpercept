@@ -513,6 +513,14 @@ pub struct WorkerReplyFrame {
     pub resp: WorkerResponse,
 }
 
+/// Worker-side `ch-cdp` page binding passed alongside `WorkerRequest::Channel` so the
+/// worker re-verifies `origin` and `loaderId` on the same WebSocket right before execution (`WP-047`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdpPageGuard {
+    pub origin: String,
+    pub loader_id: String,
+}
+
 /// Worker-side `ch-sys` read boundary passed alongside `WorkerRequest::Channel` so the
 /// worker can re-verify the opened Windows file handle path against TOCTOU swaps.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -580,6 +588,8 @@ pub enum WorkerRequest {
         req: ChannelRequest,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sys_guard: Option<SysReadGuard>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cdp_guard: Option<CdpPageGuard>,
     },
 }
 

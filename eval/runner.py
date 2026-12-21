@@ -437,6 +437,8 @@ class LoopbackMockCdpServer:
         self.sock.settimeout(0.2)
         self.port: int = int(self.sock.getsockname()[1])
         self.target_id = "mock-page-1"
+        self.page_url = f"http://127.0.0.1:{self.port}/app"
+        self.loader_id = "mock-loader-1"
         self.input_value = "initial"
         self.click_count = 0
         self._stop = threading.Event()
@@ -503,7 +505,7 @@ class LoopbackMockCdpServer:
                             "id": self.target_id,
                             "type": "page",
                             "title": "Mock CDP Page",
-                            "url": f"http://127.0.0.1:{self.port}/app",
+                            "url": self.page_url,
                             "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/page/{self.target_id}",
                         }
                     ]
@@ -575,6 +577,23 @@ class LoopbackMockCdpServer:
 
             msg = json.loads(bytes(raw).decode("utf-8"))
             req_id = msg.get("id", 1)
+            method = msg.get("method", "Runtime.evaluate")
+            if method == "Page.getFrameTree":
+                reply = json.dumps(
+                    {
+                        "id": req_id,
+                        "result": {
+                            "frameTree": {
+                                "frame": {
+                                    "url": self.page_url,
+                                    "loaderId": self.loader_id,
+                                }
+                            }
+                        },
+                    }
+                ).encode("utf-8")
+                self._send_ws_frame(conn, 0x1, reply)
+                continue
             expr = msg.get("params", {}).get("expression", "")
             val = self._eval_mock_js(expr)
             reply = json.dumps({"id": req_id, "result": {"result": {"type": "object", "value": val}}}).encode("utf-8")
@@ -1766,11 +1785,18 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             )
             self.record("cdp_loopback_mock_targets_and_observe", "passed" if ok1 else "failed", f"port={port}, title={od_d.get('title')}")
 
-            # 2. Fail-closed consent checks before consented CDP mutations
+            # 2. Fail-closed consent checks before consented CDP mutations (origin + loaderId bound, no alias)
             import hashlib
             val_hash = hashlib.sha256(b"alice_v3").hexdigest()
-            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:#username:{val_hash}"
-            exp_clk_tok = f"channel:cdp:click_selector:{port}:mock-page-1:#btnSave"
+            origin_hash = hashlib.sha256(f"http://127.0.0.1:{port}".encode("utf-8")).hexdigest()
+            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:#username:{val_hash}"
+            exp_clk_tok = f"channel:cdp:click_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:#btnSave"
+            _, ak, ad, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "click", "--port", str(port), "--target", "first", "--selector", "#btnSave"],
+            )
+            a_code, _, _ = extract_error_info(ak, ad)
             _, uk1, ud1, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
@@ -1790,7 +1816,8 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             c2, d2_disp, det2 = extract_error_info(uk2, ud2)
             c3, d3_disp, det3 = extract_error_info(mk1, md1)
             consent_ok = (
-                c1 == "CONSENT_REQUIRED"
+                a_code == "INVALID_REQUEST"
+                and c1 == "CONSENT_REQUIRED"
                 and d1_disp == "need_user_approval"
                 and det1 is not None
                 and f"expected_consent_token={exp_set_tok}" in det1
@@ -1808,10 +1835,10 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             self.record(
                 "cdp_loopback_mock_consent_required",
                 "passed" if consent_ok else "failed",
-                f"unconsented_set={c1}({det1}), unconsented_click={c2}({det2}), mismatched={c3}, input={mock_cdp.input_value}, clicks={mock_cdp.click_count}",
+                f"alias={a_code}, unconsented_set={c1}({det1}), unconsented_click={c2}({det2}), mismatched={c3}, input={mock_cdp.input_value}, clicks={mock_cdp.click_count}",
             )
 
-            # 3. Mock CDP SetValueSelector + ClickSelector with exact consent tokens
+            # 3. Mock CDP SetValueSelector + ClickSelector with exact consent tokens, plus cross-nav rejection
             set_tok = det1.split("expected_consent_token=", 1)[1].strip() if (det1 and "expected_consent_token=" in det1) else exp_set_tok
             clk_tok = det2.split("expected_consent_token=", 1)[1].strip() if (det2 and "expected_consent_token=" in det2) else exp_clk_tok
             _, sk, sd, _ = run_cli_json(
@@ -1824,19 +1851,29 @@ class S3MultichannelRunner(SuiteDaemonHelper):
                 self.pipe_name,
                 ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
             )
+            mock_cdp.loader_id = "mock-loader-2"
+            _, nk, nd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+            )
+            n_code, _, _ = extract_error_info(nk, nd)
             sd_d = sd.get("data", {}) if isinstance(sd, dict) else {}
             cd_d = cd.get("data", {}) if isinstance(cd, dict) else {}
             ok2 = (
                 sk == "channel_op"
                 and sd.get("ok") is True
                 and sd_d.get("readback") == "alice_v3"
+                and sd_d.get("is_trusted") is False
                 and ck == "channel_op"
                 and cd.get("ok") is True
                 and cd_d.get("clicked") is True
+                and cd_d.get("is_trusted") is False
+                and n_code == "CONSENT_REQUIRED"
                 and mock_cdp.input_value == "alice_v3"
                 and mock_cdp.click_count == 1
             )
-            self.record("cdp_loopback_mock_set_value_and_click", "passed" if ok2 else "failed", f"input={mock_cdp.input_value}, clicks={mock_cdp.click_count}")
+            self.record("cdp_loopback_mock_set_value_and_click", "passed" if ok2 else "failed", f"input={mock_cdp.input_value}, clicks={mock_cdp.click_count}, stale_nav={n_code}")
         finally:
             mock_cdp.stop()
 

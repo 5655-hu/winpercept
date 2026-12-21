@@ -603,7 +603,7 @@ unsafe fn resolve_worksheet(
     app: &IDispatch,
     sheet: Option<&str>,
     expected_workbook: Option<&str>,
-) -> Result<(IDispatch, String, String), WpError> {
+) -> Result<(IDispatch, String, String, bool), WpError> {
     let wb = disp_get_obj(app, "ActiveWorkbook", &[]).map_err(|e| {
         if e.code == ErrorCode::ExcelEditMode {
             e
@@ -620,6 +620,10 @@ unsafe fn resolve_worksheet(
     let wb_full_path = disp_get_var(&wb, "FullName")
         .map(|v| variant_scalar_to_string(&v))
         .unwrap_or_else(|_| wb_name.clone());
+    let wb_read_only = disp_get_var(&wb, "ReadOnly")
+        .ok()
+        .and_then(|v| bool::try_from(&v).ok())
+        .unwrap_or(false);
 
     if let Some(exp) = expected_workbook.map(str::trim).filter(|s| !s.is_empty()) {
         if !workbook_matches(exp, &wb_full_path, &wb_name) {
@@ -649,7 +653,7 @@ unsafe fn resolve_worksheet(
         }
         _ => disp_get_obj(app, "ActiveSheet", &[])?,
     };
-    Ok((ws, wb_name, wb_full_path))
+    Ok((ws, wb_name, wb_full_path, wb_read_only))
 }
 
 fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
@@ -707,7 +711,7 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                         "excel read_range requires a non-empty 'range'",
                     ));
                 }
-                let (ws, wb_name, wb_full_path) =
+                let (ws, wb_name, wb_full_path, _) =
                     resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
                 let sheet_name = variant_scalar_to_string(&disp_get_var(&ws, "Name")?);
                 let range_arg = VARIANT::from(BSTR::from(range.as_str()));
@@ -761,8 +765,16 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                         "excel write_cell requires a non-empty 'cell'",
                     ));
                 }
-                let (ws, wb_name, wb_full_path) =
+                let (ws, wb_name, wb_full_path, wb_read_only) =
                     resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
+                if wb_read_only {
+                    return Err(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!(
+                            "target workbook '{wb_full_path}' is read-only; refusing write_cell"
+                        ),
+                    ));
+                }
                 let sheet_name = variant_scalar_to_string(&disp_get_var(&ws, "Name")?);
                 let cell_arg = VARIANT::from(BSTR::from(cell.as_str()));
                 let rng = disp_get_obj(&ws, "Range", &[cell_arg])?;
@@ -798,8 +810,16 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                         "excel write_range requires a non-empty 'range'",
                     ));
                 }
-                let (ws, wb_name, wb_full_path) =
+                let (ws, wb_name, wb_full_path, wb_read_only) =
                     resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
+                if wb_read_only {
+                    return Err(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!(
+                            "target workbook '{wb_full_path}' is read-only; refusing write_range"
+                        ),
+                    ));
+                }
                 let sheet_name = variant_scalar_to_string(&disp_get_var(&ws, "Name")?);
                 let arr_var = vec_2d_to_variant(&values)?;
                 let range_arg = VARIANT::from(BSTR::from(range.as_str()));

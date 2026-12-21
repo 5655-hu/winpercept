@@ -2464,6 +2464,7 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
             req: WorkerRequest::Channel {
                 req: ChannelRequest::Sys(SysOp::ListProcesses),
                 sys_guard: None,
+                cdp_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -2475,6 +2476,7 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
                     range: "A1:B2".into(),
                 }),
                 sys_guard: None,
+                cdp_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -2486,6 +2488,7 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
                     selector: "#submit".into(),
                 }),
                 sys_guard: None,
+                cdp_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -2899,7 +2902,7 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
         ),
         (
             ChannelRequest::Excel(ExcelOp::WriteCell {
-                workbook: None,
+                workbook: Some(r"C:\work\book.xlsx".into()),
                 sheet: None,
                 cell: "B2".into(),
                 value: "secret_cell_payload_xyz".into(),
@@ -2908,7 +2911,7 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
         ),
         (
             ChannelRequest::Excel(ExcelOp::WriteRange {
-                workbook: None,
+                workbook: Some(r"C:\work\book.xlsx".into()),
                 sheet: Some("Sales".into()),
                 range: "A1:B2".into(),
                 values: vec![vec!["secret_range_payload_xyz".into()]],
@@ -2935,18 +2938,12 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
     ];
 
     let cell_scope = PolicyEngine::expected_channel_consent_scope(&ops[1].0).unwrap();
-    assert!(cell_scope.starts_with("channel:excel:write_cell:active:B2:"));
-    assert_eq!(
-        cell_scope.len(),
-        "channel:excel:write_cell:active:B2:".len() + 64
-    );
+    assert!(cell_scope.starts_with("channel:excel:write_cell:wb="));
+    assert!(cell_scope.contains(":active:B2:"));
 
     let range_scope = PolicyEngine::expected_channel_consent_scope(&ops[2].0).unwrap();
-    assert!(range_scope.starts_with("channel:excel:write_range:Sales:A1:B2:"));
-    assert_eq!(
-        range_scope.len(),
-        "channel:excel:write_range:Sales:A1:B2:".len() + 64
-    );
+    assert!(range_scope.starts_with("channel:excel:write_range:wb="));
+    assert!(range_scope.contains(":Sales:A1:B2:"));
 
     assert_eq!(
         PolicyEngine::expected_channel_consent_scope(&ops[3].0).as_deref(),
@@ -3049,6 +3046,102 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
         // Standard with exact token -> Allow
         assert!(std_pe.evaluate_channel_op(req, Some(&scope)).is_allowed());
     }
+
+    // WP-045: Excel writes omitting workbook fail closed under Standard (still allowed in VmSandbox).
+    for missing_wb in [None, Some("   ".to_string())] {
+        let missing_cell = ChannelRequest::Excel(ExcelOp::WriteCell {
+            workbook: missing_wb.clone(),
+            sheet: Some("Sheet1".into()),
+            cell: "C1".into(),
+            value: "v".into(),
+        });
+        assert!(matches!(
+            std_pe.evaluate_channel_op(&missing_cell, None),
+            PolicyDecision::Deny(ref e) if e.code == ErrorCode::InvalidRequest
+        ));
+        assert!(vm_pe.evaluate_channel_op(&missing_cell, None).is_allowed());
+
+        let missing_range = ChannelRequest::Excel(ExcelOp::WriteRange {
+            workbook: missing_wb,
+            sheet: Some("Sheet1".into()),
+            range: "A1:B1".into(),
+            values: vec![vec!["a".into(), "b".into()]],
+        });
+        assert!(matches!(
+            std_pe.evaluate_channel_op(&missing_range, None),
+            PolicyDecision::Deny(ref e) if e.code == ErrorCode::InvalidRequest
+        ));
+    }
+
+    // WP-047: CDP alias targets fail closed under Standard; origin + nav loaderId bind consent scope.
+    assert_eq!(
+        PolicyEngine::normalize_cdp_origin("HTTP://127.0.0.1:56658/a?marker=1#top"),
+        "http://127.0.0.1:56658"
+    );
+    assert_eq!(
+        PolicyEngine::normalize_cdp_origin("file:///C:/Temp/test.html"),
+        "file://"
+    );
+    let alias_click = ChannelRequest::Cdp(CdpOp::ClickSelector {
+        port: Some(9351),
+        target_id: "first".into(),
+        selector: "#wp-button".into(),
+    });
+    assert!(matches!(
+        std_pe.evaluate_channel_op(&alias_click, None),
+        PolicyDecision::Deny(ref e) if e.code == ErrorCode::InvalidRequest
+    ));
+    let bound_click = ChannelRequest::Cdp(CdpOp::ClickSelector {
+        port: Some(9351),
+        target_id: "TID1".into(),
+        selector: "#wp-button".into(),
+    });
+    let tok_a = PolicyEngine::expected_cdp_bound_consent_scope(
+        &bound_click,
+        "http://127.0.0.1:56658/a",
+        "loader-1",
+    )
+    .unwrap();
+    let tok_b = PolicyEngine::expected_cdp_bound_consent_scope(
+        &bound_click,
+        "http://127.0.0.1:56659/b",
+        "loader-1",
+    )
+    .unwrap();
+    let tok_nav2 = PolicyEngine::expected_cdp_bound_consent_scope(
+        &bound_click,
+        "http://127.0.0.1:56658/a",
+        "loader-2",
+    )
+    .unwrap();
+    assert_ne!(tok_a, tok_b);
+    assert_ne!(tok_a, tok_nav2);
+    assert!(std_pe
+        .evaluate_cdp_mutation_with_context(
+            &bound_click,
+            Some(&tok_a),
+            "http://127.0.0.1:56658/a",
+            "loader-1"
+        )
+        .is_allowed());
+    assert!(matches!(
+        std_pe.evaluate_cdp_mutation_with_context(
+            &bound_click,
+            Some(&tok_a),
+            "http://127.0.0.1:56659/b",
+            "loader-1"
+        ),
+        PolicyDecision::RequireConsent { ref expected_scope, .. } if expected_scope == &tok_b
+    ));
+    assert!(matches!(
+        std_pe.evaluate_cdp_mutation_with_context(
+            &bound_click,
+            Some(&tok_a),
+            "http://127.0.0.1:56658/a",
+            "loader-2"
+        ),
+        PolicyDecision::RequireConsent { ref expected_scope, .. } if expected_scope == &tok_nav2
+    ));
 }
 
 #[test]
