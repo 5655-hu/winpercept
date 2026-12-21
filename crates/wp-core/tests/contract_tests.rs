@@ -1152,6 +1152,7 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         flight_recorder_enabled: false,
         flight_events_count: 0,
         hud_enabled: false,
+        journal_path: None,
     };
     let back_st: SessionStatus = serde_json::from_str(&serde_json::to_string(&status).unwrap()).unwrap();
     assert_eq!(back_st.policy_profile, "standard");
@@ -2466,6 +2467,63 @@ fn journal_diagnostics_error_context_and_quarantine() {
     assert!(hdiag.ok);
     assert!(hdiag.checks.iter().any(|c| c.name == "wal_mode_probe" && c.status == "ok"));
     assert!(hdiag.checks.iter().any(|c| c.name == "sqlite_quick_check" && c.status == "ok"));
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn journal_same_path_noop_and_locked_quarantine() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use wp_core::journal::{describe_journal_files, quarantine_journal, same_path};
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!("wp_jlock_{}_{nonce}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+
+    // 1. same_path handles .., case difference, and verbatim \\?\ prefix.
+    let p_direct = base.join("journal.db");
+    let p_dotdot = base.join("sub").join("..").join("JOURNAL.DB");
+    let p_verbatim = std::path::PathBuf::from(format!(r"\\?\{}", p_direct.display()));
+    assert!(same_path(&p_direct, &p_dotdot));
+    assert!(same_path(&p_direct, &p_verbatim));
+
+    // 2. Absent files report size_bytes == None (OBS-006) and noop quarantine.
+    let metas = describe_journal_files(&p_direct);
+    assert!(metas.iter().all(|m| !m.exists && m.size_bytes.is_none()));
+    let noop = quarantine_journal(&p_direct).unwrap();
+    assert!(noop.ok && noop.noop && noop.backup_dir.is_none() && noop.moved_files.is_empty());
+
+    // 3. Exclusively locked journal returns JOURNAL_IN_USE and removes empty backup dir.
+    std::fs::write(&p_direct, b"SQLite format 3\0").unwrap();
+    let _exclusive = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&p_direct)
+        .expect("open exclusive lock");
+    let err = quarantine_journal(&p_direct)
+        .err()
+        .expect("locked file must refuse quarantine");
+    assert!(err.message.contains("JOURNAL_IN_USE"), "got: {}", err.message);
+    assert!(err.message.contains("os_error=Some(32)"), "got: {}", err.message);
+    assert!(
+        err.details
+            .as_deref()
+            .unwrap_or("")
+            .contains("empty_backup_dir_removed=true"),
+        "got details: {:?}",
+        err.details
+    );
+    let backups: Vec<_> = std::fs::read_dir(&base)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("journal-backup-"))
+        .collect();
+    assert!(backups.is_empty(), "empty backup dir should be cleaned up: {backups:?}");
+    drop(_exclusive);
 
     let _ = std::fs::remove_dir_all(&base);
 }

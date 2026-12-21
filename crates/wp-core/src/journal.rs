@@ -22,7 +22,7 @@ pub struct JournalFileMeta {
     pub exists: bool,
     pub is_dir: bool,
     pub readonly: bool,
-    pub size_bytes: u64,
+    pub size_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modified_ms: Option<u64>,
 }
@@ -88,6 +88,8 @@ pub struct JournalDiagnosticReport {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuarantineReport {
     pub ok: bool,
+    #[serde(default)]
+    pub noop: bool,
     pub backup_dir: Option<String>,
     pub moved_files: Vec<String>,
     pub note: String,
@@ -133,6 +135,60 @@ fn abs_display(path: &Path) -> String {
     }
 }
 
+fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
+    let raw = p.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// Canonicalize a path for identity comparisons, resolving existing symlinks/junctions,
+/// `..` segments, relative paths, 8.3 short names, and Windows verbatim `\\?\` prefixes.
+/// When the target file does not yet exist, canonicalizes its nearest existing ancestor.
+pub fn canonicalize_path_for_compare(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut tail = Vec::new();
+    let mut cur = abs.as_path();
+    let resolved = loop {
+        if cur.exists() {
+            if let Ok(canon) = std::fs::canonicalize(cur) {
+                break canon;
+            }
+        }
+        match (cur.file_name(), cur.parent()) {
+            (Some(name), Some(parent)) if !parent.as_os_str().is_empty() => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => break abs.clone(),
+        }
+    };
+    let mut out = resolved;
+    for part in tail.into_iter().rev() {
+        out.push(part);
+    }
+    strip_windows_verbatim_prefix(&out)
+}
+
+/// Compare two filesystem paths after canonicalization (case-insensitive on Windows).
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    let ca = canonicalize_path_for_compare(a);
+    let cb = canonicalize_path_for_compare(b);
+    #[cfg(windows)]
+    {
+        ca.to_string_lossy()
+            .eq_ignore_ascii_case(&cb.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        ca == cb
+    }
+}
+
 fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     let mut os = db_path.as_os_str().to_os_string();
     os.push(suffix);
@@ -161,7 +217,7 @@ pub fn describe_journal_files(path: &Path) -> Vec<JournalFileMeta> {
                     exists: true,
                     is_dir: meta.is_dir(),
                     readonly: meta.permissions().readonly(),
-                    size_bytes: meta.len(),
+                    size_bytes: Some(meta.len()),
                     modified_ms,
                 }
             }
@@ -171,7 +227,7 @@ pub fn describe_journal_files(path: &Path) -> Vec<JournalFileMeta> {
                 exists: false,
                 is_dir: false,
                 readonly: false,
-                size_bytes: 0,
+                size_bytes: None,
                 modified_ms: None,
             },
         })
@@ -189,9 +245,10 @@ pub fn format_sidecars_summary(files: &[JournalFileMeta]) -> String {
                 format!("{}=DIR", f.kind)
             } else {
                 let mode = if f.readonly { "ro" } else { "rw" };
+                let size = f.size_bytes.unwrap_or(0);
                 match f.modified_ms {
-                    Some(ms) => format!("{}={}B({mode},t={ms})", f.kind, f.size_bytes),
-                    None => format!("{}={}B({mode})", f.kind, f.size_bytes),
+                    Some(ms) => format!("{}={size}B({mode},t={ms})", f.kind),
+                    None => format!("{}={size}B({mode})", f.kind),
                 }
             }
         })
@@ -405,16 +462,17 @@ pub fn diagnose_journal(path: &Path, run_write_probe: bool) -> JournalDiagnostic
 
     if db_meta.exists && !db_meta.is_dir {
         let mut header_valid = false;
-        if db_meta.size_bytes == 0 {
+        let db_size = db_meta.size_bytes.unwrap_or(0);
+        if db_size == 0 {
             checks.push(DiagnosticCheck::warn(
                 "sqlite_header",
                 "journal file is 0 bytes (empty/uninitialized)",
                 "SQLite will initialize it on next daemon start",
             ));
-        } else if db_meta.size_bytes < 16 {
+        } else if db_size < 16 {
             checks.push(DiagnosticCheck::fail(
                 "sqlite_header",
-                format!("journal file is truncated ({} bytes < 16)", db_meta.size_bytes),
+                format!("journal file is truncated ({db_size} bytes < 16)"),
                 "back up and reset with 'winpercept doctor --quarantine-journal --yes'",
             ));
         } else {
@@ -542,6 +600,7 @@ pub fn quarantine_journal(path: &Path) -> Result<QuarantineReport, WpError> {
     if existing.is_empty() {
         return Ok(QuarantineReport {
             ok: true,
+            noop: true,
             backup_dir: None,
             moved_files: Vec::new(),
             note: format!("no journal files found at {}", abs_display(path)),
@@ -584,22 +643,42 @@ pub fn quarantine_journal(path: &Path) -> Result<QuarantineReport, WpError> {
         };
         let dst = backup_dir.join(name);
         std::fs::rename(&src, &dst).map_err(|e| {
+            let os = e.raw_os_error();
+            let in_use = matches!(os, Some(32) | Some(33));
+            let empty_backup_removed = if moved_files.is_empty() {
+                std::fs::remove_dir(&backup_dir).is_ok()
+            } else {
+                false
+            };
+            let prefix = if in_use {
+                "JOURNAL_IN_USE: file is locked by another process; "
+            } else {
+                ""
+            };
+            let hint = if in_use {
+                "stop the daemon or process holding this journal (e.g. 'winpercept session-control shutdown --pipe <PIPE>') and retry"
+            } else {
+                "inspect directory permissions and file locks before retrying"
+            };
             WpError::new(
                 ErrorCode::InternalError,
                 format!(
-                    "failed moving '{}' -> '{}' (os_error={:?}): {e}",
+                    "{prefix}failed moving '{}' -> '{}' (os_error={os:?}): {e}",
                     src.display(),
-                    dst.display(),
-                    e.raw_os_error()
+                    dst.display()
                 ),
             )
-            .with_details(format!("already_moved={moved_files:?}; backup_dir={}", abs_display(&backup_dir)))
+            .with_details(format!(
+                "already_moved={moved_files:?}; backup_dir={}; empty_backup_dir_removed={empty_backup_removed}; hint={hint}",
+                abs_display(&backup_dir)
+            ))
         })?;
         moved_files.push(abs_display(&dst));
     }
 
     Ok(QuarantineReport {
         ok: true,
+        noop: false,
         backup_dir: Some(abs_display(&backup_dir)),
         moved_files,
         note: "old idempotency_key replay history was preserved in backup_dir and will NOT migrate to the new journal".into(),

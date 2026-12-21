@@ -839,6 +839,8 @@ pub struct SessionStatus {
     pub flight_events_count: usize,
     #[serde(default)]
     pub hud_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
