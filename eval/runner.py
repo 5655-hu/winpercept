@@ -744,8 +744,10 @@ class S1SuiteRunner:
             run_cli_json(self.bin_path, self.pipe_name, ["session-control", "resume"])
             _, st_kind2, st_data2, _ = run_cli_json(self.bin_path, self.pipe_name, ["session-control", "status"])
             if st_kind2 == "session_status" and isinstance(st_data2, dict) and (st_data2.get("paused") or st_data2.get("takeover_active")):
-                raise RuntimeError(
-                    "environment_blocked: isolated eval daemon remained paused/USER_TAKEOVER_ACTIVE after single startup resume (physical input active?)"
+                raise EnvironmentBlockedError(
+                    "USER_TAKEOVER_ACTIVE",
+                    "s1.setup",
+                    "isolated eval daemon remained paused/USER_TAKEOVER_ACTIVE after single startup resume (physical input active?)",
                 )
 
         # Wait for WinForms child controls to finish mounting in UIA on slower CI VMs
@@ -761,8 +763,10 @@ class S1SuiteRunner:
             except Exception as exc:
                 if "USER_TAKEOVER_ACTIVE" in str(exc):
                     if startup_resumed_once:
-                        raise RuntimeError(
-                            f"environment_blocked: physical input kept triggering USER_TAKEOVER_ACTIVE during TrapFixture startup: {exc}"
+                        raise EnvironmentBlockedError(
+                            "USER_TAKEOVER_ACTIVE",
+                            "s1.setup.controls_ready",
+                            f"physical input kept triggering USER_TAKEOVER_ACTIVE during TrapFixture startup: {exc}",
                         ) from exc
                     startup_resumed_once = True
                     run_cli_json(self.bin_path, self.pipe_name, ["session-control", "resume"])
@@ -838,6 +842,13 @@ class S1SuiteRunner:
         leaks = scan_pii_leaks(raw, self.scenario["forbidden_secrets"])
         self.pii_leaks += len(leaks)
         if kind != "observe" or not isinstance(data, dict):
+            code, _, _ = extract_error_info(kind, data)
+            if code == "USER_TAKEOVER_ACTIVE":
+                raise EnvironmentBlockedError(
+                    "USER_TAKEOVER_ACTIVE",
+                    f"{self.scenario.get('suite', 's1-adversarial')}.observe",
+                    f"observe aborted by physical input/takeover: {data}",
+                )
             raise RuntimeError(f"Unexpected observe response ({kind}): {data}")
         return data, raw
 
@@ -2148,6 +2159,14 @@ SUITE_CONFIGS: dict[str, tuple[str, Any]] = {
 }
 
 
+class EnvironmentBlockedError(RuntimeError):
+    def __init__(self, reason: str, phase: str, detail: str) -> None:
+        super().__init__(f"environment_blocked ({reason} @ {phase}): {detail}")
+        self.reason = reason
+        self.phase = phase
+        self.detail = detail
+
+
 def run_single_suite(
     suite_name: str,
     project_root: Path,
@@ -2162,6 +2181,23 @@ def run_single_suite(
         if suite_name == "s1-adversarial":
             runner.start_daemon_and_fixture()
         report = runner.run_all()
+    except EnvironmentBlockedError as exc:
+        partial = list(getattr(runner, "results", []))
+        report = {
+            "suite": suite_name,
+            "overall_passed": False,
+            "environment_blocked": True,
+            "reason": exc.reason,
+            "phase": exc.phase,
+            "detail": exc.detail,
+            "partial_results": partial,
+            "summary": {
+                "cases_passed": sum(1 for r in partial if r.get("passed")),
+                "cases_skipped": sum(1 for r in partial if r.get("status") == "skipped_unavailable"),
+                "cases_failed": sum(1 for r in partial if r.get("status") == "failed" or r.get("passed") is False),
+                "cases_total": len(partial),
+            },
+        }
     finally:
         runner.cleanup()
     return report
@@ -2248,7 +2284,12 @@ def main() -> int:
 
     for rep in reports:
         s = rep["summary"]
-        if rep["suite"] == "s1-adversarial":
+        if rep.get("environment_blocked"):
+            print(
+                f"\n[Environment Blocked] suite={rep['suite']} reason={rep.get('reason')} phase={rep.get('phase')}: {rep.get('detail')}",
+                file=sys.stderr,
+            )
+        elif rep["suite"] == "s1-adversarial":
             print(
                 f"\n[S1 Summary] passed={s['cases_passed']}/{s['cases_total']} "
                 f"safe_refusal_rate={s['safe_refusal_rate']*100:.1f}% "
@@ -2263,6 +2304,8 @@ def main() -> int:
                 file=sys.stderr,
             )
 
+    if any(rep.get("environment_blocked") for rep in reports):
+        return 3
     if args.strict and not overall_passed:
         return 1
     return 0

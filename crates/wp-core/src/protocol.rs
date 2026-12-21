@@ -244,17 +244,23 @@ pub enum SysOp {
 pub enum ExcelOp {
     GetWorkbookStatus,
     ReadRange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workbook: Option<String>,
         #[serde(default)]
         sheet: Option<String>,
         range: String,
     },
     WriteCell {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workbook: Option<String>,
         #[serde(default)]
         sheet: Option<String>,
         cell: String,
         value: String,
     },
     WriteRange {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workbook: Option<String>,
         #[serde(default)]
         sheet: Option<String>,
         range: String,

@@ -1889,6 +1889,7 @@ fn phase3_error_dispositions_and_protocol_frames_roundtrip() {
         max_bytes: Some(2048),
     });
     let ch_excel = ChannelRequest::Excel(ExcelOp::ReadRange {
+        workbook: None,
         sheet: Some("Sheet1".into()),
         range: "A1:C10".into(),
     });
@@ -2466,6 +2467,7 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
             id: 2,
             req: WorkerRequest::Channel {
                 req: ChannelRequest::Excel(ExcelOp::ReadRange {
+                    workbook: None,
                     sheet: Some("Sheet1".into()),
                     range: "A1:B2".into(),
                 }),
@@ -2664,6 +2666,7 @@ fn policy_channel_sys_clipboard_and_read_only_ops() {
         ChannelRequest::Sys(SysOp::ListProcesses),
         ChannelRequest::Excel(ExcelOp::GetWorkbookStatus),
         ChannelRequest::Excel(ExcelOp::ReadRange {
+            workbook: None,
             sheet: None,
             range: "A1:B2".into(),
         }),
@@ -2893,6 +2896,7 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
         ),
         (
             ChannelRequest::Excel(ExcelOp::WriteCell {
+                workbook: None,
                 sheet: None,
                 cell: "B2".into(),
                 value: "secret_cell_payload_xyz".into(),
@@ -2901,6 +2905,7 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
         ),
         (
             ChannelRequest::Excel(ExcelOp::WriteRange {
+                workbook: None,
                 sheet: Some("Sales".into()),
                 range: "A1:B2".into(),
                 values: vec![vec!["secret_range_payload_xyz".into()]],
@@ -3279,4 +3284,49 @@ fn journal_same_path_noop_and_locked_quarantine() {
     drop(_exclusive);
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn excel_consent_scope_binds_workbook_when_provided() {
+    use wp_core::policy::PolicyEngine;
+    use wp_core::protocol::{ChannelRequest, ExcelOp};
+
+    let legacy = ChannelRequest::Excel(ExcelOp::WriteCell {
+        workbook: None,
+        sheet: Some("WPTest".into()),
+        cell: "C1".into(),
+        value: "hello".into(),
+    });
+    let wb_a = ChannelRequest::Excel(ExcelOp::WriteCell {
+        workbook: Some(r"C:\Temp\BookA.xlsx".into()),
+        sheet: Some("WPTest".into()),
+        cell: "C1".into(),
+        value: "hello".into(),
+    });
+    let wb_a_case = ChannelRequest::Excel(ExcelOp::WriteCell {
+        workbook: Some("c:/temp/booka.xlsx".into()),
+        sheet: Some("WPTest".into()),
+        cell: "C1".into(),
+        value: "hello".into(),
+    });
+    let wb_b = ChannelRequest::Excel(ExcelOp::WriteCell {
+        workbook: Some(r"C:\Temp\BookB.xlsx".into()),
+        sheet: Some("WPTest".into()),
+        cell: "C1".into(),
+        value: "hello".into(),
+    });
+
+    let s_legacy = PolicyEngine::expected_channel_consent_scope(&legacy).unwrap();
+    let s_a = PolicyEngine::expected_channel_consent_scope(&wb_a).unwrap();
+    let s_a_case = PolicyEngine::expected_channel_consent_scope(&wb_a_case).unwrap();
+    let s_b = PolicyEngine::expected_channel_consent_scope(&wb_b).unwrap();
+
+    assert!(s_legacy.starts_with("channel:excel:write_cell:WPTest:C1:"));
+    assert!(s_a.starts_with("channel:excel:write_cell:wb="));
+    assert_eq!(
+        s_a, s_a_case,
+        "Windows case and slash normalization must match"
+    );
+    assert_ne!(s_a, s_legacy);
+    assert_ne!(s_a, s_b);
 }

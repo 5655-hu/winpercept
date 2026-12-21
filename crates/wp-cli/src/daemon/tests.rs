@@ -1165,11 +1165,13 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
             text: "sk-test1234567890abcdefghijklmnop".into(),
         }),
         ChannelRequest::Excel(ExcelOp::WriteCell {
+            workbook: None,
             sheet: Some("Sheet1".into()),
             cell: "B2".into(),
             value: "42".into(),
         }),
         ChannelRequest::Excel(ExcelOp::WriteRange {
+            workbook: None,
             sheet: None,
             range: "A1:B2".into(),
             values: vec![vec!["1".into(), "2".into()]],
