@@ -49,9 +49,10 @@ WinPercept meets the [SignPath Foundation](https://signpath.org/terms) eligibili
 
 Never commit signing certificates, `.pfx` files, API tokens, or passwords to the repository.
 
-- **Authentication**: Use GitHub Actions OIDC (`id-token: write`) or SignPath's GitHub App artifact pull model so the CI runner never handles raw private keys.
+- **Workflow template**: See `.github/workflows/release.yml` (triggered on `v*` tag push or manual `workflow_dispatch`). Configure repository variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, and `SIGNPATH_SIGNING_POLICY_SLUG`, plus repository secret `SIGNPATH_API_TOKEN` after SignPath Foundation approves the project.
+- **Authentication**: Uses repository secret `SIGNPATH_API_TOKEN` (never committed) with `signpath/github-action-submit-signing-request@v3` and `github-artifact-id` so the CI runner never handles raw private keys. If those settings are absent, the workflow safely packages an unsigned release archive with `SHA256SUMS.txt`.
 - **Pipeline Steps**:
-  1. Checkout tag `v*` and run `cargo test --workspace` + `uv run python packaging/release/audit_licenses.py`.
+  1. Checkout tag `v*` and run `cargo test --workspace` + `python packaging/release/audit_licenses.py`.
   2. Build unsigned `target/release/winpercept.exe` via `cargo build --release --locked --workspace` and upload it as an intermediate workflow artifact.
-  3. Trigger `signpath/github-action-submit-signing-request` (referencing `organization-id`, `project-slug`, `signing-policy-slug`, and OIDC / organization-configured GitHub App integration—zero private key material in repo).
-  4. Download the signed `winpercept.exe`, repackage the flat-root zip (`winpercept.exe`, `config/*.toml`, `LICENSE`), compute final `SHA256SUMS.txt`, and attach both the `.zip` and `SHA256SUMS.txt` to the GitHub Release.
+  3. Trigger `signpath/github-action-submit-signing-request@v3` (referencing `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, and `SIGNPATH_SIGNING_POLICY_SLUG`—zero private key material in repo).
+  4. Verify `Get-AuthenticodeSignature` status is `Valid`, repackage the flat-root zip (`winpercept.exe`, `config/*.toml`, `LICENSE`), compute final `SHA256SUMS.txt`, and create a draft GitHub Release (`gh release create --draft`) without overwriting existing releases.
