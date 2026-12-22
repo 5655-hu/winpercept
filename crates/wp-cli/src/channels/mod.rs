@@ -33,10 +33,13 @@ impl ChannelRouter {
         req: ChannelRequest,
         sys_guard: Option<SysReadGuard>,
         cdp_guard: Option<CdpPageGuard>,
+        excel_guard: Option<String>,
     ) -> Result<ChannelResponse, WpError> {
         match req {
             ChannelRequest::Sys(op) => sys::execute_sys(op, sys_guard),
-            ChannelRequest::Excel(op) => self.excel.execute(op, Duration::from_secs(4)),
+            ChannelRequest::Excel(op) => {
+                self.excel.execute(op, excel_guard, Duration::from_secs(4))
+            }
             ChannelRequest::Cdp(op) => self.cdp.execute_guarded(op, cdp_guard),
         }
     }

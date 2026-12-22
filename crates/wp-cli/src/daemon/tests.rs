@@ -1021,7 +1021,14 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
 
     // Mutating channel op blocked during takeover freeze, rejects alias 'first', and binds origin/nav consent (`WP-047`).
     let (mut eng, tk) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
-    eng.set_cdp_context_override(Some(("http://127.0.0.1:56658".into(), "nav-1".into())));
+    let fp_save = r#"{"tag":"button","text":"Save"}"#;
+    let fp_delete = r#"{"tag":"button","text":"Delete"}"#;
+    eng.set_cdp_context_override(Some(wp_core::protocol::CdpPageGuard {
+        origin: "http://127.0.0.1:56658".into(),
+        loader_id: "nav-1".into(),
+        url: "http://127.0.0.1:56658/app".into(),
+        dom_fingerprint: fp_save.into(),
+    }));
 
     let alias_req = ChannelRequest::Cdp(CdpOp::ClickSelector {
         port: Some(9222),
@@ -1057,6 +1064,8 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
         &click_req,
         "http://127.0.0.1:56658",
         "nav-1",
+        "http://127.0.0.1:56658/app",
+        fp_save,
     )
     .unwrap();
 
@@ -1091,13 +1100,54 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     assert_eq!(cdp_ok.channel, ChannelKind::Cdp);
 
     // Same token reused after cross-origin navigation -> CONSENT_REQUIRED.
-    eng.set_cdp_context_override(Some(("http://127.0.0.1:56659".into(), "nav-1".into())));
+    eng.set_cdp_context_override(Some(wp_core::protocol::CdpPageGuard {
+        origin: "http://127.0.0.1:56659".into(),
+        loader_id: "nav-1".into(),
+        url: "http://127.0.0.1:56659/app".into(),
+        dom_fingerprint: fp_save.into(),
+    }));
     let DaemonResponse::Error(cross_origin_err) = eng.handle(DaemonRequest::ChannelOp(
-        ChannelOpRequest::new(click_req).with_consent_token(Some(expected_tok)),
+        ChannelOpRequest::new(click_req.clone()).with_consent_token(Some(expected_tok.clone())),
     )) else {
         panic!("expected ConsentRequired after cross-origin navigation");
     };
     assert_eq!(cross_origin_err.code, ErrorCode::ConsentRequired);
+
+    // Same token reused after same-document pushState, #hash route, or DOM rewrite -> CONSENT_REQUIRED.
+    for drifted in [
+        wp_core::protocol::CdpPageGuard {
+            origin: "http://127.0.0.1:56658".into(),
+            loader_id: "nav-1".into(),
+            url: "http://127.0.0.1:56658/admin/delete".into(),
+            dom_fingerprint: fp_save.into(),
+        },
+        wp_core::protocol::CdpPageGuard {
+            origin: "http://127.0.0.1:56658".into(),
+            loader_id: "nav-1".into(),
+            url: "http://127.0.0.1:56658/app#danger".into(),
+            dom_fingerprint: fp_save.into(),
+        },
+        wp_core::protocol::CdpPageGuard {
+            origin: "http://127.0.0.1:56658".into(),
+            loader_id: "nav-1".into(),
+            url: "http://127.0.0.1:56658/app".into(),
+            dom_fingerprint: fp_delete.into(),
+        },
+        wp_core::protocol::CdpPageGuard {
+            origin: "http://127.0.0.1:56658".into(),
+            loader_id: "none".into(),
+            url: "http://127.0.0.1:56658/app".into(),
+            dom_fingerprint: fp_save.into(),
+        },
+    ] {
+        eng.set_cdp_context_override(Some(drifted));
+        let DaemonResponse::Error(err) = eng.handle(DaemonRequest::ChannelOp(
+            ChannelOpRequest::new(click_req.clone()).with_consent_token(Some(expected_tok.clone())),
+        )) else {
+            panic!("expected ConsentRequired on same-document/missing-loader drift");
+        };
+        assert_eq!(err.code, ErrorCode::ConsentRequired);
+    }
 }
 
 #[test]
@@ -1236,7 +1286,13 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
     let (mut eng_ro, _) = make_engine(Arc::clone(&st), PolicyProfile::Readonly);
     let (mut eng_vm, _) = make_engine(Arc::clone(&st), PolicyProfile::VmSandbox);
     let (mut eng_std, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
-    eng_std.set_cdp_context_override(Some(("http://127.0.0.1:9222".into(), "nav-1".into())));
+    let fp_std = r#"{"tag":"button","text":"Go"}"#;
+    eng_std.set_cdp_context_override(Some(wp_core::protocol::CdpPageGuard {
+        origin: "http://127.0.0.1:9222".into(),
+        loader_id: "nav-1".into(),
+        url: "http://127.0.0.1:9222/app".into(),
+        dom_fingerprint: fp_std.into(),
+    }));
 
     for op in mutating_ops {
         let scope = match &op {
@@ -1245,6 +1301,8 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
                     &op,
                     "http://127.0.0.1:9222",
                     "nav-1",
+                    "http://127.0.0.1:9222/app",
+                    fp_std,
                 )
                 .unwrap()
             }
