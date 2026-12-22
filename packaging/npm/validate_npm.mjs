@@ -92,8 +92,8 @@ function main() {
     `winpercept.js --help failed (${helpRun.status}): ${helpRun.stderr}`
   );
   assert.ok(
-    /^winpercept v1\.\d+\.\d+/m.test(helpRun.stdout),
-    `Expected 'winpercept v1.x.y' in --help stdout, got:\n${helpRun.stdout}`
+    /^winpercept v(?:1|2)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/m.test(helpRun.stdout),
+    `Expected 'winpercept v1.x.y' or 'winpercept v2.x.y(-pre)' in --help stdout, got:\n${helpRun.stdout}`
   );
   assert.equal(
     helpRun.stderr.trim(),

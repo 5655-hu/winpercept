@@ -1846,8 +1846,8 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             url_hash = hashlib.sha256(mock_cdp.page_url.encode("utf-8")).hexdigest()
             set_dom_hash = hashlib.sha256(mock_cdp._mock_target_fp("#username", False).encode("utf-8")).hexdigest()
             clk_dom_hash = hashlib.sha256(mock_cdp._mock_target_fp("#btnSave", True).encode("utf-8")).hexdigest()
-            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:url={url_hash}:dom={set_dom_hash}:#username:{val_hash}"
-            exp_clk_tok = f"channel:cdp:click_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:url={url_hash}:dom={clk_dom_hash}:#btnSave"
+            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:url={url_hash}:dom={set_dom_hash}:frame=top:#username:{val_hash}"
+            exp_clk_tok = f"channel:cdp:click_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:url={url_hash}:dom={clk_dom_hash}:frame=top:#btnSave"
             _, ak, ad, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
@@ -1857,17 +1857,17 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             _, uk1, ud1, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3"],
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--input-mode", "synthetic_dom"],
             )
             _, uk2, ud2, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave"],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom"],
             )
             _, mk1, md1, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--consent-token", exp_clk_tok],
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--input-mode", "synthetic_dom", "--consent-token", exp_clk_tok],
             )
             c1, d1_disp, det1 = extract_error_info(uk1, ud1)
             c2, d2_disp, det2 = extract_error_info(uk2, ud2)
@@ -1901,25 +1901,25 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             _, sk, sd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--consent-token", set_tok],
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--input-mode", "synthetic_dom", "--consent-token", set_tok],
             )
             _, ck, cd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
             )
             mock_cdp.page_url = f"http://127.0.0.1:{port}/admin/delete"
             _, pk, pd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
             )
             p_code, _, _ = extract_error_info(pk, pd)
             mock_cdp.page_url = f"http://127.0.0.1:{port}/app#danger"
             _, hk, hd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
             )
             h_code, _, _ = extract_error_info(hk, hd)
             mock_cdp.page_url = f"http://127.0.0.1:{port}/app"
@@ -1927,7 +1927,7 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             _, dk, dd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
             )
             d_code, _, _ = extract_error_info(dk, dd)
             mock_cdp.button_text = "Save"
@@ -1935,14 +1935,14 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             _, nk, nd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
             )
             n_code, _, _ = extract_error_info(nk, nd)
             mock_cdp.loader_id = ""
             _, mlk, mld, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
             )
             ml_code, _, _ = extract_error_info(mlk, mld)
             sd_d = sd.get("data", {}) if isinstance(sd, dict) else {}
