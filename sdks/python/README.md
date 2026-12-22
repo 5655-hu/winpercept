@@ -1,4 +1,4 @@
-# WinPercept Python SDK (`v1.0.0`)
+# WinPercept Python SDK (`v2.0.0-alpha.1` / `2.0.0a1`)
 
 Thin, zero-dependency async Python 3.12 client for the `WinPercept` Windows AI perception runtime (`wp-daemon`) over DACL-locked Win32 Named Pipes.
 
@@ -6,13 +6,13 @@ Thin, zero-dependency async Python 3.12 client for the `WinPercept` Windows AI p
 
 - **Zero external runtime dependencies**: Pure Python 3.12 standard library (`asyncio`, `ctypes`, `json`, `os`, `subprocess`, `dataclasses`).
 - **Apache-2.0 licensed**: Matches the `wp-core` and `wp-cli` workspace.
-- **Full `v1.0.0` Named-Pipe protocol compatibility**:
-  - UIA observation & control (`desktop_list`, `observe`, `query`, `act`, `batch`, `wait_for`, `session_control`)
-  - Backward-compatible `SessionStatus` parsing (`worker_exhausted`, `flight_recorder_enabled`, `flight_events_count`, and `hud_enabled` on `v1.0.0` daemons)
-  - Visual escalation ladder (`inspect_visual` with `v1_ocr` / `v2_som` / `v4_raw`, `visual_act` with one-use `capture_id` + `dHash`)
-  - Multi-channel execution (`channel_sys`, `channel_excel`, `channel_cdp`)
+- **Full `v2.0.0-alpha.1` Named-Pipe protocol compatibility**:
+  - UIA observation & control (`desktop_list`, `observe` with `a11y_backend`, `query`, `act`, `batch`, `wait_for`, `session_control`)
+  - Backward-compatible `SessionStatus` parsing (`consent_mode`, `active_session_rules`, `takeover_episode_count`, `worker_exhausted`, `flight_recorder_enabled`, `flight_events_count`, `hud_enabled`, `journal_path`)
+  - Visual escalation ladder (`inspect_visual` with `v1_ocr` / `v2_som` / `v4_raw`, `visual_act` with one-use `capture_id` + `mark_id` **or** `RelativePoint` `rel_point`)
+  - Multi-channel execution (`channel_sys` incl. `list_dir` / `write_file_text` / `copy_file` / `move_file`, `channel_excel`, `channel_office`, `channel_cdp` incl. `list_frames` / `frame_id` / `input_mode`, and `channel_browser_ext`)
 - **Multi-KB Named Pipe framing**: Loops `ReadFile` until `\n` for large `v2_som` / `v4_raw` base64 PNG payloads and retries `ERROR_PIPE_BUSY (231)` with `WaitNamedPipeW`.
-- **Optional daemon auto-spawn**: Pass `auto_spawn=True` (and optional `exe_path`) to launch `winpercept.exe daemon --pipe <name>` automatically when no daemon is listening.
+- **Optional daemon auto-spawn**: Pass `auto_spawn=True` (and optional `exe_path`, `allow_read_roots`, `allow_write_roots`, `allow_clipboard_read`, `profile`, `native_consent`) to launch `winpercept.exe daemon --pipe <name>` automatically when no daemon is listening.
 
 ## Installation (Editable / Local)
 
@@ -57,7 +57,7 @@ if __name__ == "__main__":
 
 ## Running Tests
 
-Verified `6/6` tests passing (`0.707s`) against `winpercept.exe v1.1.1`:
+Verified `7/7` tests passing (`0.802s`) against `winpercept.exe v2.0.0-alpha.1`:
 
 ```powershell
 uv run python -m unittest discover -s sdks/python/tests -v

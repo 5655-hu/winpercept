@@ -27,6 +27,7 @@ from winpercept import (  # noqa: E402
     ChannelResponse,
     InspectVisualReceipt,
     Rect,
+    RelativePoint,
     SessionStatus,
     WinPerceptClient,
     WinPerceptError,
@@ -697,6 +698,163 @@ class SdkUnitTests(IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_v20_rel_point_office_browser_ext_and_sys_ops(self) -> None:
+        self.assertEqual(
+            normalize_channel_op("sys", "list-dir", {"path": r"C:\tmp", "max_entries": 20}),
+            {"channel": "sys", "op": {"op": "list_dir", "path": r"C:\tmp", "max_entries": 20}},
+        )
+        self.assertEqual(
+            normalize_channel_op(
+                "sys",
+                "write-file",
+                {"path": r"C:\tmp\a.txt", "content": "hi", "create_if_missing": True},
+                consent_token="tok_w",
+            ),
+            {
+                "channel": "sys",
+                "op": {
+                    "op": "write_file_text",
+                    "path": r"C:\tmp\a.txt",
+                    "content": "hi",
+                    "create_if_missing": True,
+                },
+                "consent_token": "tok_w",
+            },
+        )
+        self.assertEqual(
+            normalize_channel_op(
+                "sys", "copy-file", {"src": "a", "dst": "b", "overwrite": False}
+            )["op"]["op"],
+            "copy_file",
+        )
+        self.assertEqual(
+            normalize_channel_op(
+                "sys", "move-file", {"src": "a", "dst": "b", "overwrite": True}
+            )["op"]["op"],
+            "move_file",
+        )
+        self.assertEqual(
+            normalize_channel_op("browser-ext", "tabs", {}),
+            {"channel": "browser_ext", "op": {"op": "list_approved_tabs"}},
+        )
+        self.assertEqual(
+            normalize_channel_op("cdp", "list-frames", {"port": 9222, "target_id": "t1"}),
+            {"channel": "cdp", "op": {"op": "list_frames", "port": 9222, "target_id": "t1"}},
+        )
+        self.assertEqual(
+            normalize_channel_op(
+                "office",
+                "set-slide-text",
+                {"app": "powerpoint", "slide_index": 1, "shape_index": 2, "text": "标题"},
+                consent_token="tok_off",
+            ),
+            {
+                "channel": "office",
+                "op": {
+                    "op": "set_slide_text",
+                    "app": "powerpoint",
+                    "slide_index": 1,
+                    "shape_index": 2,
+                    "text": "标题",
+                },
+                "consent_token": "tok_off",
+            },
+        )
+
+        sent: list[dict] = []
+
+        async def fake_request(req: dict):
+            sent.append(req)
+            m = req["method"]
+            if m == "visual_act":
+                return "act", {
+                    "status": "verified",
+                    "ref_id": "cap_1:rel(0.250,0.750)",
+                    "epoch": 2,
+                    "channel": "visual",
+                    "detail": "ok",
+                }
+            if m == "channel_op":
+                return "channel_op", {
+                    "channel": req["params"]["channel"],
+                    "ok": True,
+                    "summary": "ok",
+                    "data": {},
+                    "elapsed_ms": 1.0,
+                }
+            if m == "session_control":
+                return "session_status", {
+                    "daemon_pid": 12,
+                    "paused": False,
+                    "active_epoch": 2,
+                    "active_snapshot_id": "snap_2",
+                    "live_refs": 3,
+                    "tombstoned_refs": 0,
+                    "journal_entries": 1,
+                    "takeover_episode_count": 1,
+                    "consent_mode": "deterministic",
+                    "active_session_rules": 2,
+                    "hud_enabled": True,
+                }
+            raise AssertionError(m)
+
+        async with WinPerceptClient(pipe_name=r"\\.\pipe\winpercept-v20-unit") as wp:
+            with patch.object(wp, "request", side_effect=fake_request):
+                with self.assertRaises(ValueError):
+                    await wp.visual_act("cap_1")
+                with self.assertRaises(ValueError):
+                    await wp.visual_act("cap_1", mark_id="v1", rel_point=(0.5, 0.5))
+                with self.assertRaises(ValueError):
+                    await wp.visual_act("cap_1", rel_point=RelativePoint(1.2, 0.5))
+
+                vact = await wp.visual_act(
+                    "cap_1",
+                    rel_point=RelativePoint(0.25, 0.75, patch_px=48),
+                    action="click",
+                )
+                self.assertEqual(vact.channel, "visual")
+                await wp.channel_office(
+                    "replace_text",
+                    app="word",
+                    document=r"C:\tmp\demo.docx",
+                    find="old",
+                    replace="new",
+                    consent_token="tok_rep",
+                )
+                await wp.channel_browser_ext(
+                    "set_value",
+                    tab_id=7,
+                    frame_id=2,
+                    selector="#name",
+                    value="你好",
+                    consent_token="tok_ext",
+                )
+                await wp.channel_cdp(
+                    "click",
+                    port=9222,
+                    target_id="t1",
+                    frame_id="f1",
+                    selector="#btn",
+                    input_mode="trusted_input",
+                )
+                st = await wp.session_control("status")
+                self.assertEqual(st.consent_mode, "deterministic")
+                self.assertEqual(st.active_session_rules, 2)
+                self.assertTrue(st.hud_enabled)
+                self.assertEqual(st.takeover_episode_count, 1)
+
+        self.assertNotIn("mark_id", sent[0]["params"])
+        self.assertEqual(
+            sent[0]["params"]["rel_point"],
+            {"x_norm": 0.25, "y_norm": 0.75, "patch_px": 48},
+        )
+        self.assertEqual(sent[1]["params"]["channel"], "office")
+        self.assertEqual(sent[1]["params"]["consent_token"], "tok_rep")
+        self.assertEqual(sent[2]["params"]["channel"], "browser_ext")
+        self.assertEqual(sent[2]["params"]["op"]["frame_id"], 2)
+        self.assertEqual(sent[2]["params"]["consent_token"], "tok_ext")
+        self.assertEqual(sent[3]["params"]["op"]["input_mode"], "trusted_input")
+
 
 class SdkLiveDaemonIntegrationTests(IsolatedAsyncioTestCase):
     async def test_live_isolated_daemon_lifecycle(self) -> None:
@@ -732,6 +890,13 @@ class SdkLiveDaemonIntegrationTests(IsolatedAsyncioTestCase):
                         ch = await wp.channel_sys("list_processes")
                         self.assertTrue(ch.ok)
                         self.assertEqual(ch.channel, "sys")
+                        self.assertEqual(status.consent_mode, "deterministic")
+                        with self.assertRaises(WinPerceptError) as ext_err:
+                            await wp.channel_browser_ext("tabs")
+                        self.assertEqual(ext_err.exception.code, "POLICY_DENIED")
+                        with self.assertRaises(WinPerceptError) as dir_err:
+                            await wp.channel_sys("list_dir", path=tmpdir)
+                        self.assertEqual(dir_err.exception.code, "POLICY_DENIED")
                     else:
                         # Binary on disk predates v0.3 ChannelOp; verify typed WinPerceptError round-trip.
                         with self.assertRaises(WinPerceptError) as ctx:
