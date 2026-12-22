@@ -603,6 +603,10 @@ pub struct VisualActRequest {
     pub consent_token: Option<String>,
 }
 
+fn default_onnx_timeout_ms() -> u64 {
+    1500
+}
+
 /// Worker-level visual capture request (receives pre-computed password rects from daemon).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisualCaptureRequest {
@@ -616,6 +620,12 @@ pub struct VisualCaptureRequest {
     pub raw_max_edge: u32,
     pub som_max_marks: usize,
     pub caller_supports_vision: bool,
+    #[serde(default)]
+    pub onnx_sidecar_enabled: bool,
+    #[serde(default)]
+    pub onnx_sidecar_pipe: String,
+    #[serde(default = "default_onnx_timeout_ms")]
+    pub onnx_timeout_ms: u64,
 }
 
 /// Raw capture output returned from the `--worker-mode` process before `capture_id` minting.
@@ -719,6 +729,8 @@ pub enum WorkerRequest {
         max_visited: usize,
         max_depth: usize,
         timeout_ms: u64,
+        #[serde(default = "default_true")]
+        enable_msaa_fallback: bool,
     },
     HitTest5Pt {
         hwnd: u64,

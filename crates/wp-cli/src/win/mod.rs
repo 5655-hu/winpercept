@@ -5,6 +5,8 @@ pub(crate) mod capture;
 pub mod events;
 pub mod gates;
 pub mod input;
+pub mod msaa;
+pub mod onnx;
 pub(crate) mod som;
 pub mod visual;
 
@@ -328,9 +330,19 @@ pub fn walk_window(
     timeout_ms: u64,
 ) -> Result<(WindowSummary, RawNode, usize, bool, f64), WpError> {
     let never = AtomicBool::new(false);
-    walk_window_with_cancel(target, max_visited, max_depth, timeout_ms, &never)
+    let (win, root, visited, timed_out, elapsed_ms, _backend) =
+        walk_window_with_cancel_and_backend(
+            target,
+            max_visited,
+            max_depth,
+            timeout_ms,
+            &never,
+            false,
+        )?;
+    Ok((win, root, visited, timed_out, elapsed_ms))
 }
 
+#[allow(dead_code)]
 pub fn walk_window_with_cancel(
     target: &WindowTarget,
     max_visited: usize,
@@ -338,6 +350,26 @@ pub fn walk_window_with_cancel(
     timeout_ms: u64,
     takeover_flag: &AtomicBool,
 ) -> Result<(WindowSummary, RawNode, usize, bool, f64), WpError> {
+    let (win, root, visited, timed_out, elapsed_ms, _backend) =
+        walk_window_with_cancel_and_backend(
+            target,
+            max_visited,
+            max_depth,
+            timeout_ms,
+            takeover_flag,
+            false,
+        )?;
+    Ok((win, root, visited, timed_out, elapsed_ms))
+}
+
+pub fn walk_window_with_cancel_and_backend(
+    target: &WindowTarget,
+    max_visited: usize,
+    max_depth: usize,
+    timeout_ms: u64,
+    takeover_flag: &AtomicBool,
+    enable_msaa_fallback: bool,
+) -> Result<(WindowSummary, RawNode, usize, bool, f64, &'static str), WpError> {
     if takeover_flag.load(Ordering::Acquire) {
         return Err(WpError::new(
             ErrorCode::UserTakeoverActive,
@@ -347,36 +379,83 @@ pub fn walk_window_with_cancel(
     let start = Instant::now();
     let window = resolve_window_target(target)?;
     let hwnd = HWND(window.hwnd as usize as *mut _);
-    let automation = create_automation()?;
-    let (cache_req, ctrl_cond) = build_cache_request(&automation)?;
+    let uia_res = (|| -> Result<(RawNode, usize, bool), WpError> {
+        let automation = create_automation()?;
+        let (cache_req, ctrl_cond) = build_cache_request(&automation)?;
+        let root_elem = unsafe {
+            automation
+                .ElementFromHandleBuildCache(hwnd, &cache_req)
+                .map_err(|e| {
+                    WpError::new(
+                        ErrorCode::WindowNotFound,
+                        format!("ElementFromHandleBuildCache failed: {e:?}"),
+                    )
+                })?
+        };
+        let mut visited = 0usize;
+        let mut timed_out = false;
+        let root = build_subtree(
+            &automation,
+            &root_elem,
+            &ctrl_cond,
+            &cache_req,
+            0,
+            max_visited,
+            max_depth,
+            timeout_ms,
+            start,
+            &mut visited,
+            &mut timed_out,
+            takeover_flag,
+        )?;
+        Ok((root, visited, timed_out))
+    })();
 
-    let root_elem = unsafe {
-        automation
-            .ElementFromHandleBuildCache(hwnd, &cache_req)
-            .map_err(|e| {
-                WpError::new(
-                    ErrorCode::WindowNotFound,
-                    format!("ElementFromHandleBuildCache failed: {e:?}"),
-                )
-            })?
+    let (root, visited, timed_out, backend) = match uia_res {
+        Ok((uia_root, uia_visited, uia_to)) => {
+            if enable_msaa_fallback && uia_visited <= 3 && !takeover_flag.load(Ordering::Acquire) {
+                let remain_ms = timeout_ms.saturating_sub(start.elapsed().as_millis() as u64);
+                if remain_ms >= 50 {
+                    if let Ok((msaa_root, msaa_visited, msaa_to)) = msaa::walk_window_msaa(
+                        hwnd,
+                        max_visited,
+                        max_depth,
+                        remain_ms,
+                        takeover_flag,
+                    ) {
+                        if msaa_visited > uia_visited {
+                            (msaa_root, msaa_visited, uia_to || msaa_to, "msaa")
+                        } else {
+                            (uia_root, uia_visited, uia_to, "uia3")
+                        }
+                    } else {
+                        (uia_root, uia_visited, uia_to, "uia3")
+                    }
+                } else {
+                    (uia_root, uia_visited, uia_to, "uia3")
+                }
+            } else {
+                (uia_root, uia_visited, uia_to, "uia3")
+            }
+        }
+        Err(e) if e.code == ErrorCode::UserTakeoverActive => return Err(e),
+        Err(uia_err) => {
+            if enable_msaa_fallback && !takeover_flag.load(Ordering::Acquire) {
+                let remain_ms = timeout_ms
+                    .saturating_sub(start.elapsed().as_millis() as u64)
+                    .max(50);
+                if let Ok((msaa_root, msaa_visited, msaa_to)) =
+                    msaa::walk_window_msaa(hwnd, max_visited, max_depth, remain_ms, takeover_flag)
+                {
+                    (msaa_root, msaa_visited, msaa_to, "msaa")
+                } else {
+                    return Err(uia_err);
+                }
+            } else {
+                return Err(uia_err);
+            }
+        }
     };
-
-    let mut visited = 0usize;
-    let mut timed_out = false;
-    let root = build_subtree(
-        &automation,
-        &root_elem,
-        &ctrl_cond,
-        &cache_req,
-        0,
-        max_visited,
-        max_depth,
-        timeout_ms,
-        start,
-        &mut visited,
-        &mut timed_out,
-        takeover_flag,
-    )?;
 
     Ok((
         window,
@@ -384,6 +463,7 @@ pub fn walk_window_with_cancel(
         visited,
         timed_out,
         start.elapsed().as_secs_f64() * 1000.0,
+        backend,
     ))
 }
 

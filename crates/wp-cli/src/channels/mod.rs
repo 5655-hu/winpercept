@@ -3,6 +3,7 @@
 pub mod browser_ext;
 pub mod cdp;
 pub mod excel;
+pub mod office;
 pub mod sys;
 
 use std::time::Duration;
@@ -14,6 +15,7 @@ use wp_core::protocol::{
 /// Per-worker router owning the dedicated Excel `STA` client and `CDP` Tokio runtime.
 pub struct ChannelRouter {
     excel: excel::ExcelStaClient,
+    office: office::OfficeStaClient,
     cdp: cdp::CdpClient,
 }
 
@@ -27,6 +29,7 @@ impl ChannelRouter {
     pub fn new() -> Self {
         Self {
             excel: excel::ExcelStaClient::new(),
+            office: office::OfficeStaClient::new(),
             cdp: cdp::CdpClient::new(),
         }
     }
@@ -45,12 +48,9 @@ impl ChannelRouter {
             ChannelRequest::Excel(op) => {
                 self.excel.execute(op, excel_guard, Duration::from_secs(4))
             }
-            ChannelRequest::Office(_) => {
-                let _ = office_guard;
-                Err(WpError::new(
-                    wp_core::error::ErrorCode::ActionUnsupported,
-                    "office_com adapter not initialized yet (Stage 5)",
-                ))
+            ChannelRequest::Office(op) => {
+                self.office
+                    .execute(op, office_guard, Duration::from_secs(4))
             }
             ChannelRequest::Cdp(op) => self.cdp.execute_guarded(op, cdp_guard),
             ChannelRequest::BrowserExt(_) => Err(WpError::new(

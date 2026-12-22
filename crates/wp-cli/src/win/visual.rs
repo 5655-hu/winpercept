@@ -203,6 +203,22 @@ pub(crate) fn capture_visual(req: &VisualCaptureRequest) -> Result<VisualCapture
                     .into_iter()
                     .filter(|cv| !overlaps_any(cv.rect, &local_pw_rects)),
             );
+            if req.onnx_sidecar_enabled && !req.onnx_sidecar_pipe.trim().is_empty() {
+                if let Ok(onnx_cands) = super::onnx::query_onnx_sidecar(
+                    &req.onnx_sidecar_pipe,
+                    &roi_bgra,
+                    roi_w,
+                    roi_h,
+                    req.som_max_marks,
+                    req.onnx_timeout_ms,
+                ) {
+                    cands.extend(
+                        onnx_cands
+                            .into_iter()
+                            .filter(|oc| !overlaps_any(oc.rect, &local_pw_rects)),
+                    );
+                }
+            }
             let kept = nms_dedup(cands, 0.60, req.som_max_marks);
             let mut marks: Vec<VisualMark> = kept
                 .iter()
