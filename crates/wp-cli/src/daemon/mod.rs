@@ -435,6 +435,7 @@ impl DaemonEngine {
             max_visited: self.config.observe.max_visited,
             max_depth: self.config.observe.max_depth,
             timeout_ms: self.config.observe.timeout_ms,
+            enable_msaa_fallback: self.config.enable_msaa_fallback,
         };
         match self.worker.execute(
             walk_req,
@@ -1137,6 +1138,7 @@ impl DaemonEngine {
             max_visited: cfg.max_visited,
             max_depth: cfg.max_depth,
             timeout_ms: cfg.timeout_ms,
+            enable_msaa_fallback: self.config.enable_msaa_fallback,
         };
         let (mut window, mut root, timed_out, elapsed_ms, a11y_backend) = match self
             .worker
@@ -1674,6 +1676,9 @@ impl DaemonEngine {
             raw_max_edge: self.config.visual.raw_max_edge,
             som_max_marks: self.config.visual.som_max_marks,
             caller_supports_vision: req.caller_supports_vision,
+            onnx_sidecar_enabled: self.config.visual.onnx_sidecar_enabled,
+            onnx_sidecar_pipe: self.config.visual.onnx_sidecar_pipe.clone(),
+            onnx_timeout_ms: self.config.visual.onnx_timeout_ms,
         });
         let timeout = Duration::from_millis(self.config.observe.timeout_ms + 3000);
         let data = match self.worker.execute(cap_req, timeout) {

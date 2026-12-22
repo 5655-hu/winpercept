@@ -2519,6 +2519,9 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
                 raw_max_edge: 1280,
                 som_max_marks: 25,
                 caller_supports_vision: true,
+                onnx_sidecar_enabled: false,
+                onnx_sidecar_pipe: String::new(),
+                onnx_timeout_ms: 1500,
             }),
         },
         WorkerFrame::Request {

@@ -192,14 +192,16 @@ pub(crate) fn dispatch_on_mta(
             max_visited,
             max_depth,
             timeout_ms,
-        } => match win::walk_window_with_cancel(
+            enable_msaa_fallback,
+        } => match win::walk_window_with_cancel_and_backend(
             &target,
             max_visited,
             max_depth,
             timeout_ms,
             takeover_flag,
+            enable_msaa_fallback,
         ) {
-            Ok((window, root, visited, timed_out, elapsed_ms)) => {
+            Ok((window, root, visited, timed_out, elapsed_ms, backend)) => {
                 watch_cache.mark_refreshed(window.hwnd);
                 WorkerResponse::WindowTree {
                     window,
@@ -207,7 +209,7 @@ pub(crate) fn dispatch_on_mta(
                     visited,
                     timed_out,
                     elapsed_ms,
-                    a11y_backend: Some("uia3".to_string()),
+                    a11y_backend: Some(backend.to_string()),
                 }
             }
             Err(e) => WorkerResponse::Error(e),

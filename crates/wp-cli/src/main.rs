@@ -29,9 +29,9 @@ use wp_core::error::ActionStatus;
 use wp_core::protocol::{
     ActRequest, ActionKind, BrowserExtOp, CdpInputMode, CdpOp, ChannelOpRequest, ChannelRequest,
     DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, FlightRecordAction,
-    InspectVisualRequest, MouseButton, ObserveMode, Point, QueryFilter, Rect, SessionAction, SysOp,
-    VisualActRequest, WaitCondition, WaitForRequest, WindowActionKind, WindowActionRequest,
-    WindowTarget,
+    InspectVisualRequest, MouseButton, ObserveMode, OfficeAppKind, OfficeOp, Point, QueryFilter,
+    Rect, SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowActionKind,
+    WindowActionRequest, WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -48,7 +48,7 @@ USAGE:
   winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID> | --hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) --action <click|double_click|focus|toggle|set_value|type_text|hotkey|drag|window_close|close_tab> [--text T] [--clear-first] [--hotkey CHORD] [--points X1,Y1;X2,Y2 | --from X,Y --to X,Y] [--button <left|right|middle>] [--step-ms MS] [--hold-ms MS] [--focus-first] [--wait-closed-ms MS] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--foreground] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
-  winpercept channel <sys|excel|cdp|browser-ext> <op> [--path P] [--text T] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--tab-id N] [--frame-id ID] [--input-mode <trusted_input|synthetic_dom>] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
+  winpercept channel <sys|excel|office|cdp|browser-ext> <op> [--path P] [--src P] [--dst P] [--content T] [--create-if-missing] [--overwrite] [--max-entries N] [--text T] [--app <auto|word|powerpoint|wps_writer|wps_presentation>] [--document PATH] [--find S] [--replace S] [--match-case] [--slide N] [--shape N] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--tab-id N] [--frame-id ID] [--input-mode <trusted_input|synthetic_dom>] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
   winpercept native-host [--pipe NAME]
   winpercept browser-ext <install|uninstall> --browser <edge|chrome> [--extension-id ID] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
@@ -249,11 +249,27 @@ fn is_native_host_origin_arg(arg: &str) -> bool {
     arg.starts_with("chrome-extension://") || arg.starts_with("extension://")
 }
 
+fn parse_office_app_flag(args: &[String]) -> Result<OfficeAppKind, String> {
+    match flag_val(args, "--app") {
+        None => Ok(OfficeAppKind::Auto),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(OfficeAppKind::Auto),
+            "word" => Ok(OfficeAppKind::Word),
+            "powerpoint" | "ppt" => Ok(OfficeAppKind::PowerPoint),
+            "wps_writer" | "wps" => Ok(OfficeAppKind::WpsWriter),
+            "wps_presentation" | "wpp" => Ok(OfficeAppKind::WpsPresentation),
+            other => Err(format!(
+                "invalid --app '{other}' (expected auto|word|powerpoint|wps_writer|wps_presentation)"
+            )),
+        },
+    }
+}
+
 fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
     let ch = rest
         .first()
         .map(|s| s.as_str())
-        .ok_or_else(|| "channel requires <sys|excel|cdp|browser-ext>".to_string())?;
+        .ok_or_else(|| "channel requires <sys|excel|office|cdp|browser-ext>".to_string())?;
     let op = rest
         .get(1)
         .map(|s| s.as_str())
@@ -281,6 +297,72 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 ChannelRequest::Sys(SysOp::ReadFileTail {
                     path: path.to_string(),
                     max_bytes: parse_usize_flag(flags, "--max-bytes")?,
+                })
+            }
+            "list-dir" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--path", "--max-entries"],
+                    &["--json"],
+                    0,
+                )?;
+                let path = flag_val(flags, "--path")
+                    .ok_or_else(|| "channel sys list-dir requires --path <DIR>".to_string())?;
+                ChannelRequest::Sys(SysOp::ListDir {
+                    path: path.to_string(),
+                    max_entries: parse_usize_flag(flags, "--max-entries")?,
+                })
+            }
+            "write-file" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--path", "--content", "--consent-token"],
+                    &["--json", "--create-if-missing"],
+                    0,
+                )?;
+                let path = flag_val(flags, "--path")
+                    .ok_or_else(|| "channel sys write-file requires --path <PATH>".to_string())?;
+                let content = flag_val(flags, "--content").ok_or_else(|| {
+                    "channel sys write-file requires --content <TEXT>".to_string()
+                })?;
+                ChannelRequest::Sys(SysOp::WriteFileText {
+                    path: path.to_string(),
+                    content: content.to_string(),
+                    create_if_missing: has_flag(flags, "--create-if-missing"),
+                })
+            }
+            "copy-file" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--src", "--dst", "--consent-token"],
+                    &["--json", "--overwrite"],
+                    0,
+                )?;
+                let src = flag_val(flags, "--src")
+                    .ok_or_else(|| "channel sys copy-file requires --src <PATH>".to_string())?;
+                let dst = flag_val(flags, "--dst")
+                    .ok_or_else(|| "channel sys copy-file requires --dst <PATH>".to_string())?;
+                ChannelRequest::Sys(SysOp::CopyFile {
+                    src: src.to_string(),
+                    dst: dst.to_string(),
+                    overwrite: has_flag(flags, "--overwrite"),
+                })
+            }
+            "move-file" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--src", "--dst", "--consent-token"],
+                    &["--json", "--overwrite"],
+                    0,
+                )?;
+                let src = flag_val(flags, "--src")
+                    .ok_or_else(|| "channel sys move-file requires --src <PATH>".to_string())?;
+                let dst = flag_val(flags, "--dst")
+                    .ok_or_else(|| "channel sys move-file requires --dst <PATH>".to_string())?;
+                ChannelRequest::Sys(SysOp::MoveFile {
+                    src: src.to_string(),
+                    dst: dst.to_string(),
+                    overwrite: has_flag(flags, "--overwrite"),
                 })
             }
             "clipboard-get" => {
@@ -379,6 +461,89 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 })
             }
             other => return Err(format!("unknown channel excel op '{other}'")),
+        },
+        "office" | "office_com" => match op {
+            "status" => {
+                validate_flags(flags, &["--pipe", "--app"], &["--json"], 0)?;
+                ChannelRequest::Office(OfficeOp::GetDocumentStatus {
+                    app: parse_office_app_flag(flags)?,
+                })
+            }
+            "read" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--app", "--document", "--slide", "--max-bytes"],
+                    &["--json"],
+                    0,
+                )?;
+                let slide_index = parse_u64_flag(flags, "--slide")?.map(|v| v as u32);
+                ChannelRequest::Office(OfficeOp::ReadDocumentText {
+                    app: parse_office_app_flag(flags)?,
+                    document: flag_val(flags, "--document").map(|s| s.to_string()),
+                    slide_index,
+                    max_bytes: parse_usize_flag(flags, "--max-bytes")?,
+                })
+            }
+            "replace-text" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--app",
+                        "--document",
+                        "--find",
+                        "--replace",
+                        "--consent-token",
+                    ],
+                    &["--json", "--match-case"],
+                    0,
+                )?;
+                let find = flag_val(flags, "--find")
+                    .ok_or_else(|| "channel office replace-text requires --find <S>".to_string())?;
+                let replace = flag_val(flags, "--replace").ok_or_else(|| {
+                    "channel office replace-text requires --replace <S>".to_string()
+                })?;
+                ChannelRequest::Office(OfficeOp::ReplaceText {
+                    app: parse_office_app_flag(flags)?,
+                    document: flag_val(flags, "--document").map(|s| s.to_string()),
+                    find: find.to_string(),
+                    replace: replace.to_string(),
+                    match_case: has_flag(flags, "--match-case"),
+                })
+            }
+            "set-slide-text" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--app",
+                        "--document",
+                        "--slide",
+                        "--shape",
+                        "--text",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
+                let slide_index = parse_u64_flag(flags, "--slide")?.ok_or_else(|| {
+                    "channel office set-slide-text requires --slide <N>".to_string()
+                })? as u32;
+                let shape_index = parse_u64_flag(flags, "--shape")?.ok_or_else(|| {
+                    "channel office set-slide-text requires --shape <N>".to_string()
+                })? as u32;
+                let text = flag_val(flags, "--text").ok_or_else(|| {
+                    "channel office set-slide-text requires --text <T>".to_string()
+                })?;
+                ChannelRequest::Office(OfficeOp::SetSlideText {
+                    app: parse_office_app_flag(flags)?,
+                    document: flag_val(flags, "--document").map(|s| s.to_string()),
+                    slide_index,
+                    shape_index,
+                    text: text.to_string(),
+                })
+            }
+            other => return Err(format!("unknown channel office op '{other}'")),
         },
         "cdp" => match op {
             "targets" => {
@@ -547,7 +712,7 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
         },
         other => {
             return Err(format!(
-                "unknown channel '{other}' (expected sys|excel|cdp|browser-ext)"
+                "unknown channel '{other}' (expected sys|excel|office|cdp|browser-ext)"
             ))
         }
     };
@@ -2744,5 +2909,53 @@ mod tests {
             "#ok",
         ]))
         .is_err());
+
+        let wf = parse_channel_args(&vec_args(&[
+            "sys",
+            "write-file",
+            "--path",
+            r"C:\work\note.txt",
+            "--content",
+            "abc",
+            "--create-if-missing",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            wf,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Sys(SysOp::WriteFileText {
+                    create_if_missing: true,
+                    ..
+                }),
+                ..
+            })
+        ));
+        let off = parse_channel_args(&vec_args(&[
+            "office",
+            "set-slide-text",
+            "--app",
+            "wps_presentation",
+            "--document",
+            r"C:\work\deck.pptx",
+            "--slide",
+            "2",
+            "--shape",
+            "1",
+            "--text",
+            "Title",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            off,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Office(OfficeOp::SetSlideText {
+                    app: OfficeAppKind::WpsPresentation,
+                    slide_index: 2,
+                    shape_index: 1,
+                    ..
+                }),
+                ..
+            })
+        ));
     }
 }
