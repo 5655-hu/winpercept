@@ -20,9 +20,9 @@ This document defines the security model, OS-user privilege boundary, `v1.1.0` c
 
 ---
 
-## 2. Channel Permission Controls (`v1.1.0`–`v2.0.0-alpha.1`)
+## 2. Channel Permission Controls (`v1.1.0`–`v2.0.0-beta.1`)
 
-Starting in `v1.1.0` (and expanded in `v2.0.0-alpha.1`), structured channels (`ch-sys`, `Excel COM`, `Office COM`, `Edge CDP`, `browser_ext`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]`) and `PolicyEngine::evaluate_channel_op`. In `v2.0.0-alpha.1`, `ch-sys` writes (`WriteFileText`, `CopyFile`, `MoveFile`) default to `allowed_write_roots = []` with `FILE_FLAG_OPEN_REPARSE_POINT` and pre-truncate `GetFinalPathNameByHandleW` verification; `Office COM` writes require explicit absolute `document` paths and refuse `ReadOnly` files; `Edge CDP` defaults to `trusted_input` with `:frame=<id|top>` consent binding; `browser_ext` is disabled by default; and optional `ONNX` sidecar pipes accept local `\\.\pipe\<name>` only (post-password-redaction).
+Starting in `v1.1.0` (and expanded in `v2.0.0-alpha.1` / `v2.0.0-beta.1`), structured channels (`ch-sys`, `Excel COM`, `Office COM`, `Edge CDP`, `browser_ext`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]`) and `PolicyEngine::evaluate_channel_op`. In `v2.0.0-alpha.1`, `ch-sys` writes (`WriteFileText`, `CopyFile`, `MoveFile`) default to `allowed_write_roots = []` with `FILE_FLAG_OPEN_REPARSE_POINT` and pre-truncate `GetFinalPathNameByHandleW` verification; `Office COM` writes require explicit absolute `document` paths and refuse `ReadOnly` files; `Edge CDP` defaults to `trusted_input` with `:frame=<id|top>` consent binding; `browser_ext` is disabled by default; and optional `ONNX` sidecar pipes accept local `\\.\pipe\<name>` only (post-password-redaction).
 
 ### 2.1 `ch-sys` Fail-Closed Read Boundary (`Standard` & `Readonly` profiles)
 
@@ -66,7 +66,7 @@ All security and safety metrics reported in `README.md`, `CHANGELOG.md`, and `ev
 - These suites verify specific implemented invariants (7-gate occlusion/stability guards, PII scrubbing, `ch-sys` path/clipboard boundaries, per-op `consent_token` enforcement, `Raw Input` freeze latency, and token/byte caps).
 - They do **not** represent universal guarantees across arbitrary third-party desktop applications, and they do **not** substitute for long-term real-application testing or an **independent third-party security audit**.
 - In GitHub Actions CI, `windows-build-and-test` runs unit/contract tests, license/packaging checks, and the headless-safe `s3-multichannel` suite, and `windows-eval-gui` runs `s1-adversarial` and `layer_a_bench.py` as **blocking checks on push, pull_request, and `workflow_dispatch`**. `s2-native`, `s4-chinese-dpi`, and `layer_b_ablation.py` remain local interactive desktop suites.
-- **Release signing status**: Release binaries (including `v2.0.0-alpha.1`) are currently **unsigned** pending activation of Authenticode signing via `SignPath.io` (`docs/SIGNING_SIGNPATH.md`). Always verify downloaded binaries against `SHA256SUMS.txt`.
+- **Release signing status**: Release binaries (including `v2.0.0-alpha.1` and `v2.0.0-beta.1`) are currently **unsigned** pending activation of Authenticode signing via `SignPath.io` (`docs/SIGNING_SIGNPATH.md`). Always verify downloaded binaries against `SHA256SUMS.txt`.
 
 ---
 
