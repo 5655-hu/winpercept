@@ -52,21 +52,21 @@ WinPercept separates deterministic safety logic (`wp-core`, zero Win32 calls) fr
 </div>
 
 - **`wp-core`** ([`crates/wp-core/`](./crates/wp-core)): Pure-Rust invariants—tri-state `Evidence<T>` (`Known | Absent | Unknown`), 5-tier `ElementFingerprint` + tombstoned `RefRegistry`, hard UTF-8 byte/node compiler (`pack`), semantic `diff` (`> 60%` auto-reset), 4-tier `PolicyEngine`, 3-layer PII `redact`, `TakeoverCore`, opt-in post-redaction `flight_recorder` (`F1–F6` + zero-dep stored-PKZIP `zip_store`), `VisualCaptureStore` / `VisualCircuitBreaker` / `dHash` (`visual`), and `SQLite WAL` `IdempotencyJournal`.
-- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`), killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`) with `max_restarts`/`ping_timeout_ms` budget enforcement, default-on click-through HUD status pill + active-op screen-edge border (`--no-hud` / `WINPERCEPT_HUD=0` to disable; auto-disabled in CI) + self-PID UIA filtering, `WinEventHook` + UIA event cache (3-HWND LRU), `Raw Input` + `TakeoverMouseTelemetry` displacement sampling + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys`, `Excel COM STA`, `Edge CDP` WebSocket with HTTP/1.1 keep-alive reader), and `WGC` + `WinRT OCR` + cropped `SoM` visual fallback.
+- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`) with `ConsentBroker` / native Win32 consent dialog and Windows Sandbox bridge, killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`), default-on click-through HUD status pill + active-op screen-edge border (`--no-hud` / `WINPERCEPT_HUD=0` to disable; auto-disabled in CI) + self-PID UIA filtering, `WinEventHook` + UIA event cache (3-HWND LRU) + `MSAA` fallback, `Raw Input` + `TakeoverMouseTelemetry` + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys` incl. guarded writes, `Excel COM STA`, `Office COM STA` for `Word`/`PowerPoint`/`WPS`, `Edge CDP` with iframe `trusted_input`, opt-in MV3 `browser_ext` `native-host`), and `WGC` + `WinRT OCR` + cropped `SoM` + optional local `ONNX` sidecar pipe fallback.
 - **`sdks/python/`** ([`sdks/python/`](./sdks/python)): Zero-dependency async `ctypes` Named-Pipe Python SDK (`WinPerceptClient`).
 
 ---
 
 ## Orthogonal Tool Surface
 
-WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, `act`, `batch`, `wait_for`, `inspect_visual`, `session_control`) plus structured channel subcommands (`winpercept channel <sys|excel|cdp>`):
+WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, `act`, `batch`, `wait_for`, `inspect_visual`, `session_control`) plus structured channel subcommands (`winpercept channel <sys|excel|office|cdp|browser-ext>`):
 
 | Tool / Command | Purpose | Safety & Budget Guard |
 | :--- | :--- | :--- |
 | `desktop_list` | Enumerate visible top-level windows (`HWND`, `PID`, DPI, awareness, title) | Masks `[pii_deny_apps]` titles and scrubs secrets |
 | `observe` | Capture `UIA3 CacheRequest` tree as `full` snapshot or semantic `diff` | `<= 4 KB` / `40` nodes (`<= 1.2 KB` diff); flags `escalate_ocr` when `quality < 0.25` |
 | `query` | Filter active snapshot by `role`, `name_contains`, `automation_id`, `interactive_only` | Read-only against committed `RefRegistry` snapshot |
-| `act` | Execute `click`, `double_click`, `focus`, `toggle`, `set_value`, `type_text`, `hotkey`, `drag`, `window_close`, or `close_tab` | 7-gate pre-check, Tier 2 `consent_token` (incl. `:hotkey:` & `window:0x<hwnd>:`), RAII key/button cleanup, `type_text` normalized readback + pure-reordering `SetValue` recovery, `EffectWitness`, `idempotency_key` |
+| `act` | Execute `click`, `double_click`, `focus`, `toggle`, `set_value`, `type_text`, `hotkey`, `drag`, `window_close`, or `close_tab` (by `ref_id`, `capture_id`+`mark_id`, or `rel_x`/`rel_y`/`patch_px`) | 7-gate pre-check, Tier 2 `consent_token` (incl. `:hotkey:` & `window:0x<hwnd>:`), `16x16` tile `dHash` guard, RAII key/button cleanup, `type_text` normalized readback + pure-reordering `SetValue` recovery, `EffectWitness`, `idempotency_key` |
 | `batch` | Run sequential `act` / `wait_for` steps (`stop_on_error` default) | Aborts mid-flight on `Raw Input` takeover and emits bounded `delta_compact` |
 | `wait_for` | Event-driven wait (`window_open/closed`, `control_appear/disappear`, `control_enabled`, `value_changed`, `ui_idle`) | Backed by `WinEventHook` + `Condvar` (zero tight polling); `< 1 ms` takeover wakeup |
 | `session_control` | `status`, `pause`, `resume`, `shutdown` on `wp-daemon` | `resume` invalidates all prior `ref_id`s to prevent stale post-human actions |
@@ -74,7 +74,7 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 ---
 
-## Verified Results (`v1.0.0` Baseline)
+## Verified Results (`v2.0.0-beta.1` & `v1.0.0` Baseline)
 
 All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
@@ -84,8 +84,9 @@ All tests and evaluation suites below were executed locally on Windows 11 (`150%
   - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
   - **Human Takeover**: `0.0002 ms` measured freeze latency (`hotkey_ctrl_alt_pause`), `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
-  - **MCP Contract**: `8` tools, `3,636 B` total schema (`< 5,200 B` cap).
-- **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **19/20 passed**, `1` optional `skipped_unavailable` (Edge `:9222` debugger absent), **`0` failed** (`live_weixin_readonly_ocr_probe`: `38` marks, `0` images).
+- **MCP Contract**: `8` tools, `4,526 B` total schema in `v2.0.0-beta.1` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
+- **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **`22/23` passed** in `v2.0.0-beta.1` (`S2 8/8`, `S3 5/6` w/ `1` optional Edge `:9222` `skipped_unavailable`, `S4 9/9`), **`0` failed**, **`0` PII leaks**.
+- **`v2.0` Live Integration Probes (`v2.0.0-beta.1`)**: Edge CDP Stage 3 **`10/10` passed** (`list_frames`, isolated-world iframe, `trusted_input`), Stage 4–5 **`12/12` passed** (`ch-sys` writes, local `ONNX` sidecar scrub + fallback, live `Word`/`PowerPoint`), live `edge://extensions` shadow-DOM G1 check **`G1_EDGE_PASS`** (`3` duplicate `"详细信息"` buttons, `0` `REF_NOT_FOUND`), and live Edge MV3 `browser_ext` **`10/10` passed** (on `15205fa`).
 - **`Layer A` Deterministic Micro-Benchmarks (`eval/layer_a_bench.py --iterations 20 --strict`)**: **PASS** (`6/6` benchmark groups against `target/release/winpercept.exe`):
   - `observe --mode full` (`N=20`): `134.315 ms` P50 (`193.393 ms` P95), max `2,335 B` / `30` nodes (`100.0%` within `4,096 B` / `40` nodes).
   - `observe --mode diff` (`N=10`): `137.821 ms` P50 (`208.573 ms` P95), max `374 B` (`100.0%` diff mode).
@@ -155,6 +156,11 @@ Get-FileHash .\winpercept.exe -Algorithm SHA256
 Get-FileHash .\winpercept-v1.1.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec  winpercept-v1.1.1-x86_64-pc-windows-msvc.zip
 
+# Or try the v2.0.0-beta.1 Pre-release (CI-built SHA-256):
+# https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-beta.1
+# winpercept-v2.0.0-beta.1-x86_64-pc-windows-msvc.zip : 03b0728589a69da2be583ff490f33cbefdfde4de8e756d24ffa1de945f9d9b6b
+# winpercept.exe                                      : 02effe17201059b63aec9db7260b6a313872789d18ee5a93b90463e31aba8429
+
 # 2. Local npm launcher inside a checkout (packaging/npm/ is NOT yet published to npmjs.com;
 #    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\1.1.1)
 node .\packaging\npm\bin\winpercept.js mcp
@@ -211,7 +217,10 @@ cargo build --release
 .\target\release\winpercept.exe channel sys processes
 .\target\release\winpercept.exe channel sys stat --path .\data\sample.csv
 .\target\release\winpercept.exe channel excel status
+.\target\release\winpercept.exe channel office status --app auto
 .\target\release\winpercept.exe channel cdp targets --port 9222
+# Opt-in MV3 extension bridge (disabled by default in policy.standard.toml)
+.\target\release\winpercept.exe channel browser-ext tabs
 # Mutating CDP ops require an explicit target_id plus origin+nav-bound token returned by CONSENT_REQUIRED
 .\target\release\winpercept.exe channel cdp click --port 9222 --target t1 --selector "#go" --consent-token "<token-from-CONSENT_REQUIRED>"
 .\target\release\winpercept.exe inspect-visual --title "Canvas" --stage v1_ocr
@@ -242,7 +251,14 @@ winpercept/
 │   ├── wp-core/               # Pure-Rust core logic & 55 deterministic contract tests
 │   └── wp-cli/                # Single binary: daemon, --worker-mode, channels, WGC/OCR/SoM, MCP & CLI
 ├── sdks/
-│   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK
+│   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK (2.0.0b1)
+├── extensions/
+│   └── winpercept-bridge/     # Opt-in MV3 WebExtension Native Messaging bridge (Edge/Chrome)
+├── packaging/
+│   ├── npm/                   # In-repo npm launcher wrapper (targets stable v1.1.1)
+│   ├── release/               # Build, checksums & V3 license audit scripts
+│   ├── sandbox/               # Windows Sandbox template & launcher script
+│   └── winget/                # In-repo winget manifest definitions
 ├── eval/
 │   ├── fixtures/              # WinForms trap, Canvas, and DPI-Unaware fixtures
 │   ├── scenarios/             # S1–S4 evaluation scenarios

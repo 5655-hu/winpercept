@@ -52,21 +52,21 @@ WinPercept 通过可序列化的 `WorkerRequest` / `WorkerResponse` 边界，将
 </div>
 
 - **`wp-core`**（[`crates/wp-core/`](./crates/wp-core)）：纯 Rust 不变量底座——三态证据 `Evidence<T>`（`Known | Absent | Unknown`）、五层控件指纹与墓碑 `RefRegistry`、硬 UTF-8 字节/节点编译器（`pack`）、语义 `diff`（`> 60%` 自动重置）、4 级策略引擎 `PolicyEngine`、三层隐私脱敏 `redact`、`TakeoverCore`、按需脱敏飞行黑匣子 `flight_recorder`（`F1–F6` + 零依赖纯 Rust 存储型 PKZIP `zip_store`）、视觉凭据与熔断模块 `visual`（`VisualCaptureStore` / `VisualCircuitBreaker` / `dHash`）及 `SQLite WAL` 幂等日志。
-- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）且带 `max_restarts`/`ping_timeout_ms` 预算控制的 `--worker-mode` 子进程隔离、默认开启的穿透式 HUD 状态角标与操作期屏幕边缘高亮框（可用 `--no-hud` / `WINPERCEPT_HUD=0` 关闭，CI 环境自动关闭）与自 PID UIA 过滤、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）、`Raw Input` + `TakeoverMouseTelemetry` 位移采样遥测 + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（`ch-sys`、`Excel COM STA`、`Edge CDP` WebSocket 及 HTTP/1.1 keep-alive 响应读取器），以及 `WGC` + `WinRT OCR` + 局部 `SoM` 视觉兜底。
+- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`（含 `ConsentBroker` 原生确认弹窗与 Windows Sandbox 桥接）、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）的 `--worker-mode` 子进程隔离、默认开启的穿透式 HUD 状态角标与操作期屏幕边缘高亮框（可用 `--no-hud` / `WINPERCEPT_HUD=0` 关闭，CI 环境自动关闭）与自 PID UIA 过滤、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）与 `MSAA` 回退、`Raw Input` + `TakeoverMouseTelemetry` + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（含受控写入的 `ch-sys`、`Excel COM STA`、支持 `Word`/`PowerPoint`/`WPS` 的 `Office COM STA`、支持 iframe `trusted_input` 的 `Edge CDP`、默认关闭的 MV3 `browser_ext` `native-host`），以及 `WGC` + `WinRT OCR` + 局部 `SoM` + 可选本地 `ONNX` sidecar 管道兜底。
 - **`sdks/python/`**（[`sdks/python/`](./sdks/python)）：零外部依赖的异步 `ctypes` 命名管道 Python SDK（`WinPerceptClient`）。
 
 ---
 
 ## 正交原语与工具面
 
-WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`、`query`、`act`、`batch`、`wait_for`、`inspect_visual`、`session_control`），以及结构化多通道子命令（`winpercept channel <sys|excel|cdp>`）：
+WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`、`query`、`act`、`batch`、`wait_for`、`inspect_visual`、`session_control`），以及结构化多通道子命令（`winpercept channel <sys|excel|office|cdp|browser-ext>`）：
 
 | 工具 / 命令 | 作用说明 | 安全与预算约束 |
 | :--- | :--- | :--- |
 | `desktop_list` | 枚举桌面顶层可见窗口（`HWND`、`PID`、DPI 感知、标题） | 自动屏蔽 `[pii_deny_apps]` 敏感标题并脱敏密钥 |
 | `observe` | 通过 `UIA3 CacheRequest` 采集窗口全量紧凑快照或语义 `diff` | 硬预算 `<= 4 KB` / `40` 节点（Diff `<= 1.2 KB`）；`quality < 0.25` 时标记 `escalate_ocr` |
 | `query` | 在当前快照中按 `role`、`name_contains`、`automation_id`、`interactive_only` 过滤 | 只读查询已提交的 `RefRegistry` 快照 |
-| `act` | 对 `ref_id`/视觉标记/窗口执行 `click`、`double_click`、`focus`、`toggle`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、RAII 按键/鼠标释放、`type_text` 归一化回读与纯乱序 `SetValue` 自愈、`EffectWitness` 后验、`idempotency_key` |
+| `act` | 对 `ref_id`/视觉标记/`rel_x`/`rel_y`/`patch_px`/窗口执行 `click`、`double_click`、`focus`、`toggle`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、`16x16` 分块 `dHash` 防漂移、RAII 按键/鼠标释放、`type_text` 归一化回读与纯乱序 `SetValue` 自愈、`EffectWitness` 后验、`idempotency_key` |
 | `batch` | 顺序执行 `act` / `wait_for` 步骤（默认遇错即停） | `Raw Input` 接管时立即中断并生成有界 `delta_compact` |
 | `wait_for` | 事件驱动等待（窗口开关、控件出现/消失、启用、值变化、`ui_idle`） | 基于 `WinEventHook` + `Condvar`（无死循环轮询），`< 1 ms` 接管唤醒 |
 | `session_control` | 控制 `wp-daemon` 会话（`status`、`pause`、`resume`、`shutdown`） | `resume` 时立即作废全部历史 `ref_id`，防止人工接管后误用旧句柄 |
@@ -74,7 +74,7 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 ---
 
-## 实测数据（`v1.0.0` 基线）
+## 实测数据（`v2.0.0-beta.1` 与 `v1.0.0` 基线）
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
@@ -84,8 +84,9 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
   - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
   - **硬件接管与防卡键**：实测冻结延迟 `0.0002 ms`（`hotkey_ctrl_alt_pause`），`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入事件（`hDevice == 0`）。
-  - **MCP 工具契约**：`8` 个工具，Schema 总计 `3,636 B`（`< 5,200 B` 上限）。
-- **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：**19/20 通过**，`1` 项可选 Edge `:9222` 探针在调试端口未开启时跳过，**`0` 失败**（微信只读 `V1Ocr` 实测 `38` 处识别标记、`0` 图片外发）。
+- **MCP 工具契约**：`8` 个工具，`v2.0.0-beta.1` Schema 总计 `4,526 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
+- **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：`v2.0.0-beta.1` 实测 **`22/23` 通过**（`S2 8/8`、`S3 5/6` 含 `1` 项可选 Edge `:9222` 跳过、`S4 9/9`），**`0` 失败**，**`0` 隐私泄露**。
+- **`v2.0` 实机联调探针（`v2.0.0-beta.1`）**：Stage 3 Edge CDP **`10/10` 通过**（`list_frames`、同源 iframe 隔离世界、`trusted_input`）、Stage 4–5 **`12/12` 通过**（`ch-sys` 受控写、本地 `ONNX` sidecar 脱敏与回退、`Word`/`PowerPoint` 实机）、`edge://extensions` 影子 DOM G1 实机 **`G1_EDGE_PASS`**（全部 3 个重名 `"详细信息"` 按钮，`0` `REF_NOT_FOUND`）、Edge MV3 `browser_ext` **`10/10` 通过**（于 `15205fa` 实测）。
 - **`Layer A` 确定性微基准（`eval/layer_a_bench.py --iterations 20 --strict`）**：**PASS**（`target/release/winpercept.exe` 全部 `6/6` 基准组通过）：
   - `observe --mode full`（`N=20`）：P50 `134.315 ms`（P95 `193.393 ms`），峰值 `2,335 B` / `30` 节点（`100.0%` 符合 `4,096 B` / `40` 节点上限）。
   - `observe --mode diff`（`N=10`）：P50 `137.821 ms`（P95 `208.573 ms`），峰值 `374 B`（`100.0%` 语义 Diff 模式）。
@@ -110,6 +111,12 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
   - 全部 5 项写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector`）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。其中携带写入内容的操作会把完整 64 位十六进制 `SHA-256` 载荷哈希纳入 token 范围。当前 `main` 中，Excel 写入在 `Standard` 下强制要求经规范化哈希的绝对盘符/UNC `workbook` 路径（拒绝纯文件名、相对路径及 `ReadOnly=true` 工作簿，并在 Worker 侧复验 `excel_guard`；`WP-045`）；CDP 变更操作拒绝 `first`/`active` 别名，在 `loaderId` 缺失或为 `"none"` 时 fail-closed，将 token 绑定到 `:origin=<sha256>:nav=<loaderId>:url=<sha256>:dom=<sha256>` 并在同 WebSocket 执行前经 `Page.getFrameTree` 与原子 JS URL/DOM 校验复验（`WP-047`），同时将合成 DOM 点击显式标为 `is_trusted: false`（`OBS-018`）。
   - Worker 侧执行 `ch-sys` 读取（`FileStat`、`ReadFileTail`）时，会在读取元数据或字节前对**已打开的文件句柄**调用 `GetFinalPathNameByHandleW` 再次校验 `allowed_read_roots` 与敏感路径黑名单，消除检查与打开之间的 TOCTOU 竞态。
   - **`consent_token` 审批边界说明**：UI Tier 2 破坏性动作与写操作通道的 `consent_token` 均为按操作生成的确定性字符串，缺失时 `CONSENT_REQUIRED`（`disposition: need_user_approval`）会返回 `expected_consent_token=<scope>`。因此它能约束单次操作范围并要求多一步确认调用，但**单靠该机制不等于真人审批**；真正的人工审批取决于 MCP 客户端/宿主是否拦截 `CONSENT_REQUIRED` 并交由用户确认（详见 [`SECURITY.md`](./SECURITY.md)）。
+- **v2.0 通道与视觉控制（`v2.0.0-beta.1`）**：
+  - `ch-sys` 写操作（`WriteFileText`、`CopyFile`、`MoveFile`）默认 `allowed_write_roots = []`（通过 `--allow-write-root <DIR>` 显式放行），在 `Standard` 下要求精确 `consent_token`，检查 `FILE_FLAG_OPEN_REPARSE_POINT`，并在截断或拷贝前用 `GetFinalPathNameByHandleW` 复验最终句柄（写上限 `1 MiB` / 拷贝上限 `16 MiB`）。
+  - `Office COM`（`Word`/`PowerPoint`/`WPS`）写入在 `Standard` 下强制要求显式绝对盘符/UNC `document` 路径，拒绝 `ReadOnly=true` 文档，并在 Worker STA 线程复验 `office_guard`。
+  - `Edge CDP` 默认使用 `trusted_input`（`Input.dispatchMouseEvent` / `Input.insertText`，`is_trusted: true`；`synthetic_dom` 需显式指定且标为 `is_trusted: false`），支持同源 `frame_id` 隔离世界（跨域 `OOPIF` 默认拒绝），并将 `:frame=<id|top>` 与 `:origin=`、`:nav=`、`:url=`、`:dom=` 一并绑定进授权 token。
+  - `browser_ext`（MV3 浏览器扩展原生消息桥接）**默认关闭**（`[channels.browser_ext].enabled = false`），开启后对用户手动附加的标签页同样强制来源/URL/DOM 授权绑定。
+  - 可选本地 `ONNX` sidecar 管道客户端（`win/onnx.rs`）仅接受本机 `\\.\pipe\<name>` 管道，仅发送密码区域打码后的帧，返回标签会再次脱敏并丢弃与密码框重叠的检测框，出错或超时时自动平滑回退。
 - **验证证据边界校准**：`S1`–`S4`、`Layer A` 与 `Layer B`（4 任务 `offline_harness_verified` 消融）用于验证受控 WinForms/Canvas/模拟 CDP 夹具及本地靶标上的确定性安全不变量，不能替代长期真实应用兼容性测试或独立第三方安全审计。
 
 ### CI 与本地桌面验证矩阵
@@ -148,6 +155,11 @@ Get-FileHash .\winpercept.exe -Algorithm SHA256
 # 73d71346d8b1db11c22430bb6529bc977d8a5c6836c59a8c5f54b6d19d865b4b  winpercept.exe
 Get-FileHash .\winpercept-v1.1.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec  winpercept-v1.1.1-x86_64-pc-windows-msvc.zip
+
+# 或试用 v2.0.0-beta.1 预发布版（CI 构建 SHA-256）：
+# https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-beta.1
+# winpercept-v2.0.0-beta.1-x86_64-pc-windows-msvc.zip : 03b0728589a69da2be583ff490f33cbefdfde4de8e756d24ffa1de945f9d9b6b
+# winpercept.exe                                      : 02effe17201059b63aec9db7260b6a313872789d18ee5a93b90463e31aba8429
 
 # 2. 在源码仓库内运行本地 npm 启动器（packaging/npm/ 尚未发布至 npmjs.com 官方源；
 #    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\1.1.1）
@@ -204,7 +216,10 @@ cargo build --release
 .\target\release\winpercept.exe channel sys processes
 .\target\release\winpercept.exe channel sys stat --path .\data\sample.csv
 .\target\release\winpercept.exe channel excel status
+.\target\release\winpercept.exe channel office status --app auto
 .\target\release\winpercept.exe channel cdp targets --port 9222
+# 按需开启的 MV3 扩展桥接（policy.standard.toml 中默认关闭）
+.\target\release\winpercept.exe channel browser-ext tabs
 # CDP 变更操作需传显式 target_id，以及 CONSENT_REQUIRED 返回的 origin+nav 绑定 token
 .\target\release\winpercept.exe channel cdp click --port 9222 --target t1 --selector "#go" --consent-token "<token-from-CONSENT_REQUIRED>"
 .\target\release\winpercept.exe inspect-visual --title "Canvas" --stage v1_ocr
@@ -235,7 +250,14 @@ winpercept/
 │   ├── wp-core/               # 纯 Rust 核心逻辑与 55 个确定性契约测试
 │   └── wp-cli/                # 单二进制：守护进程、--worker-mode、多通道、WGC/OCR/SoM、MCP 与 CLI
 ├── sdks/
-│   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK
+│   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK（2.0.0b1）
+├── extensions/
+│   └── winpercept-bridge/     # 按需开启的 MV3 浏览器扩展原生消息桥接（Edge/Chrome）
+├── packaging/
+│   ├── npm/                   # 仓库内 npm 启动器（对应稳定版 v1.1.1）
+│   ├── release/               # 构建脚本、校验和与 V3 许可证审计
+│   ├── sandbox/               # Windows Sandbox 模板与启动脚本
+│   └── winget/                # 仓库内 winget 清单定义
 ├── eval/
 │   ├── fixtures/              # WinForms 陷阱、Canvas 与 DPI-Unaware 夹具
 │   ├── scenarios/             # S1–S4 评测场景集
