@@ -34,6 +34,12 @@ use wp_core::evidence::Evidence;
 use wp_core::identity::{fingerprint_score, is_destructive_label, ElementFingerprint};
 use wp_core::protocol::{ActionKind, Rect};
 
+/// G1 traversal ceilings kept >= `BudgetConfig::default()` (`16` / `2500` / `500ms`) so
+/// deep shadow-DOM controls seen by `observe` (e.g. `edge://extensions`) do not fail G1.
+const G1_MAX_DEPTH: usize = 16;
+const G1_MAX_CANDIDATES: usize = 2500;
+const G1_TIMEOUT_MS: u64 = 650;
+
 /// Resolve the lowercase executable basename (e.g. `"notepad.exe"`) for `pid`.
 /// Returns `""` on failure (e.g., `pid == 0` or `ERROR_ACCESS_DENIED` on elevated/PPL targets).
 pub fn resolve_process_name(pid: u32) -> String {
@@ -220,7 +226,10 @@ fn collect_live_candidates(
     start: Instant,
     out: &mut Vec<LiveCandidate>,
 ) {
-    if depth > 14 || out.len() >= 1500 || start.elapsed().as_millis() >= 450 {
+    if depth > G1_MAX_DEPTH
+        || out.len() >= G1_MAX_CANDIDATES
+        || start.elapsed().as_millis() >= G1_TIMEOUT_MS as u128
+    {
         return;
     }
     let raw = crate::win::read_cached_node(elem);
@@ -237,8 +246,15 @@ fn collect_live_candidates(
         },
         is_password,
     });
-    let children =
-        crate::win::fetch_children(automation, elem, ctrl_cond, cache_req, depth, 450, start);
+    let children = crate::win::fetch_children(
+        automation,
+        elem,
+        ctrl_cond,
+        cache_req,
+        depth,
+        G1_TIMEOUT_MS,
+        start,
+    );
     for (i, c) in children.into_iter().enumerate() {
         let c_role = unsafe { c.CachedControlType().unwrap_or(UIA_CustomControlTypeId) };
         let child_path = format!("{path}/{}[{i}]", crate::win::control_type_name(c_role));
@@ -275,34 +291,79 @@ pub(crate) fn find_live_element_g1(
             })?
     };
 
-    let mut candidates = Vec::new();
-    collect_live_candidates(
-        automation,
-        &root_elem,
-        &ctrl_cond,
-        &cache_req,
-        0,
-        "0",
-        Instant::now(),
-        &mut candidates,
-    );
+    // Tier 1 fast-path: O(1) hit-test at the cached rect center for deep/large shadow-DOM trees
+    // (e.g. `edge://extensions`) when `RuntimeId` matches exactly and belongs to `hwnd_raw`.
+    let mut fast_hit: Option<LiveCandidate> = None;
+    if let Some(target_rid) = target_fp.runtime_id.as_known() {
+        if !target_rid.is_empty() && target_fp.rect.width() > 0 && target_fp.rect.height() > 0 {
+            let (cx, cy) = target_fp.rect.center();
+            let pt = POINT { x: cx, y: cy };
+            let root_at_pt = unsafe {
+                let w = WindowFromPoint(pt);
+                if w.0.is_null() {
+                    HWND(std::ptr::null_mut())
+                } else {
+                    GetAncestor(w, GA_ROOT)
+                }
+            };
+            if root_at_pt.0 as usize as u64 == hwnd_raw {
+                if let Ok(pt_elem) =
+                    unsafe { automation.ElementFromPointBuildCache(pt, &cache_req) }
+                {
+                    let raw = crate::win::read_cached_node(&pt_elem);
+                    if raw.runtime_id.as_known() == Some(target_rid) {
+                        let is_password = raw.is_password.as_known().copied().unwrap_or(false);
+                        fast_hit = Some(LiveCandidate {
+                            elem: pt_elem,
+                            fp: ElementFingerprint {
+                                runtime_id: raw.runtime_id,
+                                automation_id: raw.automation_id,
+                                role: raw.role,
+                                name: raw.name,
+                                path: target_fp.path.clone(),
+                                rect: raw.rect,
+                            },
+                            is_password,
+                        });
+                    }
+                }
+            }
+        }
+    }
 
-    let mut matched: Option<&LiveCandidate> = None;
+    let mut candidates = Vec::new();
+    let mut matched: Option<&LiveCandidate> = if fast_hit.is_some() {
+        fast_hit.as_ref()
+    } else {
+        collect_live_candidates(
+            automation,
+            &root_elem,
+            &ctrl_cond,
+            &cache_req,
+            0,
+            "0",
+            Instant::now(),
+            &mut candidates,
+        );
+        None
+    };
 
     // Tier 1: exact RuntimeId match.
-    if let Some(target_rid) = target_fp.runtime_id.as_known() {
-        if !target_rid.is_empty() {
-            let exact: Vec<&LiveCandidate> = candidates
-                .iter()
-                .filter(|c| c.fp.runtime_id.as_known() == Some(target_rid))
-                .collect();
-            if exact.len() == 1 {
-                matched = Some(exact[0]);
-            } else if exact.len() > 1 {
-                return Err(WpError::new(
-                    ErrorCode::TargetAmbiguous,
-                    "multiple live elements shared the same RuntimeId",
-                ));
+    if matched.is_none() {
+        if let Some(target_rid) = target_fp.runtime_id.as_known() {
+            if !target_rid.is_empty() {
+                let exact: Vec<&LiveCandidate> = candidates
+                    .iter()
+                    .filter(|c| c.fp.runtime_id.as_known() == Some(target_rid))
+                    .collect();
+                if exact.len() == 1 {
+                    matched = Some(exact[0]);
+                } else if exact.len() > 1 {
+                    return Err(WpError::new(
+                        ErrorCode::TargetAmbiguous,
+                        "multiple live elements shared the same RuntimeId",
+                    ));
+                }
             }
         }
     }
@@ -970,5 +1031,13 @@ mod tests {
         .expect_err("late drift at 60ms must refuse");
         assert_eq!(err.code, ErrorCode::TargetUnstable);
         assert_eq!(sleeps, vec![20, 20, 20]);
+    }
+
+    #[test]
+    fn g1_limits_cover_default_observe_budget() {
+        let budget = wp_core::protocol::BudgetConfig::default();
+        assert!(G1_MAX_DEPTH >= budget.max_depth);
+        assert!(G1_MAX_CANDIDATES >= budget.max_visited);
+        assert!(G1_TIMEOUT_MS >= budget.timeout_ms);
     }
 }

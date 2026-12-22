@@ -1,7 +1,19 @@
+param(
+    [string]$Version = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$Version = "1.1.1"
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $CargoTomlPath = Join-Path $RepoRoot "Cargo.toml"
+    $CargoText = Get-Content -Path $CargoTomlPath -Raw
+    if ($CargoText -match '(?ms)^\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"') {
+        $Version = $Matches[1]
+    } else {
+        throw "Could not determine workspace version from $CargoTomlPath"
+    }
+}
 $Tag = "v$Version"
 $ZipName = "winpercept-$Tag-x86_64-pc-windows-msvc.zip"
 $DistDir = Join-Path $RepoRoot "dist\$Tag"
