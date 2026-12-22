@@ -12,9 +12,12 @@
 //! - `mcp`             : Run MCP stdio JSON-RPC 2.0 server
 //! - `doctor`          : Print runtime environment & daemon health
 
+#![recursion_limit = "256"]
+
 mod channels;
 mod daemon;
 mod mcp;
+mod native_host;
 mod win;
 mod worker;
 
@@ -24,10 +27,11 @@ use std::io::Read;
 use std::path::PathBuf;
 use wp_core::error::ActionStatus;
 use wp_core::protocol::{
-    ActRequest, ActionKind, CdpOp, ChannelOpRequest, ChannelRequest, DaemonRequest, DaemonResponse,
-    ExcelOp, ExpectCondition, FlightRecordAction, InspectVisualRequest, MouseButton, ObserveMode,
-    Point, QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition,
-    WaitForRequest, WindowActionKind, WindowActionRequest, WindowTarget,
+    ActRequest, ActionKind, BrowserExtOp, CdpInputMode, CdpOp, ChannelOpRequest, ChannelRequest,
+    DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, FlightRecordAction,
+    InspectVisualRequest, MouseButton, ObserveMode, OfficeAppKind, OfficeOp, Point, QueryFilter,
+    Rect, RelativePoint, SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest,
+    WindowActionKind, WindowActionRequest, WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -41,13 +45,15 @@ USAGE:
   winpercept observe (--title <SUBSTR> | --hwnd <HEX|DEC> | --foreground) [--mode <full|diff>] [--max-bytes N] [--max-nodes N] [--json]
   winpercept query [--role R] [--name S] [--id AID] [--interactive] [--snapshot-id ID] [--limit N] [--json]
   winpercept inspect-visual (--hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) [--stage <v1_ocr|v2_som|v4_raw>] [--roi L,T,R,B] [--vision] [--max-bytes N] [--json]
-  winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID> | --hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) --action <click|double_click|focus|toggle|set_value|type_text|hotkey|drag|window_close|close_tab> [--text T] [--clear-first] [--hotkey CHORD] [--points X1,Y1;X2,Y2 | --from X,Y --to X,Y] [--button <left|right|middle>] [--step-ms MS] [--hold-ms MS] [--focus-first] [--wait-closed-ms MS] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
+  winpercept act (--ref <eN> | --capture-id <CAP_ID> (--mark-id <MARK_ID> | --rel-x <0..1> --rel-y <0..1> [--patch-px N]) | --hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) --action <click|double_click|focus|toggle|set_value|type_text|hotkey|drag|window_close|close_tab> [--text T] [--clear-first] [--hotkey CHORD] [--points X1,Y1;X2,Y2 | --from X,Y --to X,Y] [--button <left|right|middle>] [--step-ms MS] [--hold-ms MS] [--focus-first] [--wait-closed-ms MS] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--foreground] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
-  winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
+  winpercept channel <sys|excel|office|cdp|browser-ext> <op> [--path P] [--src P] [--dst P] [--content T] [--create-if-missing] [--overwrite] [--max-entries N] [--text T] [--app <auto|word|powerpoint|wps_writer|wps_presentation>] [--document PATH] [--find S] [--replace S] [--match-case] [--slide N] [--shape N] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--tab-id N] [--frame-id ID] [--input-mode <trusted_input|synthetic_dom>] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
+  winpercept native-host [--pipe NAME]
+  winpercept browser-ext <install|uninstall> --browser <edge|chrome> [--extension-id ID] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
   winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
-  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud | --no-hud] [--allow-read-root DIR] [--allow-clipboard-read]
+  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud | --no-hud] [--allow-read-root DIR] [--allow-write-root DIR] [--allow-clipboard-read] [--profile <standard|readonly|vm_sandbox>] [--native-consent] [--bridge-dir DIR]
   winpercept mcp [--pipe NAME]
   winpercept doctor [--pipe NAME] [--journal PATH] [--quarantine-journal [--yes]] [--json]
   winpercept --version | -V
@@ -55,6 +61,62 @@ Global: --pipe <NAME> (or --pipe=<NAME>) may be placed before or after the subco
 ",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn parse_cli_visual_target(
+    mark_opt: Option<&str>,
+    rel_x_opt: Option<&str>,
+    rel_y_opt: Option<&str>,
+    patch_opt: Option<&str>,
+) -> Result<(Option<String>, Option<RelativePoint>), String> {
+    match (mark_opt, rel_x_opt, rel_y_opt) {
+        (Some(mark), None, None) => {
+            if patch_opt.is_some() {
+                return Err("--patch-px is only valid with --rel-x and --rel-y".to_string());
+            }
+            Ok((Some(mark.to_string()), None))
+        }
+        (None, Some(rx_s), Some(ry_s)) => {
+            let x_norm = rx_s
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .ok_or_else(|| format!("invalid --rel-x '{rx_s}' (expected 0.0..=1.0)"))?;
+            let y_norm = ry_s
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .ok_or_else(|| format!("invalid --rel-y '{ry_s}' (expected 0.0..=1.0)"))?;
+            let patch_px = match patch_opt {
+                Some(p) => {
+                    let v = p
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| format!("invalid --patch-px '{p}' (expected > 0)"))?;
+                    Some(v)
+                }
+                None => None,
+            };
+            Ok((
+                None,
+                Some(RelativePoint {
+                    x_norm,
+                    y_norm,
+                    patch_px,
+                }),
+            ))
+        }
+        (Some(_), _, _) => {
+            Err("visual act accepts either --mark-id or (--rel-x --rel-y), not both".to_string())
+        }
+        (None, Some(_), None) | (None, None, Some(_)) => {
+            Err("visual act requires both --rel-x and --rel-y together".to_string())
+        }
+        (None, None, None) => {
+            Err("visual act requires --mark-id <MARK_ID> or (--rel-x <X> --rel-y <Y>)".to_string())
+        }
+    }
 }
 
 fn split_eq_flag(arg: &str) -> Option<(&str, &str)> {
@@ -204,11 +266,66 @@ fn parse_u16_flag(args: &[String], name: &str) -> Result<Option<u16>, String> {
     }
 }
 
+fn parse_i64_flag(args: &[String], name: &str) -> Result<Option<i64>, String> {
+    match flag_val(args, name) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|e| format!("invalid integer for {name} '{raw}': {e}")),
+    }
+}
+
+fn parse_non_neg_frame_i64_flag(args: &[String], name: &str) -> Result<Option<i64>, String> {
+    let Some(v) = parse_i64_flag(args, name)? else {
+        return Ok(None);
+    };
+    if v < 0 || v > u32::MAX as i64 {
+        return Err(format!(
+            "invalid {name} '{v}' (expected non-negative 32-bit integer)"
+        ));
+    }
+    Ok(Some(v))
+}
+
+fn parse_cdp_input_mode_flag(args: &[String]) -> Result<CdpInputMode, String> {
+    match flag_val(args, "--input-mode") {
+        None => Ok(CdpInputMode::TrustedInput),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "trusted_input" | "trusted" => Ok(CdpInputMode::TrustedInput),
+            "synthetic_dom" | "synthetic" => Ok(CdpInputMode::SyntheticDom),
+            other => Err(format!(
+                "invalid --input-mode '{other}' (expected trusted_input|synthetic_dom)"
+            )),
+        },
+    }
+}
+
+fn is_native_host_origin_arg(arg: &str) -> bool {
+    arg.starts_with("chrome-extension://") || arg.starts_with("extension://")
+}
+
+fn parse_office_app_flag(args: &[String]) -> Result<OfficeAppKind, String> {
+    match flag_val(args, "--app") {
+        None => Ok(OfficeAppKind::Auto),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(OfficeAppKind::Auto),
+            "word" => Ok(OfficeAppKind::Word),
+            "powerpoint" | "ppt" => Ok(OfficeAppKind::PowerPoint),
+            "wps_writer" | "wps" => Ok(OfficeAppKind::WpsWriter),
+            "wps_presentation" | "wpp" => Ok(OfficeAppKind::WpsPresentation),
+            other => Err(format!(
+                "invalid --app '{other}' (expected auto|word|powerpoint|wps_writer|wps_presentation)"
+            )),
+        },
+    }
+}
+
 fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
     let ch = rest
         .first()
         .map(|s| s.as_str())
-        .ok_or_else(|| "channel requires <sys|excel|cdp>".to_string())?;
+        .ok_or_else(|| "channel requires <sys|excel|office|cdp|browser-ext>".to_string())?;
     let op = rest
         .get(1)
         .map(|s| s.as_str())
@@ -236,6 +353,72 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 ChannelRequest::Sys(SysOp::ReadFileTail {
                     path: path.to_string(),
                     max_bytes: parse_usize_flag(flags, "--max-bytes")?,
+                })
+            }
+            "list-dir" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--path", "--max-entries"],
+                    &["--json"],
+                    0,
+                )?;
+                let path = flag_val(flags, "--path")
+                    .ok_or_else(|| "channel sys list-dir requires --path <DIR>".to_string())?;
+                ChannelRequest::Sys(SysOp::ListDir {
+                    path: path.to_string(),
+                    max_entries: parse_usize_flag(flags, "--max-entries")?,
+                })
+            }
+            "write-file" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--path", "--content", "--consent-token"],
+                    &["--json", "--create-if-missing"],
+                    0,
+                )?;
+                let path = flag_val(flags, "--path")
+                    .ok_or_else(|| "channel sys write-file requires --path <PATH>".to_string())?;
+                let content = flag_val(flags, "--content").ok_or_else(|| {
+                    "channel sys write-file requires --content <TEXT>".to_string()
+                })?;
+                ChannelRequest::Sys(SysOp::WriteFileText {
+                    path: path.to_string(),
+                    content: content.to_string(),
+                    create_if_missing: has_flag(flags, "--create-if-missing"),
+                })
+            }
+            "copy-file" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--src", "--dst", "--consent-token"],
+                    &["--json", "--overwrite"],
+                    0,
+                )?;
+                let src = flag_val(flags, "--src")
+                    .ok_or_else(|| "channel sys copy-file requires --src <PATH>".to_string())?;
+                let dst = flag_val(flags, "--dst")
+                    .ok_or_else(|| "channel sys copy-file requires --dst <PATH>".to_string())?;
+                ChannelRequest::Sys(SysOp::CopyFile {
+                    src: src.to_string(),
+                    dst: dst.to_string(),
+                    overwrite: has_flag(flags, "--overwrite"),
+                })
+            }
+            "move-file" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--src", "--dst", "--consent-token"],
+                    &["--json", "--overwrite"],
+                    0,
+                )?;
+                let src = flag_val(flags, "--src")
+                    .ok_or_else(|| "channel sys move-file requires --src <PATH>".to_string())?;
+                let dst = flag_val(flags, "--dst")
+                    .ok_or_else(|| "channel sys move-file requires --dst <PATH>".to_string())?;
+                ChannelRequest::Sys(SysOp::MoveFile {
+                    src: src.to_string(),
+                    dst: dst.to_string(),
+                    overwrite: has_flag(flags, "--overwrite"),
                 })
             }
             "clipboard-get" => {
@@ -335,6 +518,89 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
             }
             other => return Err(format!("unknown channel excel op '{other}'")),
         },
+        "office" | "office_com" => match op {
+            "status" => {
+                validate_flags(flags, &["--pipe", "--app"], &["--json"], 0)?;
+                ChannelRequest::Office(OfficeOp::GetDocumentStatus {
+                    app: parse_office_app_flag(flags)?,
+                })
+            }
+            "read" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--app", "--document", "--slide", "--max-bytes"],
+                    &["--json"],
+                    0,
+                )?;
+                let slide_index = parse_u64_flag(flags, "--slide")?.map(|v| v as u32);
+                ChannelRequest::Office(OfficeOp::ReadDocumentText {
+                    app: parse_office_app_flag(flags)?,
+                    document: flag_val(flags, "--document").map(|s| s.to_string()),
+                    slide_index,
+                    max_bytes: parse_usize_flag(flags, "--max-bytes")?,
+                })
+            }
+            "replace-text" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--app",
+                        "--document",
+                        "--find",
+                        "--replace",
+                        "--consent-token",
+                    ],
+                    &["--json", "--match-case"],
+                    0,
+                )?;
+                let find = flag_val(flags, "--find")
+                    .ok_or_else(|| "channel office replace-text requires --find <S>".to_string())?;
+                let replace = flag_val(flags, "--replace").ok_or_else(|| {
+                    "channel office replace-text requires --replace <S>".to_string()
+                })?;
+                ChannelRequest::Office(OfficeOp::ReplaceText {
+                    app: parse_office_app_flag(flags)?,
+                    document: flag_val(flags, "--document").map(|s| s.to_string()),
+                    find: find.to_string(),
+                    replace: replace.to_string(),
+                    match_case: has_flag(flags, "--match-case"),
+                })
+            }
+            "set-slide-text" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--app",
+                        "--document",
+                        "--slide",
+                        "--shape",
+                        "--text",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
+                let slide_index = parse_u64_flag(flags, "--slide")?.ok_or_else(|| {
+                    "channel office set-slide-text requires --slide <N>".to_string()
+                })? as u32;
+                let shape_index = parse_u64_flag(flags, "--shape")?.ok_or_else(|| {
+                    "channel office set-slide-text requires --shape <N>".to_string()
+                })? as u32;
+                let text = flag_val(flags, "--text").ok_or_else(|| {
+                    "channel office set-slide-text requires --text <T>".to_string()
+                })?;
+                ChannelRequest::Office(OfficeOp::SetSlideText {
+                    app: parse_office_app_flag(flags)?,
+                    document: flag_val(flags, "--document").map(|s| s.to_string()),
+                    slide_index,
+                    shape_index,
+                    text: text.to_string(),
+                })
+            }
+            other => return Err(format!("unknown channel office op '{other}'")),
+        },
         "cdp" => match op {
             "targets" => {
                 validate_flags(flags, &["--pipe", "--port"], &["--json"], 0)?;
@@ -342,10 +608,18 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                     port: parse_u16_flag(flags, "--port")?,
                 })
             }
+            "list-frames" | "frames" => {
+                validate_flags(flags, &["--pipe", "--port", "--target"], &["--json"], 0)?;
+                let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
+                ChannelRequest::Cdp(CdpOp::ListFrames {
+                    port: parse_u16_flag(flags, "--port")?,
+                    target_id,
+                })
+            }
             "observe" => {
                 validate_flags(
                     flags,
-                    &["--pipe", "--port", "--target", "--max-bytes"],
+                    &["--pipe", "--port", "--target", "--frame-id", "--max-bytes"],
                     &["--json"],
                     0,
                 )?;
@@ -353,6 +627,7 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 ChannelRequest::Cdp(CdpOp::ObserveDom {
                     port: parse_u16_flag(flags, "--port")?,
                     target_id,
+                    frame_id: flag_val(flags, "--frame-id").map(|s| s.to_string()),
                     max_bytes: parse_usize_flag(flags, "--max-bytes")?,
                 })
             }
@@ -363,6 +638,8 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                         "--pipe",
                         "--port",
                         "--target",
+                        "--frame-id",
+                        "--input-mode",
                         "--selector",
                         "--consent-token",
                     ],
@@ -375,7 +652,9 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 ChannelRequest::Cdp(CdpOp::ClickSelector {
                     port: parse_u16_flag(flags, "--port")?,
                     target_id,
+                    frame_id: flag_val(flags, "--frame-id").map(|s| s.to_string()),
                     selector: selector.to_string(),
+                    input_mode: parse_cdp_input_mode_flag(flags)?,
                 })
             }
             "set-value" => {
@@ -385,6 +664,8 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                         "--pipe",
                         "--port",
                         "--target",
+                        "--frame-id",
+                        "--input-mode",
                         "--selector",
                         "--value",
                         "--consent-token",
@@ -400,15 +681,94 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 ChannelRequest::Cdp(CdpOp::SetValueSelector {
                     port: parse_u16_flag(flags, "--port")?,
                     target_id,
+                    frame_id: flag_val(flags, "--frame-id").map(|s| s.to_string()),
                     selector: selector.to_string(),
                     value: value.to_string(),
+                    input_mode: parse_cdp_input_mode_flag(flags)?,
                 })
             }
             other => return Err(format!("unknown channel cdp op '{other}'")),
         },
+        "browser-ext" | "browser_ext" => match op {
+            "tabs" => {
+                validate_flags(flags, &["--pipe"], &["--json"], 0)?;
+                ChannelRequest::BrowserExt(BrowserExtOp::ListApprovedTabs)
+            }
+            "observe" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--tab-id", "--frame-id", "--max-bytes"],
+                    &["--json"],
+                    0,
+                )?;
+                let tab_id = parse_i64_flag(flags, "--tab-id")?.ok_or_else(|| {
+                    "channel browser-ext observe requires --tab-id <N>".to_string()
+                })?;
+                ChannelRequest::BrowserExt(BrowserExtOp::ObserveDom {
+                    tab_id,
+                    frame_id: parse_non_neg_frame_i64_flag(flags, "--frame-id")?,
+                    max_bytes: parse_usize_flag(flags, "--max-bytes")?,
+                })
+            }
+            "click" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--tab-id",
+                        "--frame-id",
+                        "--selector",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
+                let tab_id = parse_i64_flag(flags, "--tab-id")?
+                    .ok_or_else(|| "channel browser-ext click requires --tab-id <N>".to_string())?;
+                let selector = flag_val(flags, "--selector").ok_or_else(|| {
+                    "channel browser-ext click requires --selector <CSS>".to_string()
+                })?;
+                ChannelRequest::BrowserExt(BrowserExtOp::ClickSelector {
+                    tab_id,
+                    frame_id: parse_non_neg_frame_i64_flag(flags, "--frame-id")?,
+                    selector: selector.to_string(),
+                })
+            }
+            "set-value" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--tab-id",
+                        "--frame-id",
+                        "--selector",
+                        "--value",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
+                let tab_id = parse_i64_flag(flags, "--tab-id")?.ok_or_else(|| {
+                    "channel browser-ext set-value requires --tab-id <N>".to_string()
+                })?;
+                let selector = flag_val(flags, "--selector").ok_or_else(|| {
+                    "channel browser-ext set-value requires --selector <CSS>".to_string()
+                })?;
+                let value = flag_val(flags, "--value").ok_or_else(|| {
+                    "channel browser-ext set-value requires --value <V>".to_string()
+                })?;
+                ChannelRequest::BrowserExt(BrowserExtOp::SetValueSelector {
+                    tab_id,
+                    frame_id: parse_non_neg_frame_i64_flag(flags, "--frame-id")?,
+                    selector: selector.to_string(),
+                    value: value.to_string(),
+                })
+            }
+            other => return Err(format!("unknown channel browser-ext op '{other}'")),
+        },
         other => {
             return Err(format!(
-                "unknown channel '{other}' (expected sys|excel|cdp)"
+                "unknown channel '{other}' (expected sys|excel|office|cdp|browser-ext)"
             ))
         }
     };
@@ -834,6 +1194,9 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                     "--title",
                     "--capture-id",
                     "--mark-id",
+                    "--rel-x",
+                    "--rel-y",
+                    "--patch-px",
                     "--action",
                     "--text",
                     "--hotkey",
@@ -864,12 +1227,20 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             let wait_closed_ms = parse_u64_flag(rest, "--wait-closed-ms")?;
             let cap_opt = flag_val(rest, "--capture-id");
             let mark_opt = flag_val(rest, "--mark-id");
+            let rel_x_opt = flag_val(rest, "--rel-x");
+            let rel_y_opt = flag_val(rest, "--rel-y");
+            let patch_opt = flag_val(rest, "--patch-px");
+            let has_visual = cap_opt.is_some()
+                || mark_opt.is_some()
+                || rel_x_opt.is_some()
+                || rel_y_opt.is_some()
+                || patch_opt.is_some();
             if let Some(win_act @ ("window_close" | "close_window" | "close_tab")) =
                 flag_val(rest, "--action")
             {
-                if cap_opt.is_some() || mark_opt.is_some() {
+                if has_visual {
                     return Err(format!(
-                        "--action {win_act} does not accept --capture-id/--mark-id"
+                        "--action {win_act} does not accept --capture-id/--mark-id/--rel-x/--rel-y"
                     ));
                 }
                 let kind = if win_act == "close_tab" {
@@ -896,16 +1267,16 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             }
             let action = parse_cli_action_kind(rest)?;
             let expect = parse_cli_expect(rest);
-            if cap_opt.is_some() || mark_opt.is_some() {
+            if has_visual {
                 let capture_id = cap_opt
-                    .ok_or_else(|| "act --mark-id requires --capture-id <CAP_ID>".to_string())?
+                    .ok_or_else(|| "visual act requires --capture-id <CAP_ID>".to_string())?
                     .to_string();
-                let mark_id = mark_opt
-                    .ok_or_else(|| "act --capture-id requires --mark-id <MARK_ID>".to_string())?
-                    .to_string();
+                let (mark_id, rel_point) =
+                    parse_cli_visual_target(mark_opt, rel_x_opt, rel_y_opt, patch_opt)?;
                 Ok(DaemonRequest::VisualAct(VisualActRequest {
                     capture_id,
                     mark_id,
+                    rel_point,
                     action,
                     idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
                     settle_ms,
@@ -914,7 +1285,8 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                 }))
             } else {
                 let ref_id = flag_val(rest, "--ref").ok_or_else(|| {
-                    "act requires --ref <eN> or (--capture-id & --mark-id)".to_string()
+                    "act requires --ref <eN> or (--capture-id & (--mark-id | --rel-x --rel-y))"
+                        .to_string()
                 })?;
                 Ok(DaemonRequest::Act(ActRequest {
                     ref_id: ref_id.to_string(),
@@ -935,6 +1307,9 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                     "--pipe",
                     "--capture-id",
                     "--mark-id",
+                    "--rel-x",
+                    "--rel-y",
+                    "--patch-px",
                     "--action",
                     "--text",
                     "--hotkey",
@@ -960,13 +1335,17 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             let capture_id = flag_val(rest, "--capture-id")
                 .ok_or_else(|| "visual-act requires --capture-id <CAP_ID>".to_string())?
                 .to_string();
-            let mark_id = flag_val(rest, "--mark-id")
-                .ok_or_else(|| "visual-act requires --mark-id <MARK_ID>".to_string())?
-                .to_string();
+            let (mark_id, rel_point) = parse_cli_visual_target(
+                flag_val(rest, "--mark-id"),
+                flag_val(rest, "--rel-x"),
+                flag_val(rest, "--rel-y"),
+                flag_val(rest, "--patch-px"),
+            )?;
             let action = parse_cli_action_kind(rest)?;
             Ok(DaemonRequest::VisualAct(VisualActRequest {
                 capture_id,
                 mark_id,
+                rel_point,
                 action,
                 idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
                 settle_ms: parse_u64_flag(rest, "--settle-ms")?,
@@ -1562,6 +1941,17 @@ fn main() {
         }
         return;
     }
+    if args
+        .get(1)
+        .is_some_and(|s| is_native_host_origin_arg(s.as_str()))
+    {
+        let pipe = native_host::default_ext_pipe_name();
+        if let Err(e) = native_host::run_native_host(&pipe) {
+            eprintln!("[wp-native-host] fatal: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     if args.len() <= 1 || has_flag(&args, "--help") || has_flag(&args, "-h") {
         print_help();
@@ -1598,12 +1988,16 @@ fn main() {
                     "--idle-secs",
                     "--flight-dir",
                     "--allow-read-root",
+                    "--allow-write-root",
+                    "--profile",
+                    "--bridge-dir",
                 ],
                 &[
                     "--record-failures",
                     "--hud",
                     "--no-hud",
                     "--allow-clipboard-read",
+                    "--native-consent",
                 ],
                 0,
             ) {
@@ -1622,7 +2016,11 @@ fn main() {
                 hud: has_flag(rest, "--hud"),
                 no_hud: has_flag(rest, "--no-hud"),
                 allow_read_roots: flag_vals(rest, "--allow-read-root"),
+                allow_write_roots: flag_vals(rest, "--allow-write-root"),
                 allow_clipboard_read: has_flag(rest, "--allow-clipboard-read"),
+                profile: flag_val(rest, "--profile").map(|s| s.to_string()),
+                native_consent: has_flag(rest, "--native-consent"),
+                bridge_dir: flag_val(rest, "--bridge-dir").map(PathBuf::from),
             };
             if let Err(e) =
                 daemon::run_daemon_server_with_options(&pipe_name, journal_path, idle_secs, opts)
@@ -1638,6 +2036,131 @@ fn main() {
             if let Err(e) = mcp::run_mcp_stdio(&pipe_name) {
                 eprintln!("[fatal] mcp server error: {e}");
                 std::process::exit(1);
+            }
+        }
+        "native-host" => {
+            if let Err(msg) = validate_flags(rest, &["--pipe"], &[], 0) {
+                eprintln!("[error] {msg}");
+                std::process::exit(2);
+            }
+            let ext_pipe = flag_val(rest, "--pipe")
+                .or(leading_pipe)
+                .map(|s| s.to_string())
+                .unwrap_or_else(native_host::default_ext_pipe_name);
+            if let Err(e) = native_host::run_native_host(&ext_pipe) {
+                eprintln!("[fatal] native-host error: {e}");
+                std::process::exit(1);
+            }
+        }
+        "browser-ext" => {
+            let action = match rest.first().map(|s| s.as_str()) {
+                Some(a) => a,
+                None => {
+                    eprintln!("[error] browser-ext requires <install|uninstall>");
+                    std::process::exit(2);
+                }
+            };
+            let flags = &rest[1..];
+            match action {
+                "install" => {
+                    if let Err(msg) =
+                        validate_flags(flags, &["--browser", "--extension-id"], &["--json"], 0)
+                    {
+                        eprintln!("[error] {msg}");
+                        std::process::exit(2);
+                    }
+                    let browser = match flag_val(flags, "--browser") {
+                        Some(b) => b,
+                        None => {
+                            eprintln!(
+                                "[error] browser-ext install requires --browser <edge|chrome>"
+                            );
+                            std::process::exit(2);
+                        }
+                    };
+                    let ext_id = match flag_val(flags, "--extension-id") {
+                        Some(id) => id,
+                        None => {
+                            eprintln!(
+                                "[error] browser-ext install requires --extension-id <32-char-id>"
+                            );
+                            std::process::exit(2);
+                        }
+                    };
+                    match native_host::install_native_host(browser, ext_id) {
+                        Ok(manifest) => {
+                            if as_json {
+                                println!(
+                                    "{}",
+                                    serde_json::to_string_pretty(&serde_json::json!({
+                                        "ok": true,
+                                        "action": "install",
+                                        "host": native_host::NATIVE_HOST_NAME,
+                                        "browser": browser,
+                                        "manifest": manifest.display().to_string(),
+                                    }))
+                                    .unwrap_or_default()
+                                );
+                            } else {
+                                println!(
+                                    "installed {} for {browser}: {}",
+                                    native_host::NATIVE_HOST_NAME,
+                                    manifest.display()
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[error] {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "uninstall" => {
+                    if let Err(msg) = validate_flags(flags, &["--browser"], &["--json"], 0) {
+                        eprintln!("[error] {msg}");
+                        std::process::exit(2);
+                    }
+                    let browser = match flag_val(flags, "--browser") {
+                        Some(b) => b,
+                        None => {
+                            eprintln!(
+                                "[error] browser-ext uninstall requires --browser <edge|chrome>"
+                            );
+                            std::process::exit(2);
+                        }
+                    };
+                    match native_host::uninstall_native_host(browser) {
+                        Ok(()) => {
+                            if as_json {
+                                println!(
+                                    "{}",
+                                    serde_json::to_string_pretty(&serde_json::json!({
+                                        "ok": true,
+                                        "action": "uninstall",
+                                        "host": native_host::NATIVE_HOST_NAME,
+                                        "browser": browser,
+                                    }))
+                                    .unwrap_or_default()
+                                );
+                            } else {
+                                println!(
+                                    "uninstalled {} for {browser}",
+                                    native_host::NATIVE_HOST_NAME
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[error] {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                other => {
+                    eprintln!(
+                        "[error] unknown browser-ext action '{other}' (expected install|uninstall)"
+                    );
+                    std::process::exit(2);
+                }
             }
         }
         "doctor" => {
@@ -1968,7 +2491,7 @@ mod tests {
         match va {
             DaemonRequest::VisualAct(r) => {
                 assert_eq!(r.capture_id, "cap_1_100");
-                assert_eq!(r.mark_id, "v3");
+                assert_eq!(r.mark_id.as_deref(), Some("v3"));
                 assert_eq!(r.action, ActionKind::Click);
                 assert_eq!(r.expect, Some(ExpectCondition::AnyUiChange));
                 assert_eq!(r.consent_token.as_deref(), Some("cap_1_100:v3:click"));
@@ -2330,6 +2853,239 @@ mod tests {
                 "--action",
                 "window_close"
             ])
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn cli_stage3_cdp_and_browser_ext_args() {
+        assert!(is_native_host_origin_arg(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+        ));
+        assert!(!is_native_host_origin_arg("observe"));
+
+        let lf = parse_channel_args(&vec_args(&[
+            "cdp",
+            "list-frames",
+            "--port",
+            "9333",
+            "--target",
+            "T1",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            lf,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::ListFrames {
+                    port: Some(9333),
+                    ref target_id
+                }),
+                ..
+            }) if target_id == "T1"
+        ));
+
+        let clk = parse_channel_args(&vec_args(&[
+            "cdp",
+            "click",
+            "--target",
+            "T1",
+            "--frame-id",
+            "F1",
+            "--input-mode",
+            "synthetic_dom",
+            "--selector",
+            "#go",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            clk,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::ClickSelector {
+                    ref frame_id,
+                    input_mode: CdpInputMode::SyntheticDom,
+                    ..
+                }),
+                ..
+            }) if frame_id.as_deref() == Some("F1")
+        ));
+
+        let sv = parse_channel_args(&vec_args(&[
+            "cdp",
+            "set-value",
+            "--target",
+            "T1",
+            "--selector",
+            "#q",
+            "--value",
+            "hi",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            sv,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::SetValueSelector {
+                    input_mode: CdpInputMode::TrustedInput,
+                    ..
+                }),
+                ..
+            })
+        ));
+        assert!(parse_channel_args(&vec_args(&[
+            "cdp",
+            "click",
+            "--target",
+            "T1",
+            "--input-mode",
+            "bogus",
+            "--selector",
+            "#go",
+        ]))
+        .is_err());
+
+        let tabs = parse_channel_args(&vec_args(&["browser-ext", "tabs"])).unwrap();
+        assert!(matches!(
+            tabs,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::BrowserExt(BrowserExtOp::ListApprovedTabs),
+                ..
+            })
+        ));
+        let obs = parse_channel_args(&vec_args(&[
+            "browser-ext",
+            "observe",
+            "--tab-id",
+            "7",
+            "--frame-id",
+            "2",
+            "--max-bytes",
+            "1024",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            obs,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::BrowserExt(BrowserExtOp::ObserveDom {
+                    tab_id: 7,
+                    frame_id: Some(2),
+                    max_bytes: Some(1024),
+                }),
+                ..
+            })
+        ));
+        assert!(parse_channel_args(&vec_args(&[
+            "browser-ext",
+            "click",
+            "--tab-id",
+            "7",
+            "--frame-id=-1",
+            "--selector",
+            "#ok",
+        ]))
+        .is_err());
+
+        let wf = parse_channel_args(&vec_args(&[
+            "sys",
+            "write-file",
+            "--path",
+            r"C:\work\note.txt",
+            "--content",
+            "abc",
+            "--create-if-missing",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            wf,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Sys(SysOp::WriteFileText {
+                    create_if_missing: true,
+                    ..
+                }),
+                ..
+            })
+        ));
+        let off = parse_channel_args(&vec_args(&[
+            "office",
+            "set-slide-text",
+            "--app",
+            "wps_presentation",
+            "--document",
+            r"C:\work\deck.pptx",
+            "--slide",
+            "2",
+            "--shape",
+            "1",
+            "--text",
+            "Title",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            off,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Office(OfficeOp::SetSlideText {
+                    app: OfficeAppKind::WpsPresentation,
+                    slide_index: 2,
+                    shape_index: 1,
+                    ..
+                }),
+                ..
+            })
+        ));
+        let rel = parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--capture-id",
+                "cap_1_2",
+                "--rel-x",
+                "0.25",
+                "--rel-y",
+                "0.75",
+                "--patch-px",
+                "32",
+                "--action",
+                "click",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            rel,
+            DaemonRequest::VisualAct(VisualActRequest {
+                mark_id: None,
+                rel_point: Some(RelativePoint {
+                    x_norm,
+                    y_norm,
+                    patch_px: Some(32),
+                }),
+                ..
+            }) if (x_norm - 0.25).abs() < 1e-6 && (y_norm - 0.75).abs() < 1e-6
+        ));
+        assert!(parse_rpc_subcommand(
+            "visual-act",
+            &vec_args(&[
+                "--capture-id",
+                "cap_1_2",
+                "--mark-id",
+                "v1",
+                "--rel-x",
+                "0.5",
+                "--rel-y",
+                "0.5",
+                "--action",
+                "click",
+            ]),
+        )
+        .is_err());
+        assert!(parse_rpc_subcommand(
+            "visual-act",
+            &vec_args(&[
+                "--capture-id",
+                "cap_1_2",
+                "--rel-x",
+                "1.5",
+                "--rel-y",
+                "0.5",
+                "--action",
+                "click",
+            ]),
         )
         .is_err());
     }

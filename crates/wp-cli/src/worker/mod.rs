@@ -192,14 +192,16 @@ pub(crate) fn dispatch_on_mta(
             max_visited,
             max_depth,
             timeout_ms,
-        } => match win::walk_window_with_cancel(
+            enable_msaa_fallback,
+        } => match win::walk_window_with_cancel_and_backend(
             &target,
             max_visited,
             max_depth,
             timeout_ms,
             takeover_flag,
+            enable_msaa_fallback,
         ) {
-            Ok((window, root, visited, timed_out, elapsed_ms)) => {
+            Ok((window, root, visited, timed_out, elapsed_ms, backend)) => {
                 watch_cache.mark_refreshed(window.hwnd);
                 WorkerResponse::WindowTree {
                     window,
@@ -207,6 +209,7 @@ pub(crate) fn dispatch_on_mta(
                     visited,
                     timed_out,
                     elapsed_ms,
+                    a11y_backend: Some(backend.to_string()),
                 }
             }
             Err(e) => WorkerResponse::Error(e),
@@ -293,11 +296,23 @@ pub(crate) fn dispatch_on_mta(
         WorkerRequest::Channel {
             req: ch_req,
             sys_guard,
+            sys_write_guard,
             cdp_guard,
-        } => match channels.execute(ch_req, sys_guard, cdp_guard) {
-            Ok(resp) => WorkerResponse::Channel(resp),
-            Err(e) => WorkerResponse::Error(e),
-        },
+            excel_guard,
+            office_guard,
+        } => {
+            match channels.execute(
+                ch_req,
+                sys_guard,
+                sys_write_guard,
+                cdp_guard,
+                excel_guard,
+                office_guard,
+            ) {
+                Ok(resp) => WorkerResponse::Channel(resp),
+                Err(e) => WorkerResponse::Error(e),
+            }
+        }
         WorkerRequest::CaptureVisual(vreq) => match win::visual::capture_visual(&vreq) {
             Ok(data) => WorkerResponse::VisualCaptured(data),
             Err(e) => WorkerResponse::Error(e),

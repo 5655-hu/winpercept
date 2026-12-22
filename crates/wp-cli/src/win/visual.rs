@@ -18,9 +18,9 @@ use wp_core::protocol::{
 use wp_core::redact::{scrub_secrets, strip_invisible_chars};
 use wp_core::takeover::ModifierTracker;
 use wp_core::visual::{
-    compute_dhash_from_bgra, hamming_distance, nms_dedup, rects_intersect, redact_visual_marks,
-    resize_dims_max_edge, scale_rect_to_buffer, unscale_rect_from_buffer, win_rect_shifted,
-    CandidateBox, VisualMark, VisualStage,
+    compute_dhash_from_bgra, compute_roi_tile_dhashes_bgra, hamming_distance, nms_dedup,
+    rects_intersect, redact_visual_marks, resize_dims_max_edge, scale_rect_to_buffer,
+    unscale_rect_from_buffer, win_rect_shifted, CandidateBox, VisualMark, VisualStage,
 };
 
 fn query_win_rect_dpi(hwnd_raw: u64) -> Result<(Rect, u32), WpError> {
@@ -136,6 +136,7 @@ pub(crate) fn capture_visual(req: &VisualCaptureRequest) -> Result<VisualCapture
         ));
     }
 
+    let mut password_rects_phys = req.password_rects.clone();
     let mut local_pw_rects: Vec<Rect> = Vec::new();
     for p_rect in &req.password_rects {
         let pw_local = scale_rect_to_buffer(*p_rect, roi_phys, sx, sy, roi_w, roi_h);
@@ -161,10 +162,16 @@ pub(crate) fn capture_visual(req: &VisualCaptureRequest) -> Result<VisualCapture
         if scrub_secrets(&cleaned) != cleaned {
             som::fill_black_box(&mut roi_bgra, roi_w, roi_h, line.rect_in_roi);
             local_pw_rects.push(line.rect_in_roi);
+            password_rects_phys.push(unscale_rect_from_buffer(line.rect_in_roi, roi_phys, sx, sy));
         }
     }
 
     let roi_dhash = compute_dhash_from_bgra(&roi_bgra, roi_w, roi_h, None);
+    let roi_tile_dhashes = if stage.is_image_stage() {
+        compute_roi_tile_dhashes_bgra(&roi_bgra, roi_w, roi_h)
+    } else {
+        Vec::new()
+    };
     let (marks, image_b64, image_mime) = match stage {
         VisualStage::V1Ocr => (
             build_ocr_marks(
@@ -196,6 +203,22 @@ pub(crate) fn capture_visual(req: &VisualCaptureRequest) -> Result<VisualCapture
                     .into_iter()
                     .filter(|cv| !overlaps_any(cv.rect, &local_pw_rects)),
             );
+            if req.onnx_sidecar_enabled && !req.onnx_sidecar_pipe.trim().is_empty() {
+                if let Ok(onnx_cands) = super::onnx::query_onnx_sidecar(
+                    &req.onnx_sidecar_pipe,
+                    &roi_bgra,
+                    roi_w,
+                    roi_h,
+                    req.som_max_marks,
+                    req.onnx_timeout_ms,
+                ) {
+                    cands.extend(
+                        onnx_cands
+                            .into_iter()
+                            .filter(|oc| !overlaps_any(oc.rect, &local_pw_rects)),
+                    );
+                }
+            }
             let kept = nms_dedup(cands, 0.60, req.som_max_marks);
             let mut marks: Vec<VisualMark> = kept
                 .iter()
@@ -250,6 +273,8 @@ pub(crate) fn capture_visual(req: &VisualCaptureRequest) -> Result<VisualCapture
         win_rect: Some(win_rect),
         roi_dhash,
         marks,
+        password_rects_phys,
+        roi_tile_dhashes,
         image_b64,
         image_mime,
         elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
@@ -354,8 +379,9 @@ pub(crate) fn execute_visual_action(
     let pre_cap = capture::capture_window_bgra(req.hwnd)?;
     let sx = pre_cap.width as f64 / live_win_rect.width().max(1) as f64;
     let sy = pre_cap.height as f64 / live_win_rect.height().max(1) as f64;
+    let dhash_target = req.dhash_rect.unwrap_or(req.rect);
     let buf_rect = scale_rect_to_buffer(
-        req.rect,
+        dhash_target,
         live_win_rect,
         sx,
         sy,

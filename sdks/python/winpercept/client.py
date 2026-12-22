@@ -21,6 +21,7 @@ from .types import (
     ObserveReceipt,
     QueryReceipt,
     Rect,
+    RelativePoint,
     SessionStatus,
     WaitForReceipt,
     WindowSummary,
@@ -31,6 +32,7 @@ from .types import (
     normalize_expect,
     normalize_query_filter,
     normalize_rect,
+    normalize_relative_point,
     normalize_target,
     normalize_wait_condition,
 )
@@ -243,6 +245,11 @@ class WinPerceptClient:
         idle_secs: int | None = None,
         timeout_ms: int = 10_000,
         spawn_timeout_ms: int = 5_000,
+        allow_read_roots: Sequence[str | Path] | None = None,
+        allow_write_roots: Sequence[str | Path] | None = None,
+        allow_clipboard_read: bool = False,
+        profile: str | None = None,
+        native_consent: bool = False,
     ) -> None:
         self.pipe_name = pipe_name or default_pipe_name()
         self.auto_spawn = auto_spawn
@@ -251,6 +258,11 @@ class WinPerceptClient:
         self.idle_secs = idle_secs
         self.timeout_ms = timeout_ms
         self.spawn_timeout_ms = spawn_timeout_ms
+        self.allow_read_roots = [str(p) for p in allow_read_roots] if allow_read_roots else []
+        self.allow_write_roots = [str(p) for p in allow_write_roots] if allow_write_roots else []
+        self.allow_clipboard_read = bool(allow_clipboard_read)
+        self.profile = profile
+        self.native_consent = bool(native_consent)
         self._spawned_proc: subprocess.Popen[bytes] | None = None
         self._connected = False
         self._connect_lock: asyncio.Lock | None = None
@@ -315,6 +327,16 @@ class WinPerceptClient:
             cmd.extend(["--journal", self.journal_path])
         if self.idle_secs is not None:
             cmd.extend(["--idle-secs", str(self.idle_secs)])
+        for root in self.allow_read_roots:
+            cmd.extend(["--allow-read-root", root])
+        for root in self.allow_write_roots:
+            cmd.extend(["--allow-write-root", root])
+        if self.allow_clipboard_read:
+            cmd.append("--allow-clipboard-read")
+        if self.profile is not None:
+            cmd.extend(["--profile", self.profile])
+        if self.native_consent:
+            cmd.append("--native-consent")
 
         creationflags = CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
@@ -425,7 +447,7 @@ class WinPerceptClient:
     async def visual_act(
         self,
         capture_id: str,
-        mark_id: str,
+        mark_id: str | None = None,
         action: str | Mapping[str, Any] = "click",
         text: str | None = None,
         key: str | None = None,
@@ -433,20 +455,25 @@ class WinPerceptClient:
         expect: str | Mapping[str, Any] | None = None,
         settle_ms: int | None = None,
         consent_token: str | None = None,
+        rel_point: RelativePoint | Mapping[str, Any] | Sequence[float] | None = None,
     ) -> ActionReceipt:
+        norm_rel = normalize_relative_point(rel_point)
+        if (mark_id is None) == (norm_rel is None):
+            raise ValueError("visual_act requires exactly one of 'mark_id' or 'rel_point'")
         idem = idempotency_key if idempotency_key is not None else key
-        req = {
-            "method": "visual_act",
-            "params": {
-                "capture_id": str(capture_id),
-                "mark_id": str(mark_id),
-                "action": normalize_action(action, text=text),
-                "idempotency_key": idem,
-                "settle_ms": settle_ms,
-                "expect": normalize_expect(expect),
-                "consent_token": consent_token,
-            },
+        params: dict[str, Any] = {
+            "capture_id": str(capture_id),
+            "action": normalize_action(action, text=text),
+            "idempotency_key": idem,
+            "settle_ms": settle_ms,
+            "expect": normalize_expect(expect),
+            "consent_token": consent_token,
         }
+        if mark_id is not None:
+            params["mark_id"] = str(mark_id)
+        if norm_rel is not None:
+            params["rel_point"] = norm_rel
+        req = {"method": "visual_act", "params": params}
         kind, data = await self.request(req)
         if kind != "act" or not isinstance(data, Mapping):
             raise WinPerceptConnectionError(f"Unexpected response kind={kind!r} for visual_act")
@@ -568,6 +595,40 @@ class WinPerceptClient:
         kind, data = await self.request(req)
         if kind != "channel_op" or not isinstance(data, Mapping):
             raise WinPerceptConnectionError(f"Unexpected response kind={kind!r} for channel_cdp")
+        return ChannelResponse.from_dict(data)
+
+    async def channel_office(
+        self,
+        op: str | Mapping[str, Any],
+        consent_token: str | None = None,
+        **kwargs: Any,
+    ) -> ChannelResponse:
+        req = {
+            "method": "channel_op",
+            "params": normalize_channel_op("office", op, kwargs, consent_token=consent_token),
+        }
+        kind, data = await self.request(req)
+        if kind != "channel_op" or not isinstance(data, Mapping):
+            raise WinPerceptConnectionError(
+                f"Unexpected response kind={kind!r} for channel_office"
+            )
+        return ChannelResponse.from_dict(data)
+
+    async def channel_browser_ext(
+        self,
+        op: str | Mapping[str, Any],
+        consent_token: str | None = None,
+        **kwargs: Any,
+    ) -> ChannelResponse:
+        req = {
+            "method": "channel_op",
+            "params": normalize_channel_op("browser_ext", op, kwargs, consent_token=consent_token),
+        }
+        kind, data = await self.request(req)
+        if kind != "channel_op" or not isinstance(data, Mapping):
+            raise WinPerceptConnectionError(
+                f"Unexpected response kind={kind!r} for channel_browser_ext"
+            )
         return ChannelResponse.from_dict(data)
 
     async def session_control(self, action: str = "status") -> SessionStatus:

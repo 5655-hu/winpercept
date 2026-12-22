@@ -9,6 +9,9 @@ require_post_verify = true
 redact_passwords = true
 require_consent_on_destructive = true
 allow_pointer_fallback_default = false
+consent_mode = "deterministic"
+consent_challenge_ttl_ms = 60000
+allow_session_consent_rules = true
 
 [takeover]
 raw_input_window_ms = 250
@@ -31,6 +34,7 @@ require_consent_on_mutating = true
 [channels.sys]
 # Fail-closed defaults: file stat/tail and clipboard reads require explicit opt-in.
 allowed_read_roots = []
+allowed_write_roots = []
 allow_clipboard_read = false
 denied_path_patterns = [
     "/.ssh/",
@@ -45,3 +49,10 @@ denied_path_patterns = [
     "ntuser.dat",
     ".env",
 ]
+
+[channels.office]
+enabled = true
+
+[channels.browser_ext]
+enabled = false
+pipe_name = ""

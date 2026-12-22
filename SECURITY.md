@@ -20,9 +20,9 @@ This document defines the security model, OS-user privilege boundary, `v1.1.0` c
 
 ---
 
-## 2. Channel Permission Controls (`v1.1.0`)
+## 2. Channel Permission Controls (`v1.1.0`–`v2.0.0-alpha.1`)
 
-Starting in `v1.1.0`, structured channels (`ch-sys`, `Excel COM`, `Edge CDP`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]` and `[channels.sys]`) and `PolicyEngine::evaluate_channel_op`.
+Starting in `v1.1.0` (and expanded in `v2.0.0-alpha.1`), structured channels (`ch-sys`, `Excel COM`, `Office COM`, `Edge CDP`, `browser_ext`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]`) and `PolicyEngine::evaluate_channel_op`. In `v2.0.0-alpha.1`, `ch-sys` writes (`WriteFileText`, `CopyFile`, `MoveFile`) default to `allowed_write_roots = []` with `FILE_FLAG_OPEN_REPARSE_POINT` and pre-truncate `GetFinalPathNameByHandleW` verification; `Office COM` writes require explicit absolute `document` paths and refuse `ReadOnly` files; `Edge CDP` defaults to `trusted_input` with `:frame=<id|top>` consent binding; `browser_ext` is disabled by default; and optional `ONNX` sidecar pipes accept local `\\.\pipe\<name>` only (post-password-redaction).
 
 ### 2.1 `ch-sys` Fail-Closed Read Boundary (`Standard` & `Readonly` profiles)
 
@@ -45,10 +45,10 @@ Under `PolicyProfile::Standard` (with `[channels].require_consent_on_mutating = 
 | Channel Operation | Expected `consent_token` Scope |
 | :--- | :--- |
 | `SysOp::SetClipboardText { text }` | `channel:sys:set_clipboard_text:<sha256(text)>` |
-| `ExcelOp::WriteCell { workbook, sheet, cell, value }` | `channel:excel:write_cell:wb=<sha256(norm_path)>:<sheet\|active>:<cell>:<sha256(value)>` (`workbook` required under `Standard`; read-only workbooks refused) |
-| `ExcelOp::WriteRange { workbook, sheet, range, values }` | `channel:excel:write_range:wb=<sha256(norm_path)>:<sheet\|active>:<range>:<sha256(json(values))>` (`workbook` required under `Standard`; read-only workbooks refused) |
-| `CdpOp::ClickSelector { port, target_id, selector }` | `channel:cdp:click_selector:<port\|9222>:<target_id>:origin=<sha256(origin)>:nav=<loaderId>:<selector>` (explicit `target_id` required; `first`/`active` refused under `Standard`; re-verified on same WS before JS click) |
-| `CdpOp::SetValueSelector { port, target_id, selector, value }` | `channel:cdp:set_value_selector:<port\|9222>:<target_id>:origin=<sha256(origin)>:nav=<loaderId>:<selector>:<sha256(value)>` (explicit `target_id` required; `first`/`active` refused under `Standard`; re-verified on same WS before setter) |
+| `ExcelOp::WriteCell { workbook, sheet, cell, value }` | `channel:excel:write_cell:wb=<sha256(canonical_path)>:<sheet\|active>:<cell>:<sha256(value)>` (absolute drive/UNC `workbook` required under `Standard`; bare basenames, relative paths, and read-only workbooks refused; worker re-checks canonical `excel_guard`) |
+| `ExcelOp::WriteRange { workbook, sheet, range, values }` | `channel:excel:write_range:wb=<sha256(canonical_path)>:<sheet\|active>:<range>:<sha256(json(values))>` (absolute drive/UNC `workbook` required under `Standard`; bare basenames, relative paths, and read-only workbooks refused; worker re-checks canonical `excel_guard`) |
+| `CdpOp::ClickSelector { port, target_id, selector }` | `channel:cdp:click_selector:<port\|9222>:<target_id>:origin=<sha256(origin)>:nav=<loaderId>:url=<sha256(norm_url)>:dom=<sha256(target_fp)>:<selector>` (explicit `target_id` required; `first`/`active` refused; missing/`"none"` `loaderId` fails closed; same-WS `Page.getFrameTree` + atomic URL/DOM check before JS click) |
+| `CdpOp::SetValueSelector { port, target_id, selector, value }` | `channel:cdp:set_value_selector:<port\|9222>:<target_id>:origin=<sha256(origin)>:nav=<loaderId>:url=<sha256(norm_url)>:dom=<sha256(target_fp)>:<selector>:<sha256(value)>` (explicit `target_id` required; `first`/`active` refused; missing/`"none"` `loaderId` fails closed; same-WS `Page.getFrameTree` + atomic URL/DOM check before setter) |
 
 - Missing or mismatched tokens fail closed with `CONSENT_REQUIRED` (`details = "expected_consent_token=<scope>"`) without mutating state.
 - **Scope-binding contract, NOT standalone proof of human approval:** Because both UI Tier 2 destructive actions (`{snapshot_id}:{ref_id}:{action}`) and mutating channel operations use a deterministic `consent_token` whose expected value is returned in `CONSENT_REQUIRED` (`disposition: need_user_approval`), `consent_token` alone enforces **exact operation scoping** and **two-step confirmation friction**—it does **not** cryptographically prove that a human approved the action. Real human-in-the-loop enforcement depends on the **MCP client / host** intercepting `CONSENT_REQUIRED` (`need_user_approval`) and prompting the user before retrying; an unguarded autonomous agent that receives raw tool errors can echo `expected_consent_token` back on its own unless gated by the client or isolated in a VM/Sandbox.

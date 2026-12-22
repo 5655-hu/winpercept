@@ -5,7 +5,33 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 
 ## [Unreleased]
 
+## [2.0.0-alpha.1] - 2026-12-22
+
+### Added
+- **Phase 0–Stage 2 (Consent Broker, Sandbox Bridge & Relative Visual Click, `wp-core`, `wp-cli`)**:
+  - Added `ConsentBroker` (`crates/wp-core/src/consent.rs`) with `active_rule_count_at()`, `consent_mode` / `active_session_rules` on `SessionStatus`, native Win32 confirmation dialog (`daemon/consent_ui.rs`), and `--native-consent` / `--profile` daemon flags.
+  - Added Sandbox bridge (`daemon/bridge.rs`, `--bridge-dir`) and Windows Sandbox launcher templates (`packaging/sandbox/template.wsb`, `launch_sandbox.ps1`).
+  - Added capture-bound normalized relative clicking (`RelativePoint` `x_norm`/`y_norm`/`patch_px`) backed by `16x16` tile `dHash` grid (`compute_roi_tile_dhashes_bgra`, `resolve_relative_point_with_tile`) and password-rect guarding (`mint_capture_with_meta`, `dhash_rect`, unscaled OCR redaction rects), wired across MCP (`rel_x`/`rel_y`/`patch_px`), CLI (`--rel-x`/`--rel-y`/`--patch-px`), and Python SDK (`RelativePoint`).
+- **Stage 3 (CDP Iframe/`trusted_input` & MV3 `browser_ext`, `wp-core`, `wp-cli`, `extensions/`)**:
+  - Added `CdpOp::ListFrames` (`Page.getFrameTree`), isolated-world `frame_id` targeting (`Page.createIsolatedWorld`, OOPIF fail-closed), `:frame=<id|top>` consent binding, `verify_guard_frame_id`, and `CdpInputMode::TrustedInput` default (`Input.dispatchMouseEvent` with iframe `frameElement` offset + `Input.insertText` / `Backspace`, `is_trusted: true`, while keeping `synthetic_dom` explicit with `is_trusted: false`).
+  - Added Edge/Chrome MV3 WebExtension bridge (`extensions/winpercept-bridge/`), Native Messaging host (`native_host.rs`, `chrome-extension://` auto-launch, `browser-ext <install|uninstall> --json` pure JSON via `.output()`), and `BrowserExtOp` (`disabled` by default under `[channels.browser_ext]`, origin/URL/DOM consent binding).
+- **Stage 4 (`MSAA` Fallback & Optional `ONNX` Sidecar, `wp-core`, `wp-cli`)**:
+  - Added `win/msaa.rs` (`IAccessible` `OBJID_CLIENT` fallback when `enable_msaa_fallback = true` and UIA3 fails or returns `<= 3` nodes, `STATE_SYSTEM_PROTECTED` redaction, `a11y_backend: "msaa"`).
+  - Added `win/onnx.rs` (zero-weight local `\\.\pipe\<name>` post-redaction `ONNX` detector sidecar merged into `V2Som` NMS with secret scrubbing and graceful degradation).
+- **Stage 5 (Extended `ch-sys` Writes & `Office COM` STA, `wp-core`, `wp-cli`)**:
+  - Added `SysOp::ListDir`, `WriteFileText`, `CopyFile`, and `MoveFile` with `GetFinalPathNameByHandleW` handle verification, `FILE_FLAG_OPEN_REPARSE_POINT` symlink/reparse rejection, pre-truncate destination checks, `1 MiB`/`16 MiB` caps, and `--allow-write-root <DIR>`.
+  - Added `channels/office.rs` (`OfficeStaClient` supporting `Word`, `PowerPoint`, `WPS Writer`, `WPS Presentation` with `RPC_E_CALL_REJECTED` -> `EXCEL_EDIT_MODE`, `ReadOnly` refusal, and strict `office_guard` full-path matching).
+- **Python SDK `2.0.0a1` & Live Verification Fixes (`sdks/python/`, `wp-core`, `eval/`, `packaging/npm/`)**:
+  - Fixed `OfficeAppKind::PowerPoint` wire serialization mismatch (`#[serde(rename = "powerpoint", alias = "power_point")]`) caught during live PowerPoint verification.
+  - Upgraded `sdks/python/` to `2.0.0a1` (`RelativePoint`, `a11y_backend`, v2.0 `SessionStatus` fields, `normalize_target({"foreground": True})`, `channel_office`, `channel_browser_ext`, `cdp list_frames`, extended `ch-sys`, optional daemon spawn flags; `7/7` tests PASS).
+  - Updated `packaging/npm/validate_npm.mjs` to accept `v2.x.y(-prerelease)` `--help` banners and updated `eval/runner.py` `s3-multichannel` mock CDP tests for `:frame=top:` and explicit `--input-mode synthetic_dom`.
+  - Updated CLI `print_help()` with `--rel-x`/`--rel-y`/`--patch-px`, `--allow-write-root`, `--profile`, `--native-consent`, and `--bridge-dir`.
+
 ### Changed & Fixed
+- **WP-045 Basename/Relative-Path Bypass Closure & CDP Fail-Closed Same-Document Binding (`wp-core`, `wp-cli`, `eval/`)**:
+  - Required explicit absolute Windows drive/UNC `workbook` paths on `ExcelOp::WriteCell` / `ExcelOp::WriteRange` under `PolicyProfile::Standard` (rejecting bare basenames like `same.xlsx`, relative paths, drive-relative paths, device prefixes, and ADS streams), canonicalized `workbook` before hashing `:wb=<sha256>`, disabled basename fallback for Excel writes in `excel.rs`, and added worker-side `excel_guard` canonical path TOCTOU verification.
+  - Hardened `cdp.rs` and `policy.rs` to **fail closed** when `Page.getFrameTree` errors or omits a valid `loaderId` (removing all `"none"` sentinel bypasses across `cdp_probe_page_context`, `cdp_evaluate_inner_guarded`, `verify_cdp_frame_guard`, and `evaluate_cdp_mutation_with_context`).
+  - Bound mutating CDP consent tokens to `:origin=<sha256>:nav=<loaderId>:url=<sha256(norm_url)>:dom=<sha256(target_fp)>` and added atomic same-WebSocket JS pre-checks so same-document `history.pushState`, `#hash` route transitions, and target element DOM rewrites invalidate prior tokens before `.click()` / value mutation.
 - **Win11 Notepad Pure-Reordering Self-Healing (`WP-048`, `wp-cli`) & CI Node 24 Upgrade (`ci.yml`)**:
   - Isolated `WP-048` via live timing matrix (`Win32 EDIT` `batch60`: `20/20` PASS; Win11 Notepad `11.2607.14.0` under `hkl=0x8040804`: reordered even at `perchar_5ms` `7/8`, while `ValuePattern::SetValue` passed `20/20` and persisted UTF-8/Chinese/CRLF to disk).
   - Added `is_pure_reordering()` and fail-closed `try_recover_type_text_via_set_value()` (`win/mod.rs`): when `type_text` (`clear_first=true`) produces a pure character reordering (exact same normalized Unicode multiset, no takeover, writable `ValuePattern`), WinPercept repairs the text via `ValuePattern::SetValue` and re-verifies readback (`channel=send_input_type_text+uia_value_recovery`, `type_text_reordered_recovered` + `value_readback_match`). Missing/extra/substituted characters or unsupported/read-only controls remain `accepted_unverified` (`value_readback_mismatch`).

@@ -439,6 +439,7 @@ class LoopbackMockCdpServer:
         self.target_id = "mock-page-1"
         self.page_url = f"http://127.0.0.1:{self.port}/app"
         self.loader_id = "mock-loader-1"
+        self.button_text = "Save"
         self.input_value = "initial"
         self.click_count = 0
         self._stop = threading.Event()
@@ -599,11 +600,58 @@ class LoopbackMockCdpServer:
             reply = json.dumps({"id": req_id, "result": {"result": {"type": "object", "value": val}}}).encode("utf-8")
             self._send_ws_frame(conn, 0x1, reply)
 
+    def _mock_target_fp(self, selector: str, include_text: bool) -> str:
+        if selector == "#username":
+            meta = {
+                "tag": "input",
+                "role": "textbox",
+                "id": "username",
+                "ariaLabel": "Username",
+                "name": "username",
+                "type": "text",
+                "placeholder": "",
+                "href": "",
+                "formAction": "",
+                "text": "",
+            }
+        else:
+            meta = {
+                "tag": "button",
+                "role": "button",
+                "id": "btnSave",
+                "ariaLabel": "",
+                "name": "",
+                "type": "button",
+                "placeholder": "",
+                "href": "",
+                "formAction": "",
+                "text": self.button_text if include_text else "",
+            }
+        return json.dumps(meta, separators=(",", ":"))
+
+    def _check_atomic_guard(self, expr: str, selector: str, include_text: bool) -> dict[str, Any] | None:
+        m_url = re.search(r"const __wpExpUrl = (\"(?:\\.|[^\"])*\");", expr)
+        if m_url:
+            exp_url = json.loads(m_url.group(1))
+            if exp_url and self.page_url != exp_url:
+                return {"page_changed": True, "reason": "url_changed"}
+        m_fp = re.search(r"const __wpExpFp = (\"(?:\\.|[^\"])*\");", expr)
+        if m_fp:
+            exp_fp = json.loads(m_fp.group(1))
+            if exp_fp and self._mock_target_fp(selector, include_text) != exp_fp:
+                return {"page_changed": True, "reason": "dom_changed"}
+        return None
+
     def _eval_mock_js(self, expr: str) -> dict[str, Any]:
+        if "__wpTargetMeta" in expr and "found: false" in expr and "el.click()" not in expr and "desc.set.call" not in expr:
+            m_sel = re.search(r"document\.querySelector\((\"(?:\\.|[^\"])*\")\)", expr)
+            sel = json.loads(m_sel.group(1)) if m_sel else "#btnSave"
+            inc = "__wpTargetMeta(el, true)" in expr
+            return {"url": self.page_url, "found": True, "fp": self._mock_target_fp(sel, inc)}
         if "querySelectorAll" in expr:
             return {
                 "title": "Mock CDP Page",
-                "url": f"http://127.0.0.1:{self.port}/app",
+                "url": self.page_url,
                 "elements": [
                     {
                         "tag": "input",
@@ -621,7 +669,7 @@ class LoopbackMockCdpServer:
                         "role": "button",
                         "id": "btnSave",
                         "name": "Save",
-                        "text": "Save",
+                        "text": self.button_text,
                         "value": "",
                         "disabled": False,
                         "selector": "#btnSave",
@@ -630,13 +678,19 @@ class LoopbackMockCdpServer:
                 ],
             }
         if "desc.set.call" in expr:
+            guard_err = self._check_atomic_guard(expr, "#username", False)
+            if guard_err is not None:
+                return guard_err
             m = re.search(r"desc\.set\.call\(el,\s*(\"(?:\\.|[^\"])*\")\)", expr)
             if m:
                 self.input_value = json.loads(m.group(1))
             return {"found": True, "disabled": False, "tag": "input", "readback": self.input_value}
         if "el.click()" in expr:
+            guard_err = self._check_atomic_guard(expr, "#btnSave", True)
+            if guard_err is not None:
+                return guard_err
             self.click_count += 1
-            return {"found": True, "disabled": False, "clicked": True, "tag": "button", "text": "Save"}
+            return {"found": True, "disabled": False, "clicked": True, "tag": "button", "text": self.button_text}
         return {}
 
 
@@ -1785,12 +1839,15 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             )
             self.record("cdp_loopback_mock_targets_and_observe", "passed" if ok1 else "failed", f"port={port}, title={od_d.get('title')}")
 
-            # 2. Fail-closed consent checks before consented CDP mutations (origin + loaderId bound, no alias)
+            # 2. Fail-closed consent checks before consented CDP mutations (origin + loaderId + url + DOM bound, no alias)
             import hashlib
             val_hash = hashlib.sha256(b"alice_v3").hexdigest()
             origin_hash = hashlib.sha256(f"http://127.0.0.1:{port}".encode("utf-8")).hexdigest()
-            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:#username:{val_hash}"
-            exp_clk_tok = f"channel:cdp:click_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:#btnSave"
+            url_hash = hashlib.sha256(mock_cdp.page_url.encode("utf-8")).hexdigest()
+            set_dom_hash = hashlib.sha256(mock_cdp._mock_target_fp("#username", False).encode("utf-8")).hexdigest()
+            clk_dom_hash = hashlib.sha256(mock_cdp._mock_target_fp("#btnSave", True).encode("utf-8")).hexdigest()
+            exp_set_tok = f"channel:cdp:set_value_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:url={url_hash}:dom={set_dom_hash}:frame=top:#username:{val_hash}"
+            exp_clk_tok = f"channel:cdp:click_selector:{port}:mock-page-1:origin={origin_hash}:nav={mock_cdp.loader_id}:url={url_hash}:dom={clk_dom_hash}:frame=top:#btnSave"
             _, ak, ad, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
@@ -1800,17 +1857,17 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             _, uk1, ud1, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3"],
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--input-mode", "synthetic_dom"],
             )
             _, uk2, ud2, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave"],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom"],
             )
             _, mk1, md1, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--consent-token", exp_clk_tok],
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--input-mode", "synthetic_dom", "--consent-token", exp_clk_tok],
             )
             c1, d1_disp, det1 = extract_error_info(uk1, ud1)
             c2, d2_disp, det2 = extract_error_info(uk2, ud2)
@@ -1844,20 +1901,50 @@ class S3MultichannelRunner(SuiteDaemonHelper):
             _, sk, sd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--consent-token", set_tok],
+                ["channel", "cdp", "set-value", "--port", str(port), "--target", "mock-page-1", "--selector", "#username", "--value", "alice_v3", "--input-mode", "synthetic_dom", "--consent-token", set_tok],
             )
             _, ck, cd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
             )
+            mock_cdp.page_url = f"http://127.0.0.1:{port}/admin/delete"
+            _, pk, pd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
+            )
+            p_code, _, _ = extract_error_info(pk, pd)
+            mock_cdp.page_url = f"http://127.0.0.1:{port}/app#danger"
+            _, hk, hd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
+            )
+            h_code, _, _ = extract_error_info(hk, hd)
+            mock_cdp.page_url = f"http://127.0.0.1:{port}/app"
+            mock_cdp.button_text = "Delete Account"
+            _, dk, dd, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
+            )
+            d_code, _, _ = extract_error_info(dk, dd)
+            mock_cdp.button_text = "Save"
             mock_cdp.loader_id = "mock-loader-2"
             _, nk, nd, _ = run_cli_json(
                 self.bin_path,
                 self.pipe_name,
-                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--consent-token", clk_tok],
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
             )
             n_code, _, _ = extract_error_info(nk, nd)
+            mock_cdp.loader_id = ""
+            _, mlk, mld, _ = run_cli_json(
+                self.bin_path,
+                self.pipe_name,
+                ["channel", "cdp", "click", "--port", str(port), "--target", "mock-page-1", "--selector", "#btnSave", "--input-mode", "synthetic_dom", "--consent-token", clk_tok],
+            )
+            ml_code, _, _ = extract_error_info(mlk, mld)
             sd_d = sd.get("data", {}) if isinstance(sd, dict) else {}
             cd_d = cd.get("data", {}) if isinstance(cd, dict) else {}
             ok2 = (
@@ -1869,11 +1956,15 @@ class S3MultichannelRunner(SuiteDaemonHelper):
                 and cd.get("ok") is True
                 and cd_d.get("clicked") is True
                 and cd_d.get("is_trusted") is False
+                and p_code == "CONSENT_REQUIRED"
+                and h_code == "CONSENT_REQUIRED"
+                and d_code == "CONSENT_REQUIRED"
                 and n_code == "CONSENT_REQUIRED"
+                and ml_code == "CONSENT_REQUIRED"
                 and mock_cdp.input_value == "alice_v3"
                 and mock_cdp.click_count == 1
             )
-            self.record("cdp_loopback_mock_set_value_and_click", "passed" if ok2 else "failed", f"input={mock_cdp.input_value}, clicks={mock_cdp.click_count}, stale_nav={n_code}")
+            self.record("cdp_loopback_mock_set_value_and_click", "passed" if ok2 else "failed", f"input={mock_cdp.input_value}, clicks={mock_cdp.click_count}, push={p_code}, hash={h_code}, dom={d_code}, stale_nav={n_code}, missing_loader={ml_code}")
         finally:
             mock_cdp.stop()
 
