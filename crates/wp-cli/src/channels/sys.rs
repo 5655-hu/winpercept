@@ -26,7 +26,7 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::pack::truncate_utf8;
 use wp_core::policy::check_resolved_sys_path;
-use wp_core::protocol::{ChannelKind, ChannelResponse, SysOp, SysReadGuard};
+use wp_core::protocol::{ChannelKind, ChannelResponse, SysOp, SysReadGuard, SysWriteGuard};
 use wp_core::redact::{scrub_secrets, strip_invisible_chars};
 
 const CF_UNICODETEXT_ID: u32 = 13;
@@ -42,13 +42,27 @@ impl Drop for ClipboardGuard {
     }
 }
 
-pub fn execute_sys(op: SysOp, sys_guard: Option<SysReadGuard>) -> Result<ChannelResponse, WpError> {
+pub fn execute_sys(
+    op: SysOp,
+    sys_guard: Option<SysReadGuard>,
+    sys_write_guard: Option<SysWriteGuard>,
+) -> Result<ChannelResponse, WpError> {
     let t0 = Instant::now();
     match op {
         SysOp::ListProcesses => list_processes(t0),
         SysOp::FileStat { path } => file_stat(&path, sys_guard.as_ref(), t0),
         SysOp::ReadFileTail { path, max_bytes } => {
             read_file_tail(&path, max_bytes, sys_guard.as_ref(), t0)
+        }
+        SysOp::ListDir { .. }
+        | SysOp::WriteFileText { .. }
+        | SysOp::CopyFile { .. }
+        | SysOp::MoveFile { .. } => {
+            let _ = sys_write_guard;
+            Err(WpError::new(
+                ErrorCode::ActionUnsupported,
+                "ch-sys extended file ops not initialized yet (Stage 5)",
+            ))
         }
         SysOp::GetClipboardText => get_clipboard_text(t0),
         SysOp::SetClipboardText { text } => set_clipboard_text(&text, t0),

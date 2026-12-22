@@ -60,6 +60,12 @@ pub struct VisualCapture {
     pub ttl_ms: u64,
     pub used: bool,
     pub marks: Vec<VisualMark>,
+    /// Physical screen rectangles of password fields redacted during capture (`v2.0`).
+    #[serde(default)]
+    pub password_rects_phys: Vec<Rect>,
+    /// Optional 16x16 grid of local tile `dHash` values (`256` entries) for relative clicks.
+    #[serde(default)]
+    pub roi_tile_dhashes: Vec<u64>,
 }
 
 /// Bounded one-use `capture_id` registry enforcing TTL, HWND binding, and `dHash` freshness.
@@ -118,7 +124,34 @@ impl VisualCaptureStore {
         roi_dhash: u64,
         dpi: u32,
         now_ms: u64,
+        marks: Vec<VisualMark>,
+    ) -> VisualCapture {
+        self.mint_capture_with_meta(
+            hwnd,
+            stage,
+            roi_phys,
+            roi_dhash,
+            dpi,
+            now_ms,
+            marks,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Mint a `capture_id` including redacted password rects and optional `16x16` tile `dHash` grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mint_capture_with_meta(
+        &mut self,
+        hwnd: u64,
+        stage: VisualStage,
+        roi_phys: Rect,
+        roi_dhash: u64,
+        dpi: u32,
+        now_ms: u64,
         mut marks: Vec<VisualMark>,
+        password_rects_phys: Vec<Rect>,
+        roi_tile_dhashes: Vec<u64>,
     ) -> VisualCapture {
         redact_visual_marks(&mut marks);
         self.next_seq = self.next_seq.saturating_add(1);
@@ -134,12 +167,140 @@ impl VisualCaptureStore {
             ttl_ms: self.default_ttl_ms,
             used: false,
             marks,
+            password_rects_phys,
+            roi_tile_dhashes,
         };
         if self.captures.len() >= self.max_captures {
             self.captures.remove(0);
         }
         self.captures.push(cap.clone());
         cap
+    }
+
+    /// Validate a capture-bound normalized relative point `(0.0..=1.0)` on `V2Som`/`V4Raw`,
+    /// rejecting `V1Ocr`, out-of-range coordinates, stale/consumed captures, and any overlap
+    /// with redacted password boxes (`v2.0`). Returns `(capture, patch_rect, expected_dhash)`.
+    pub fn resolve_relative_point(
+        &self,
+        capture_id: &str,
+        x_norm: f32,
+        y_norm: f32,
+        patch_px: Option<u32>,
+        expected_hwnd: Option<u64>,
+        now_ms: u64,
+    ) -> Result<(&VisualCapture, Rect, u64), WpError> {
+        let (cap, patch, _dhash_rect, expected_dhash) = self.resolve_relative_point_with_tile(
+            capture_id,
+            x_norm,
+            y_norm,
+            patch_px,
+            expected_hwnd,
+            now_ms,
+        )?;
+        Ok((cap, patch, expected_dhash))
+    }
+
+    /// Validate a capture-bound normalized relative point and also return the exact rectangle
+    /// (`16x16` tile or whole ROI fallback) that `expected_dhash` was computed over (`v2.0`).
+    pub fn resolve_relative_point_with_tile(
+        &self,
+        capture_id: &str,
+        x_norm: f32,
+        y_norm: f32,
+        patch_px: Option<u32>,
+        expected_hwnd: Option<u64>,
+        now_ms: u64,
+    ) -> Result<(&VisualCapture, Rect, Rect, u64), WpError> {
+        if !x_norm.is_finite()
+            || !y_norm.is_finite()
+            || !(0.0..=1.0).contains(&x_norm)
+            || !(0.0..=1.0).contains(&y_norm)
+        {
+            return Err(WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("relative point ({x_norm}, {y_norm}) must be within [0.0, 1.0]"),
+            ));
+        }
+        let cap = self
+            .captures
+            .iter()
+            .find(|c| c.capture_id == capture_id)
+            .ok_or_else(|| {
+                WpError::new(
+                    ErrorCode::CaptureStale,
+                    format!(
+                        "capture_id '{capture_id}' not found or evicted; re-run inspect_visual"
+                    ),
+                )
+            })?;
+        if cap.stage == VisualStage::V1Ocr {
+            return Err(WpError::new(
+                ErrorCode::InvalidRequest,
+                "capture-bound relative clicks are only permitted on v2_som or v4_raw captures",
+            ));
+        }
+        if cap.used {
+            return Err(WpError::new(
+                ErrorCode::CaptureStale,
+                format!("capture_id '{capture_id}' was already consumed (one-use rule)"),
+            ));
+        }
+        let age = now_ms.saturating_sub(cap.created_ms);
+        if age > cap.ttl_ms {
+            return Err(WpError::new(
+                ErrorCode::CaptureStale,
+                format!(
+                    "capture_id '{capture_id}' expired ({age}ms > {}ms TTL); re-run inspect_visual",
+                    cap.ttl_ms
+                ),
+            ));
+        }
+        if let Some(hwnd) = expected_hwnd {
+            if cap.hwnd != hwnd {
+                return Err(WpError::new(
+                    ErrorCode::CaptureStale,
+                    format!(
+                        "capture_id '{capture_id}' belongs to hwnd 0x{:X}, not 0x{hwnd:X}",
+                        cap.hwnd
+                    ),
+                ));
+            }
+        }
+        let w = cap.roi_phys.width().max(1);
+        let h = cap.roi_phys.height().max(1);
+        let cx = cap.roi_phys.left + ((x_norm as f64) * ((w - 1).max(0) as f64)).round() as i32;
+        let cy = cap.roi_phys.top + ((y_norm as f64) * ((h - 1).max(0) as f64)).round() as i32;
+        let half = (patch_px.unwrap_or(32).clamp(16, 96) / 2) as i32;
+        let patch = Rect {
+            left: (cx - half).max(cap.roi_phys.left),
+            top: (cy - half).max(cap.roi_phys.top),
+            right: (cx + half).min(cap.roi_phys.right),
+            bottom: (cy + half).min(cap.roi_phys.bottom),
+        };
+        if cap.password_rects_phys.iter().any(|pr| {
+            let point_in = cx >= pr.left && cx <= pr.right && cy >= pr.top && cy <= pr.bottom;
+            let overlap = patch.left < pr.right
+                && patch.right > pr.left
+                && patch.top < pr.bottom
+                && patch.bottom > pr.top;
+            point_in || overlap
+        }) {
+            return Err(WpError::new(
+                ErrorCode::PrivacyAppBlocked,
+                "relative click rejected: target falls inside a redacted password field",
+            ));
+        }
+        let (dhash_rect, expected_dhash) = if cap.roi_tile_dhashes.len() == 256 {
+            let tx = ((x_norm * 15.0).round() as usize).min(15);
+            let ty = ((y_norm * 15.0).round() as usize).min(15);
+            (
+                tile_rect_for_index(cap.roi_phys, tx, ty),
+                cap.roi_tile_dhashes[ty * 16 + tx],
+            )
+        } else {
+            (cap.roi_phys, cap.roi_dhash)
+        };
+        Ok((cap, patch, dhash_rect, expected_dhash))
     }
 
     /// Validate `capture_id` + `mark_id` against one-use, TTL, HWND, and `dHash` constraints.
@@ -406,6 +567,58 @@ pub fn compute_dhash_from_bgra(bgra: &[u8], width: u32, height: u32, roi: Option
 
 pub fn hamming_distance(a: u64, b: u64) -> u32 {
     (a ^ b).count_ones()
+}
+
+/// Map a `16x16` grid cell index `(tx, ty)` into a non-empty sub-rectangle of `roi` (`v2.0`).
+pub fn tile_rect_for_index(roi: Rect, tx: usize, ty: usize) -> Rect {
+    let w = roi.width().max(1) as i64;
+    let h = roi.height().max(1) as i64;
+    let ix = tx.min(15) as i64;
+    let iy = ty.min(15) as i64;
+    let x0 = roi.left as i64 + (ix * w) / 16;
+    let y0 = roi.top as i64 + (iy * h) / 16;
+    let max_r = (roi.right as i64).max(x0 + 1);
+    let max_b = (roi.bottom as i64).max(y0 + 1);
+    let x1 = (roi.left as i64 + ((ix + 1) * w) / 16)
+        .max(x0 + 1)
+        .min(max_r);
+    let y1 = (roi.top as i64 + ((iy + 1) * h) / 16)
+        .max(y0 + 1)
+        .min(max_b);
+    Rect {
+        left: x0 as i32,
+        top: y0 as i32,
+        right: x1 as i32,
+        bottom: y1 as i32,
+    }
+}
+
+/// Compute a row-major `16x16` grid (`256` entries) of local tile `dHash` values from BGRA8 pixels.
+/// Returns an empty `Vec` if the buffer is smaller than `16x16` or truncated.
+pub fn compute_roi_tile_dhashes_bgra(bgra: &[u8], width: u32, height: u32) -> Vec<u64> {
+    if width < 16
+        || height < 16
+        || bgra.len()
+            < (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(4)
+    {
+        return Vec::new();
+    }
+    let bounds = Rect {
+        left: 0,
+        top: 0,
+        right: width as i32,
+        bottom: height as i32,
+    };
+    let mut out = Vec::with_capacity(256);
+    for ty in 0..16usize {
+        for tx in 0..16usize {
+            let tile = tile_rect_for_index(bounds, tx, ty);
+            out.push(compute_dhash_from_bgra(bgra, width, height, Some(tile)));
+        }
+    }
+    out
 }
 
 /// Candidate box merged from UIA unnamed controls, WinRT OCR, or edge proposals for `SoM`.

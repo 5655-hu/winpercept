@@ -2,6 +2,7 @@
 //!
 //! Zero external crate dependencies (`V3` + ReDoS-free).
 
+use crate::consent::ConsentMode;
 use crate::error::{ErrorCode, WpError};
 use crate::flight::FlightConfig;
 use crate::policy::PolicyProfile;
@@ -37,6 +38,14 @@ impl Default for DaemonConfig {
     }
 }
 
+fn default_consent_ttl_ms() -> u64 {
+    60_000
+}
+
+fn default_onnx_timeout_ms() -> u64 {
+    1500
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SafetyConfig {
     pub allow_silent_rebind_on_destructive: bool,
@@ -44,6 +53,12 @@ pub struct SafetyConfig {
     pub redact_passwords: bool,
     pub require_consent_on_destructive: bool,
     pub allow_pointer_fallback_default: bool,
+    #[serde(default)]
+    pub consent_mode: ConsentMode,
+    #[serde(default = "default_consent_ttl_ms")]
+    pub consent_challenge_ttl_ms: u64,
+    #[serde(default = "default_true")]
+    pub allow_session_consent_rules: bool,
 }
 
 impl Default for SafetyConfig {
@@ -54,6 +69,9 @@ impl Default for SafetyConfig {
             redact_passwords: true,
             require_consent_on_destructive: true,
             allow_pointer_fallback_default: false,
+            consent_mode: ConsentMode::Deterministic,
+            consent_challenge_ttl_ms: default_consent_ttl_ms(),
+            allow_session_consent_rules: true,
         }
     }
 }
@@ -89,6 +107,14 @@ pub struct VisualConfig {
     pub som_max_edge: u32,
     pub raw_max_edge: u32,
     pub som_max_marks: usize,
+    #[serde(default = "default_true")]
+    pub allow_capture_relative_click: bool,
+    #[serde(default)]
+    pub onnx_sidecar_enabled: bool,
+    #[serde(default)]
+    pub onnx_sidecar_pipe: String,
+    #[serde(default = "default_onnx_timeout_ms")]
+    pub onnx_timeout_ms: u64,
 }
 
 impl Default for VisualConfig {
@@ -100,6 +126,10 @@ impl Default for VisualConfig {
             som_max_edge: 1024,
             raw_max_edge: 1280,
             som_max_marks: 25,
+            allow_capture_relative_click: true,
+            onnx_sidecar_enabled: false,
+            onnx_sidecar_pipe: String::new(),
+            onnx_timeout_ms: default_onnx_timeout_ms(),
         }
     }
 }
@@ -162,11 +192,13 @@ fn default_true() -> bool {
     true
 }
 
-/// Fail-closed policy configuration for `ch-sys` file and clipboard reads.
+/// Fail-closed policy configuration for `ch-sys` file and clipboard reads/writes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SysChannelPolicy {
     #[serde(default)]
     pub allowed_read_roots: Vec<String>,
+    #[serde(default)]
+    pub allowed_write_roots: Vec<String>,
     #[serde(default = "default_denied_path_patterns")]
     pub denied_path_patterns: Vec<String>,
     #[serde(default)]
@@ -177,17 +209,44 @@ impl Default for SysChannelPolicy {
     fn default() -> Self {
         Self {
             allowed_read_roots: Vec::new(),
+            allowed_write_roots: Vec::new(),
             denied_path_patterns: default_denied_path_patterns(),
             allow_clipboard_read: false,
         }
     }
 }
 
-/// Policy configuration for multi-channel (`ch-sys`, `ch-com`, `ch-cdp`) operations.
+/// Opt-in policy configuration for the MV3 WebExtension Native Messaging bridge (`v2.0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BrowserExtChannelPolicy {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub pipe_name: String,
+}
+
+/// Policy configuration for Word/PowerPoint/WPS COM (`ch-com`, `v2.0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficeChannelPolicy {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+impl Default for OfficeChannelPolicy {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// Policy configuration for multi-channel (`ch-sys`, `ch-com`, `ch-cdp`, `browser_ext`) ops.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelPolicyConfig {
     #[serde(default)]
     pub sys: SysChannelPolicy,
+    #[serde(default)]
+    pub office: OfficeChannelPolicy,
+    #[serde(default)]
+    pub browser_ext: BrowserExtChannelPolicy,
     #[serde(default = "default_true")]
     pub require_consent_on_mutating: bool,
 }
@@ -196,6 +255,8 @@ impl Default for ChannelPolicyConfig {
     fn default() -> Self {
         Self {
             sys: SysChannelPolicy::default(),
+            office: OfficeChannelPolicy::default(),
+            browser_ext: BrowserExtChannelPolicy::default(),
             require_consent_on_mutating: true,
         }
     }
@@ -205,6 +266,8 @@ impl Default for ChannelPolicyConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeConfig {
     pub observe: BudgetConfig,
+    #[serde(default = "default_true")]
+    pub enable_msaa_fallback: bool,
     pub diff: DiffBudgetConfig,
     pub daemon: DaemonConfig,
     #[serde(default)]
@@ -227,6 +290,7 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             observe: BudgetConfig::default(),
+            enable_msaa_fallback: true,
             diff: DiffBudgetConfig::default(),
             daemon: DaemonConfig::default(),
             visual: VisualConfig::default(),
@@ -596,6 +660,9 @@ impl RuntimeConfig {
                 ("observe", "quality_threshold") => {
                     self.observe.quality_threshold = val.as_f64(&key)?
                 }
+                ("observe", "enable_msaa_fallback") => {
+                    self.enable_msaa_fallback = val.as_bool(&key)?
+                }
                 ("diff", "max_bytes") => self.diff.max_bytes = val.as_usize(&key)?,
                 ("diff", "max_nodes") => self.diff.max_nodes = val.as_usize(&key)?,
                 ("daemon", "idle_exit_secs") => self.daemon.idle_exit_secs = val.as_u64(&key)?,
@@ -609,6 +676,16 @@ impl RuntimeConfig {
                 ("visual", "som_max_edge") => self.visual.som_max_edge = val.as_u32(&key)?,
                 ("visual", "raw_max_edge") => self.visual.raw_max_edge = val.as_u32(&key)?,
                 ("visual", "som_max_marks") => self.visual.som_max_marks = val.as_usize(&key)?,
+                ("visual", "allow_capture_relative_click") => {
+                    self.visual.allow_capture_relative_click = val.as_bool(&key)?
+                }
+                ("visual", "onnx_sidecar_enabled") => {
+                    self.visual.onnx_sidecar_enabled = val.as_bool(&key)?
+                }
+                ("visual", "onnx_sidecar_pipe") => {
+                    self.visual.onnx_sidecar_pipe = val.as_str(&key)?
+                }
+                ("visual", "onnx_timeout_ms") => self.visual.onnx_timeout_ms = val.as_u64(&key)?,
                 ("worker", "isolated_worker") => self.worker.isolated_worker = val.as_bool(&key)?,
                 ("worker", "max_restarts") => self.worker.max_restarts = val.as_u64(&key)?,
                 ("worker", "ping_timeout_ms") => self.worker.ping_timeout_ms = val.as_u64(&key)?,
@@ -657,6 +734,21 @@ impl RuntimeConfig {
                 ("safety", "allow_pointer_fallback_default") => {
                     self.safety.allow_pointer_fallback_default = val.as_bool(&key)?;
                 }
+                ("safety", "consent_mode") => {
+                    let s = val.as_str(&key)?;
+                    self.safety.consent_mode = ConsentMode::parse(&s).ok_or_else(|| {
+                        WpError::new(
+                            ErrorCode::InvalidRequest,
+                            format!("unknown consent_mode '{s}'"),
+                        )
+                    })?;
+                }
+                ("safety", "consent_challenge_ttl_ms") => {
+                    self.safety.consent_challenge_ttl_ms = val.as_u64(&key)?;
+                }
+                ("safety", "allow_session_consent_rules") => {
+                    self.safety.allow_session_consent_rules = val.as_bool(&key)?;
+                }
                 ("takeover", "raw_input_window_ms") => {
                     self.takeover.raw_input_window_ms = val.as_u64(&key)?;
                 }
@@ -684,11 +776,23 @@ impl RuntimeConfig {
                 ("channels.sys", "allowed_read_roots") => {
                     self.channels.sys.allowed_read_roots = val.as_str_array(&key)?;
                 }
+                ("channels.sys", "allowed_write_roots") => {
+                    self.channels.sys.allowed_write_roots = val.as_str_array(&key)?;
+                }
                 ("channels.sys", "denied_path_patterns") => {
                     self.channels.sys.denied_path_patterns = val.as_str_array(&key)?;
                 }
                 ("channels.sys", "allow_clipboard_read") => {
                     self.channels.sys.allow_clipboard_read = val.as_bool(&key)?;
+                }
+                ("channels.office", "enabled") => {
+                    self.channels.office.enabled = val.as_bool(&key)?;
+                }
+                ("channels.browser_ext", "enabled") => {
+                    self.channels.browser_ext.enabled = val.as_bool(&key)?;
+                }
+                ("channels.browser_ext", "pipe_name") => {
+                    self.channels.browser_ext.pipe_name = val.as_str(&key)?;
                 }
                 _ => {}
             }

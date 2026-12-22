@@ -2,6 +2,8 @@
 //! semantic `diff`, `EffectWitness` dispatch, `batch`/`wait_for`, and takeover control.
 
 mod batch_wait;
+pub mod bridge;
+pub mod consent_ui;
 pub mod hud;
 pub mod ipc;
 pub mod takeover_win32;
@@ -79,6 +81,8 @@ pub(crate) struct StatusSnapshot {
     pub flight_events_count: usize,
     pub hud_enabled: bool,
     pub journal_path: Option<String>,
+    pub consent_mode: String,
+    pub active_session_rules: usize,
 }
 
 /// Core stateful engine owned by `wp-daemon` (also usable directly for in-process testing).
@@ -101,6 +105,7 @@ pub struct DaemonEngine {
     flight: FlightRecorder,
     hud_enabled: bool,
     hud_notifier: Option<hud::HudNotifier>,
+    consent_broker: wp_core::consent::ConsentBroker,
     #[cfg(test)]
     cdp_context_override: Option<wp_core::protocol::CdpPageGuard>,
 }
@@ -168,6 +173,7 @@ impl DaemonEngine {
             flight,
             hud_enabled: false,
             hud_notifier: None,
+            consent_broker: wp_core::consent::ConsentBroker::default(),
             #[cfg(test)]
             cdp_context_override: None,
         })
@@ -215,6 +221,7 @@ impl DaemonEngine {
             flight,
             hud_enabled: false,
             hud_notifier: None,
+            consent_broker: wp_core::consent::ConsentBroker::default(),
             #[cfg(test)]
             cdp_context_override: None,
         }
@@ -299,6 +306,8 @@ impl DaemonEngine {
             flight_events_count: self.flight.events_count(),
             hud_enabled: self.hud_enabled,
             journal_path: self.journal_path.clone(),
+            consent_mode: self.config.safety.consent_mode.as_str().to_string(),
+            active_session_rules: self.consent_broker.active_rule_count_at(now_ms()),
         }
     }
 
@@ -704,12 +713,116 @@ impl DaemonEngine {
         }
     }
 
+    fn authorize_policy_decision(
+        &mut self,
+        decision: wp_core::policy::PolicyDecision,
+        provided_token: Option<&str>,
+        op_label: &str,
+        target: &str,
+        is_destructive: bool,
+    ) -> Result<(), WpError> {
+        match decision {
+            wp_core::policy::PolicyDecision::Allow => Ok(()),
+            wp_core::policy::PolicyDecision::Deny(e) => Err(e),
+            wp_core::policy::PolicyDecision::RequireConsent {
+                reason,
+                expected_scope,
+            } => {
+                if self.config.safety.consent_mode == wp_core::consent::ConsentMode::Deterministic {
+                    return Err(WpError::new(ErrorCode::ConsentRequired, reason)
+                        .with_details(format!("expected_consent_token={expected_scope}")));
+                }
+                let now = now_ms();
+                if self.config.safety.allow_session_consent_rules
+                    && self.consent_broker.matches_active_session_rule(
+                        &expected_scope,
+                        is_destructive,
+                        now,
+                    )
+                {
+                    return Ok(());
+                }
+                if provided_token.is_some_and(|tok| {
+                    self.consent_broker
+                        .consume_valid_nonce(tok, &expected_scope, now)
+                }) {
+                    return Ok(());
+                }
+                let allow_session_rule = if self.config.safety.allow_session_consent_rules {
+                    wp_core::consent::ConsentBroker::eligible_session_prefix(
+                        &expected_scope,
+                        is_destructive,
+                    )
+                } else {
+                    None
+                };
+                let choice = consent_ui::prompt_native_consent(
+                    consent_ui::ConsentPromptRequest {
+                        op_label: op_label.to_string(),
+                        target: target.to_string(),
+                        summary: reason,
+                        allow_session_rule: allow_session_rule.is_some(),
+                        timeout_ms: self.config.safety.consent_challenge_ttl_ms,
+                    },
+                    Arc::clone(&self.takeover),
+                )?;
+                match choice {
+                    consent_ui::ConsentPromptDecision::ApproveOnce => {
+                        let rand = consent_ui::generate_random_bytes_32()?;
+                        let tok = self.consent_broker.mint_nonce_grant(
+                            &expected_scope,
+                            rand,
+                            now_ms(),
+                            self.config.safety.consent_challenge_ttl_ms,
+                        );
+                        let _ = self
+                            .consent_broker
+                            .consume_valid_nonce(&tok, &expected_scope, now_ms());
+                        Ok(())
+                    }
+                    consent_ui::ConsentPromptDecision::ApproveSessionRule => {
+                        if let Some(prefix) = allow_session_rule {
+                            let _ = self.consent_broker.grant_session_rule(
+                                &prefix,
+                                now_ms(),
+                                600_000,
+                                None,
+                            );
+                        }
+                        Ok(())
+                    }
+                    consent_ui::ConsentPromptDecision::RejectedInjectedClick => Err(WpError::new(
+                        ErrorCode::PolicyDenied,
+                        "consent approval rejected: no recent physical hardware input (synthetic click blocked)",
+                    )),
+                    consent_ui::ConsentPromptDecision::Deny
+                    | consent_ui::ConsentPromptDecision::Timeout => Err(WpError::new(
+                        ErrorCode::ConsentRequired,
+                        "action denied by user or native consent dialog timed out",
+                    )),
+                }
+            }
+        }
+    }
+
     fn is_mutating_channel_op(req: &ChannelRequest) -> bool {
         matches!(
             req,
-            ChannelRequest::Sys(SysOp::SetClipboardText { .. })
-                | ChannelRequest::Excel(ExcelOp::WriteCell { .. } | ExcelOp::WriteRange { .. })
+            ChannelRequest::Sys(
+                SysOp::SetClipboardText { .. }
+                    | SysOp::WriteFileText { .. }
+                    | SysOp::CopyFile { .. }
+                    | SysOp::MoveFile { .. }
+            ) | ChannelRequest::Excel(ExcelOp::WriteCell { .. } | ExcelOp::WriteRange { .. })
+                | ChannelRequest::Office(
+                    wp_core::protocol::OfficeOp::ReplaceText { .. }
+                        | wp_core::protocol::OfficeOp::SetSlideText { .. }
+                )
                 | ChannelRequest::Cdp(CdpOp::ClickSelector { .. } | CdpOp::SetValueSelector { .. })
+                | ChannelRequest::BrowserExt(
+                    wp_core::protocol::BrowserExtOp::ClickSelector { .. }
+                        | wp_core::protocol::BrowserExtOp::SetValueSelector { .. }
+                )
         )
     }
 
@@ -723,15 +836,136 @@ impl DaemonEngine {
         }
 
         let (cdp_guard, excel_guard) = match &op_req.request {
+            ChannelRequest::BrowserExt(ext_op) => {
+                if !self.config.channels.browser_ext.enabled {
+                    return DaemonResponse::Error(WpError::new(
+                        ErrorCode::PolicyDenied,
+                        "browser_ext channel is disabled by default; enable [channels.browser_ext].enabled = true",
+                    ));
+                }
+                let pipe_name = if self.config.channels.browser_ext.pipe_name.trim().is_empty() {
+                    crate::native_host::default_ext_pipe_name()
+                } else {
+                    self.config
+                        .channels
+                        .browser_ext
+                        .pipe_name
+                        .trim()
+                        .to_string()
+                };
+                let (expected_url, expected_fp) = match ext_op {
+                    wp_core::protocol::BrowserExtOp::ClickSelector {
+                        tab_id,
+                        frame_id,
+                        selector,
+                    }
+                    | wp_core::protocol::BrowserExtOp::SetValueSelector {
+                        tab_id,
+                        frame_id,
+                        selector,
+                        ..
+                    } => {
+                        if self.policy.profile() == PolicyProfile::Standard {
+                            let include_text = matches!(
+                                ext_op,
+                                wp_core::protocol::BrowserExtOp::ClickSelector { .. }
+                            );
+                            let frame_u32 = match u32::try_from(frame_id.unwrap_or(0)) {
+                                Ok(v) => v,
+                                Err(_) => {
+                                    return DaemonResponse::Error(WpError::new(
+                                        ErrorCode::InvalidRequest,
+                                        "browser_ext frame_id must be a non-negative 32-bit integer",
+                                    ));
+                                }
+                            };
+                            let (origin, url, fp) =
+                                match crate::channels::browser_ext::probe_browser_ext_context(
+                                    &pipe_name,
+                                    *tab_id,
+                                    frame_u32,
+                                    selector,
+                                    include_text,
+                                ) {
+                                    Ok(ctx) => ctx,
+                                    Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+                                };
+                            let decision = self.policy.evaluate_browser_ext_mutation_with_context(
+                                &op_req.request,
+                                op_req.consent_token.as_deref(),
+                                &origin,
+                                &url,
+                                &fp,
+                            );
+                            if let Err(e) = self.authorize_policy_decision(
+                                decision,
+                                op_req.consent_token.as_deref(),
+                                "browser_ext.mutation",
+                                &origin,
+                                false,
+                            ) {
+                                return DaemonResponse::Error(scrub_wp_error(e));
+                            }
+                            (Some(url), Some(fp))
+                        } else {
+                            let decision = self.policy.evaluate_channel_op(
+                                &op_req.request,
+                                op_req.consent_token.as_deref(),
+                            );
+                            if let Err(e) = self.authorize_policy_decision(
+                                decision,
+                                op_req.consent_token.as_deref(),
+                                "browser_ext.mutation",
+                                "browser_ext tab",
+                                false,
+                            ) {
+                                return DaemonResponse::Error(scrub_wp_error(e));
+                            }
+                            (None, None)
+                        }
+                    }
+                    _ => {
+                        let decision = self
+                            .policy
+                            .evaluate_channel_op(&op_req.request, op_req.consent_token.as_deref());
+                        if let Err(e) = self.authorize_policy_decision(
+                            decision,
+                            op_req.consent_token.as_deref(),
+                            "browser_ext.read",
+                            "browser_ext tab",
+                            false,
+                        ) {
+                            return DaemonResponse::Error(scrub_wp_error(e));
+                        }
+                        (None, None)
+                    }
+                };
+                return match crate::channels::browser_ext::execute_browser_ext(
+                    ext_op.clone(),
+                    &pipe_name,
+                    expected_url.as_deref(),
+                    expected_fp.as_deref(),
+                ) {
+                    Ok(mut resp) => {
+                        resp.summary = scrub_secrets(&resp.summary);
+                        sanitize_json_value(&mut resp.data);
+                        DaemonResponse::ChannelOp(resp)
+                    }
+                    Err(e) => DaemonResponse::Error(scrub_wp_error(e)),
+                };
+            }
             ChannelRequest::Cdp(
                 CdpOp::ClickSelector {
                     port,
                     target_id,
+                    frame_id,
                     selector,
+                    ..
                 }
                 | CdpOp::SetValueSelector {
                     port,
                     target_id,
+                    frame_id,
                     selector,
                     ..
                 },
@@ -746,6 +980,7 @@ impl DaemonEngine {
                     op_req.request,
                     ChannelRequest::Cdp(CdpOp::ClickSelector { .. })
                 );
+                let norm_frame = PolicyEngine::normalize_cdp_frame_id(frame_id.as_deref());
                 let guard = {
                     #[cfg(test)]
                     let test_ctx = self.cdp_context_override.clone();
@@ -754,9 +989,10 @@ impl DaemonEngine {
                     if let Some(ctx) = test_ctx {
                         ctx
                     } else {
-                        match crate::channels::cdp::probe_cdp_page_context(
+                        match crate::channels::cdp::probe_cdp_page_context_in_frame(
                             port.unwrap_or(9222),
                             target_id,
+                            frame_id.as_deref(),
                             selector,
                             include_text,
                         ) {
@@ -765,33 +1001,51 @@ impl DaemonEngine {
                                 loader_id: ctx.loader_id,
                                 url: ctx.url,
                                 dom_fingerprint: ctx.dom_fingerprint,
+                                frame_id: norm_frame,
                             },
                             Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
                         }
                     }
                 };
-                if let Err(e) = self
-                    .policy
-                    .evaluate_cdp_mutation_with_context(
-                        &op_req.request,
-                        op_req.consent_token.as_deref(),
-                        &guard.origin,
-                        &guard.loader_id,
-                        &guard.url,
-                        &guard.dom_fingerprint,
-                    )
-                    .into_result()
-                {
+                let decision = self.policy.evaluate_cdp_mutation_with_context(
+                    &op_req.request,
+                    op_req.consent_token.as_deref(),
+                    &guard.origin,
+                    &guard.loader_id,
+                    &guard.url,
+                    &guard.dom_fingerprint,
+                );
+                if let Err(e) = self.authorize_policy_decision(
+                    decision,
+                    op_req.consent_token.as_deref(),
+                    "cdp.mutation",
+                    &guard.origin,
+                    false,
+                ) {
                     return DaemonResponse::Error(scrub_wp_error(e));
                 }
                 (Some(guard), None)
             }
             _ => {
-                if let Err(e) = self
+                let decision = self
                     .policy
-                    .evaluate_channel_op(&op_req.request, op_req.consent_token.as_deref())
-                    .into_result()
-                {
+                    .evaluate_channel_op(&op_req.request, op_req.consent_token.as_deref());
+                let is_sys_write = matches!(
+                    &op_req.request,
+                    ChannelRequest::Sys(
+                        SysOp::WriteFileText { .. }
+                            | SysOp::CopyFile { .. }
+                            | SysOp::MoveFile { .. }
+                            | SysOp::SetClipboardText { .. }
+                    )
+                );
+                if let Err(e) = self.authorize_policy_decision(
+                    decision,
+                    op_req.consent_token.as_deref(),
+                    "channel_op",
+                    "configured target",
+                    is_sys_write,
+                ) {
                     return DaemonResponse::Error(scrub_wp_error(e));
                 }
                 let eg = match &op_req.request {
@@ -808,17 +1062,38 @@ impl DaemonEngine {
         };
 
         let sys_guard = match &op_req.request {
-            ChannelRequest::Sys(SysOp::FileStat { .. } | SysOp::ReadFileTail { .. }) => {
-                self.policy.sys_read_guard()
-            }
+            ChannelRequest::Sys(
+                SysOp::FileStat { .. }
+                | SysOp::ReadFileTail { .. }
+                | SysOp::ListDir { .. }
+                | SysOp::CopyFile { .. },
+            ) => self.policy.sys_read_guard(),
+            _ => None,
+        };
+        let sys_write_guard = match &op_req.request {
+            ChannelRequest::Sys(
+                SysOp::WriteFileText { .. } | SysOp::CopyFile { .. } | SysOp::MoveFile { .. },
+            ) => self.policy.sys_write_guard(),
+            _ => None,
+        };
+        let office_guard = match &op_req.request {
+            ChannelRequest::Office(
+                wp_core::protocol::OfficeOp::ReplaceText { document, .. }
+                | wp_core::protocol::OfficeOp::SetSlideText { document, .. },
+            ) if self.policy.profile() == PolicyProfile::Standard => document
+                .as_deref()
+                .map(PolicyEngine::canonicalize_excel_workbook_path)
+                .filter(|s| !s.is_empty()),
             _ => None,
         };
         match self.worker.execute(
             WorkerRequest::Channel {
                 req: op_req.request,
                 sys_guard,
+                sys_write_guard,
                 cdp_guard,
                 excel_guard,
+                office_guard,
             },
             Duration::from_secs(6),
         ) {
@@ -863,7 +1138,7 @@ impl DaemonEngine {
             max_depth: cfg.max_depth,
             timeout_ms: cfg.timeout_ms,
         };
-        let (mut window, mut root, timed_out, elapsed_ms) = match self
+        let (mut window, mut root, timed_out, elapsed_ms, a11y_backend) = match self
             .worker
             .execute(walk_req, Duration::from_millis(cfg.timeout_ms + 1000))
         {
@@ -873,7 +1148,8 @@ impl DaemonEngine {
                 visited: _,
                 timed_out,
                 elapsed_ms,
-            } => (window, root, timed_out, elapsed_ms),
+                a11y_backend,
+            } => (window, root, timed_out, elapsed_ms, a11y_backend),
             WorkerResponse::Error(e) => return DaemonResponse::Error(scrub_wp_error(e)),
             _ => {
                 return DaemonResponse::Error(WpError::new(
@@ -963,6 +1239,7 @@ impl DaemonEngine {
                 elapsed_ms,
                 mode_used: diff_res.mode_used,
                 diff_change_ratio: Some(diff_res.change_ratio),
+                a11y_backend: a11y_backend.clone(),
                 compact_text: diff_res.compact_text,
             });
         }
@@ -1009,6 +1286,7 @@ impl DaemonEngine {
             elapsed_ms,
             mode_used: "full".to_string(),
             diff_change_ratio: None,
+            a11y_backend,
             compact_text: packed.text,
         })
     }
@@ -1132,6 +1410,8 @@ impl DaemonEngine {
             flight_events_count: snap.flight_events_count,
             hud_enabled: snap.hud_enabled,
             journal_path: snap.journal_path,
+            consent_mode: self.config.safety.consent_mode.as_str().to_string(),
+            active_session_rules: self.consent_broker.active_rule_count(now_ms()),
         })
     }
 
@@ -1243,18 +1523,21 @@ impl DaemonEngine {
             }
         };
 
-        if let Err(e) = self
-            .policy
-            .evaluate_act(
-                &process_name,
-                &title,
-                &bound.snapshot_id,
-                &bound,
-                &req.action,
-                req.consent_token.as_deref(),
-            )
-            .into_result()
-        {
+        let decision = self.policy.evaluate_act(
+            &process_name,
+            &title,
+            &bound.snapshot_id,
+            &bound,
+            &req.action,
+            req.consent_token.as_deref(),
+        );
+        if let Err(e) = self.authorize_policy_decision(
+            decision,
+            req.consent_token.as_deref(),
+            PolicyEngine::action_tag(&req.action),
+            &bound.ref_id,
+            true,
+        ) {
             let safe_err = scrub_wp_error(e);
             return ActionReceipt {
                 status: ActionStatus::Refused,
@@ -1405,7 +1688,7 @@ impl DaemonEngine {
         };
 
         self.visual_breaker.record_call(data.hwnd, data.stage);
-        let cap = self.visual_store.mint_capture(
+        let cap = self.visual_store.mint_capture_with_meta(
             data.hwnd,
             data.stage,
             data.roi_phys,
@@ -1413,6 +1696,8 @@ impl DaemonEngine {
             data.dpi,
             now_ms(),
             data.marks,
+            data.password_rects_phys,
+            data.roi_tile_dhashes,
         );
         self.capture_win_rects
             .retain(|cid, _| self.visual_store.contains_capture(cid));
@@ -1487,18 +1772,56 @@ impl DaemonEngine {
             }
         }
 
-        let (hwnd, mark_rect, mark_dhash, mark_text) = match self.visual_store.resolve_mark(
-            &req.capture_id,
-            &req.mark_id,
-            None,
-            now_ms(),
-            None,
-        ) {
-            Ok((cap, mark)) => (cap.hwnd, mark.rect, mark.dhash, mark.text.clone()),
-            Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
-        };
-
-        let ref_label = format!("{}:{}", req.capture_id, req.mark_id);
+        let (hwnd, mark_rect, dhash_rect, mark_dhash, mark_text, ref_label) =
+            if let Some(ref mark_id) = req.mark_id {
+                match self
+                    .visual_store
+                    .resolve_mark(&req.capture_id, mark_id, None, now_ms(), None)
+                {
+                    Ok((cap, mark)) => (
+                        cap.hwnd,
+                        mark.rect,
+                        None,
+                        mark.dhash,
+                        mark.text.clone(),
+                        format!("{}:{}", req.capture_id, mark_id),
+                    ),
+                    Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+                }
+            } else if let Some(rel) = req.rel_point {
+                if !self.config.visual.allow_capture_relative_click {
+                    return DaemonResponse::Error(WpError::new(
+                        ErrorCode::PolicyDenied,
+                        "capture-bound relative clicks are disabled in configuration",
+                    ));
+                }
+                match self.visual_store.resolve_relative_point_with_tile(
+                    &req.capture_id,
+                    rel.x_norm,
+                    rel.y_norm,
+                    rel.patch_px,
+                    None,
+                    now_ms(),
+                ) {
+                    Ok((cap, rect, tile_rect, dhash)) => (
+                        cap.hwnd,
+                        rect,
+                        Some(tile_rect),
+                        dhash,
+                        format!("rel({:.3},{:.3})", rel.x_norm, rel.y_norm),
+                        format!(
+                            "{}:rel({:.3},{:.3})",
+                            req.capture_id, rel.x_norm, rel.y_norm
+                        ),
+                    ),
+                    Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
+                }
+            } else {
+                return DaemonResponse::Error(WpError::new(
+                    ErrorCode::InvalidRequest,
+                    "visual act requires 'mark_id' or 'rel_point'",
+                ));
+            };
         let epoch = self.registry.current_epoch();
         let make_refused = |err: WpError| -> DaemonResponse {
             let safe_err = scrub_wp_error(err);
@@ -1555,21 +1878,28 @@ impl DaemonEngine {
                     .policy
                     .is_destructive(&Evidence::from_string(mark_text.clone()), &Evidence::Absent))
         {
+            let target_key = req.mark_id.as_deref().unwrap_or(ref_label.as_str());
             let expected_scope =
-                PolicyEngine::expected_consent_scope(&req.capture_id, &req.mark_id, &req.action);
+                PolicyEngine::expected_consent_scope(&req.capture_id, target_key, &req.action);
             if req.consent_token.as_deref() != Some(expected_scope.as_str()) {
-                return make_refused(
-                    WpError::new(
-                        ErrorCode::ConsentRequired,
-                        format!(
-                            "destructive visual action '{}' on '{}' ('{}') requires explicit consent token",
-                            PolicyEngine::action_tag(&req.action),
-                            ref_label,
-                            mark_text
-                        ),
-                    )
-                    .with_details(format!("expected_consent_token={expected_scope}")),
-                );
+                let decision = wp_core::policy::PolicyDecision::RequireConsent {
+                    reason: format!(
+                        "destructive visual action '{}' on '{}' ('{}') requires explicit consent token",
+                        PolicyEngine::action_tag(&req.action),
+                        ref_label,
+                        mark_text
+                    ),
+                    expected_scope,
+                };
+                if let Err(e) = self.authorize_policy_decision(
+                    decision,
+                    req.consent_token.as_deref(),
+                    PolicyEngine::action_tag(&req.action),
+                    &ref_label,
+                    true,
+                ) {
+                    return make_refused(e);
+                }
             }
         }
 
@@ -1582,6 +1912,7 @@ impl DaemonEngine {
         let wreq = WorkerRequest::ExecuteVisualAction(VisualActionRequest {
             hwnd,
             rect: mark_rect,
+            dhash_rect,
             expected_win_rect,
             expected_dhash: mark_dhash,
             max_dhash_distance: self.visual_store.max_dhash_distance(),

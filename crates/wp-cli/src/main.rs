@@ -12,9 +12,12 @@
 //! - `mcp`             : Run MCP stdio JSON-RPC 2.0 server
 //! - `doctor`          : Print runtime environment & daemon health
 
+#![recursion_limit = "256"]
+
 mod channels;
 mod daemon;
 mod mcp;
+mod native_host;
 mod win;
 mod worker;
 
@@ -24,10 +27,11 @@ use std::io::Read;
 use std::path::PathBuf;
 use wp_core::error::ActionStatus;
 use wp_core::protocol::{
-    ActRequest, ActionKind, CdpOp, ChannelOpRequest, ChannelRequest, DaemonRequest, DaemonResponse,
-    ExcelOp, ExpectCondition, FlightRecordAction, InspectVisualRequest, MouseButton, ObserveMode,
-    Point, QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition,
-    WaitForRequest, WindowActionKind, WindowActionRequest, WindowTarget,
+    ActRequest, ActionKind, BrowserExtOp, CdpInputMode, CdpOp, ChannelOpRequest, ChannelRequest,
+    DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, FlightRecordAction,
+    InspectVisualRequest, MouseButton, ObserveMode, Point, QueryFilter, Rect, SessionAction, SysOp,
+    VisualActRequest, WaitCondition, WaitForRequest, WindowActionKind, WindowActionRequest,
+    WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -44,7 +48,9 @@ USAGE:
   winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID> | --hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) --action <click|double_click|focus|toggle|set_value|type_text|hotkey|drag|window_close|close_tab> [--text T] [--clear-first] [--hotkey CHORD] [--points X1,Y1;X2,Y2 | --from X,Y --to X,Y] [--button <left|right|middle>] [--step-ms MS] [--hold-ms MS] [--focus-first] [--wait-closed-ms MS] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--foreground] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
-  winpercept channel <sys|excel|cdp> <op> [--path P] [--text T] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
+  winpercept channel <sys|excel|cdp|browser-ext> <op> [--path P] [--text T] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--tab-id N] [--frame-id ID] [--input-mode <trusted_input|synthetic_dom>] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
+  winpercept native-host [--pipe NAME]
+  winpercept browser-ext <install|uninstall> --browser <edge|chrome> [--extension-id ID] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
   winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
   winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud | --no-hud] [--allow-read-root DIR] [--allow-clipboard-read]
@@ -204,11 +210,50 @@ fn parse_u16_flag(args: &[String], name: &str) -> Result<Option<u16>, String> {
     }
 }
 
+fn parse_i64_flag(args: &[String], name: &str) -> Result<Option<i64>, String> {
+    match flag_val(args, name) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|e| format!("invalid integer for {name} '{raw}': {e}")),
+    }
+}
+
+fn parse_non_neg_frame_i64_flag(args: &[String], name: &str) -> Result<Option<i64>, String> {
+    let Some(v) = parse_i64_flag(args, name)? else {
+        return Ok(None);
+    };
+    if v < 0 || v > u32::MAX as i64 {
+        return Err(format!(
+            "invalid {name} '{v}' (expected non-negative 32-bit integer)"
+        ));
+    }
+    Ok(Some(v))
+}
+
+fn parse_cdp_input_mode_flag(args: &[String]) -> Result<CdpInputMode, String> {
+    match flag_val(args, "--input-mode") {
+        None => Ok(CdpInputMode::TrustedInput),
+        Some(raw) => match raw.trim().to_ascii_lowercase().as_str() {
+            "trusted_input" | "trusted" => Ok(CdpInputMode::TrustedInput),
+            "synthetic_dom" | "synthetic" => Ok(CdpInputMode::SyntheticDom),
+            other => Err(format!(
+                "invalid --input-mode '{other}' (expected trusted_input|synthetic_dom)"
+            )),
+        },
+    }
+}
+
+fn is_native_host_origin_arg(arg: &str) -> bool {
+    arg.starts_with("chrome-extension://") || arg.starts_with("extension://")
+}
+
 fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
     let ch = rest
         .first()
         .map(|s| s.as_str())
-        .ok_or_else(|| "channel requires <sys|excel|cdp>".to_string())?;
+        .ok_or_else(|| "channel requires <sys|excel|cdp|browser-ext>".to_string())?;
     let op = rest
         .get(1)
         .map(|s| s.as_str())
@@ -342,10 +387,18 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                     port: parse_u16_flag(flags, "--port")?,
                 })
             }
+            "list-frames" | "frames" => {
+                validate_flags(flags, &["--pipe", "--port", "--target"], &["--json"], 0)?;
+                let target_id = flag_val(flags, "--target").unwrap_or("first").to_string();
+                ChannelRequest::Cdp(CdpOp::ListFrames {
+                    port: parse_u16_flag(flags, "--port")?,
+                    target_id,
+                })
+            }
             "observe" => {
                 validate_flags(
                     flags,
-                    &["--pipe", "--port", "--target", "--max-bytes"],
+                    &["--pipe", "--port", "--target", "--frame-id", "--max-bytes"],
                     &["--json"],
                     0,
                 )?;
@@ -353,6 +406,7 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 ChannelRequest::Cdp(CdpOp::ObserveDom {
                     port: parse_u16_flag(flags, "--port")?,
                     target_id,
+                    frame_id: flag_val(flags, "--frame-id").map(|s| s.to_string()),
                     max_bytes: parse_usize_flag(flags, "--max-bytes")?,
                 })
             }
@@ -363,6 +417,8 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                         "--pipe",
                         "--port",
                         "--target",
+                        "--frame-id",
+                        "--input-mode",
                         "--selector",
                         "--consent-token",
                     ],
@@ -375,7 +431,9 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 ChannelRequest::Cdp(CdpOp::ClickSelector {
                     port: parse_u16_flag(flags, "--port")?,
                     target_id,
+                    frame_id: flag_val(flags, "--frame-id").map(|s| s.to_string()),
                     selector: selector.to_string(),
+                    input_mode: parse_cdp_input_mode_flag(flags)?,
                 })
             }
             "set-value" => {
@@ -385,6 +443,8 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                         "--pipe",
                         "--port",
                         "--target",
+                        "--frame-id",
+                        "--input-mode",
                         "--selector",
                         "--value",
                         "--consent-token",
@@ -400,15 +460,94 @@ fn parse_channel_args(rest: &[String]) -> Result<DaemonRequest, String> {
                 ChannelRequest::Cdp(CdpOp::SetValueSelector {
                     port: parse_u16_flag(flags, "--port")?,
                     target_id,
+                    frame_id: flag_val(flags, "--frame-id").map(|s| s.to_string()),
                     selector: selector.to_string(),
                     value: value.to_string(),
+                    input_mode: parse_cdp_input_mode_flag(flags)?,
                 })
             }
             other => return Err(format!("unknown channel cdp op '{other}'")),
         },
+        "browser-ext" | "browser_ext" => match op {
+            "tabs" => {
+                validate_flags(flags, &["--pipe"], &["--json"], 0)?;
+                ChannelRequest::BrowserExt(BrowserExtOp::ListApprovedTabs)
+            }
+            "observe" => {
+                validate_flags(
+                    flags,
+                    &["--pipe", "--tab-id", "--frame-id", "--max-bytes"],
+                    &["--json"],
+                    0,
+                )?;
+                let tab_id = parse_i64_flag(flags, "--tab-id")?.ok_or_else(|| {
+                    "channel browser-ext observe requires --tab-id <N>".to_string()
+                })?;
+                ChannelRequest::BrowserExt(BrowserExtOp::ObserveDom {
+                    tab_id,
+                    frame_id: parse_non_neg_frame_i64_flag(flags, "--frame-id")?,
+                    max_bytes: parse_usize_flag(flags, "--max-bytes")?,
+                })
+            }
+            "click" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--tab-id",
+                        "--frame-id",
+                        "--selector",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
+                let tab_id = parse_i64_flag(flags, "--tab-id")?
+                    .ok_or_else(|| "channel browser-ext click requires --tab-id <N>".to_string())?;
+                let selector = flag_val(flags, "--selector").ok_or_else(|| {
+                    "channel browser-ext click requires --selector <CSS>".to_string()
+                })?;
+                ChannelRequest::BrowserExt(BrowserExtOp::ClickSelector {
+                    tab_id,
+                    frame_id: parse_non_neg_frame_i64_flag(flags, "--frame-id")?,
+                    selector: selector.to_string(),
+                })
+            }
+            "set-value" => {
+                validate_flags(
+                    flags,
+                    &[
+                        "--pipe",
+                        "--tab-id",
+                        "--frame-id",
+                        "--selector",
+                        "--value",
+                        "--consent-token",
+                    ],
+                    &["--json"],
+                    0,
+                )?;
+                let tab_id = parse_i64_flag(flags, "--tab-id")?.ok_or_else(|| {
+                    "channel browser-ext set-value requires --tab-id <N>".to_string()
+                })?;
+                let selector = flag_val(flags, "--selector").ok_or_else(|| {
+                    "channel browser-ext set-value requires --selector <CSS>".to_string()
+                })?;
+                let value = flag_val(flags, "--value").ok_or_else(|| {
+                    "channel browser-ext set-value requires --value <V>".to_string()
+                })?;
+                ChannelRequest::BrowserExt(BrowserExtOp::SetValueSelector {
+                    tab_id,
+                    frame_id: parse_non_neg_frame_i64_flag(flags, "--frame-id")?,
+                    selector: selector.to_string(),
+                    value: value.to_string(),
+                })
+            }
+            other => return Err(format!("unknown channel browser-ext op '{other}'")),
+        },
         other => {
             return Err(format!(
-                "unknown channel '{other}' (expected sys|excel|cdp)"
+                "unknown channel '{other}' (expected sys|excel|cdp|browser-ext)"
             ))
         }
     };
@@ -905,7 +1044,8 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                     .to_string();
                 Ok(DaemonRequest::VisualAct(VisualActRequest {
                     capture_id,
-                    mark_id,
+                    mark_id: Some(mark_id),
+                    rel_point: None,
                     action,
                     idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
                     settle_ms,
@@ -966,7 +1106,8 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             let action = parse_cli_action_kind(rest)?;
             Ok(DaemonRequest::VisualAct(VisualActRequest {
                 capture_id,
-                mark_id,
+                mark_id: Some(mark_id),
+                rel_point: None,
                 action,
                 idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
                 settle_ms: parse_u64_flag(rest, "--settle-ms")?,
@@ -1562,6 +1703,17 @@ fn main() {
         }
         return;
     }
+    if args
+        .get(1)
+        .is_some_and(|s| is_native_host_origin_arg(s.as_str()))
+    {
+        let pipe = native_host::default_ext_pipe_name();
+        if let Err(e) = native_host::run_native_host(&pipe) {
+            eprintln!("[wp-native-host] fatal: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     if args.len() <= 1 || has_flag(&args, "--help") || has_flag(&args, "-h") {
         print_help();
@@ -1598,12 +1750,16 @@ fn main() {
                     "--idle-secs",
                     "--flight-dir",
                     "--allow-read-root",
+                    "--allow-write-root",
+                    "--profile",
+                    "--bridge-dir",
                 ],
                 &[
                     "--record-failures",
                     "--hud",
                     "--no-hud",
                     "--allow-clipboard-read",
+                    "--native-consent",
                 ],
                 0,
             ) {
@@ -1622,7 +1778,11 @@ fn main() {
                 hud: has_flag(rest, "--hud"),
                 no_hud: has_flag(rest, "--no-hud"),
                 allow_read_roots: flag_vals(rest, "--allow-read-root"),
+                allow_write_roots: flag_vals(rest, "--allow-write-root"),
                 allow_clipboard_read: has_flag(rest, "--allow-clipboard-read"),
+                profile: flag_val(rest, "--profile").map(|s| s.to_string()),
+                native_consent: has_flag(rest, "--native-consent"),
+                bridge_dir: flag_val(rest, "--bridge-dir").map(PathBuf::from),
             };
             if let Err(e) =
                 daemon::run_daemon_server_with_options(&pipe_name, journal_path, idle_secs, opts)
@@ -1638,6 +1798,131 @@ fn main() {
             if let Err(e) = mcp::run_mcp_stdio(&pipe_name) {
                 eprintln!("[fatal] mcp server error: {e}");
                 std::process::exit(1);
+            }
+        }
+        "native-host" => {
+            if let Err(msg) = validate_flags(rest, &["--pipe"], &[], 0) {
+                eprintln!("[error] {msg}");
+                std::process::exit(2);
+            }
+            let ext_pipe = flag_val(rest, "--pipe")
+                .or(leading_pipe)
+                .map(|s| s.to_string())
+                .unwrap_or_else(native_host::default_ext_pipe_name);
+            if let Err(e) = native_host::run_native_host(&ext_pipe) {
+                eprintln!("[fatal] native-host error: {e}");
+                std::process::exit(1);
+            }
+        }
+        "browser-ext" => {
+            let action = match rest.first().map(|s| s.as_str()) {
+                Some(a) => a,
+                None => {
+                    eprintln!("[error] browser-ext requires <install|uninstall>");
+                    std::process::exit(2);
+                }
+            };
+            let flags = &rest[1..];
+            match action {
+                "install" => {
+                    if let Err(msg) =
+                        validate_flags(flags, &["--browser", "--extension-id"], &["--json"], 0)
+                    {
+                        eprintln!("[error] {msg}");
+                        std::process::exit(2);
+                    }
+                    let browser = match flag_val(flags, "--browser") {
+                        Some(b) => b,
+                        None => {
+                            eprintln!(
+                                "[error] browser-ext install requires --browser <edge|chrome>"
+                            );
+                            std::process::exit(2);
+                        }
+                    };
+                    let ext_id = match flag_val(flags, "--extension-id") {
+                        Some(id) => id,
+                        None => {
+                            eprintln!(
+                                "[error] browser-ext install requires --extension-id <32-char-id>"
+                            );
+                            std::process::exit(2);
+                        }
+                    };
+                    match native_host::install_native_host(browser, ext_id) {
+                        Ok(manifest) => {
+                            if as_json {
+                                println!(
+                                    "{}",
+                                    serde_json::to_string_pretty(&serde_json::json!({
+                                        "ok": true,
+                                        "action": "install",
+                                        "host": native_host::NATIVE_HOST_NAME,
+                                        "browser": browser,
+                                        "manifest": manifest.display().to_string(),
+                                    }))
+                                    .unwrap_or_default()
+                                );
+                            } else {
+                                println!(
+                                    "installed {} for {browser}: {}",
+                                    native_host::NATIVE_HOST_NAME,
+                                    manifest.display()
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[error] {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                "uninstall" => {
+                    if let Err(msg) = validate_flags(flags, &["--browser"], &["--json"], 0) {
+                        eprintln!("[error] {msg}");
+                        std::process::exit(2);
+                    }
+                    let browser = match flag_val(flags, "--browser") {
+                        Some(b) => b,
+                        None => {
+                            eprintln!(
+                                "[error] browser-ext uninstall requires --browser <edge|chrome>"
+                            );
+                            std::process::exit(2);
+                        }
+                    };
+                    match native_host::uninstall_native_host(browser) {
+                        Ok(()) => {
+                            if as_json {
+                                println!(
+                                    "{}",
+                                    serde_json::to_string_pretty(&serde_json::json!({
+                                        "ok": true,
+                                        "action": "uninstall",
+                                        "host": native_host::NATIVE_HOST_NAME,
+                                        "browser": browser,
+                                    }))
+                                    .unwrap_or_default()
+                                );
+                            } else {
+                                println!(
+                                    "uninstalled {} for {browser}",
+                                    native_host::NATIVE_HOST_NAME
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("[error] {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                other => {
+                    eprintln!(
+                        "[error] unknown browser-ext action '{other}' (expected install|uninstall)"
+                    );
+                    std::process::exit(2);
+                }
             }
         }
         "doctor" => {
@@ -1968,7 +2253,7 @@ mod tests {
         match va {
             DaemonRequest::VisualAct(r) => {
                 assert_eq!(r.capture_id, "cap_1_100");
-                assert_eq!(r.mark_id, "v3");
+                assert_eq!(r.mark_id.as_deref(), Some("v3"));
                 assert_eq!(r.action, ActionKind::Click);
                 assert_eq!(r.expect, Some(ExpectCondition::AnyUiChange));
                 assert_eq!(r.consent_token.as_deref(), Some("cap_1_100:v3:click"));
@@ -2331,6 +2616,133 @@ mod tests {
                 "window_close"
             ])
         )
+        .is_err());
+    }
+
+    #[test]
+    fn cli_stage3_cdp_and_browser_ext_args() {
+        assert!(is_native_host_origin_arg(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
+        ));
+        assert!(!is_native_host_origin_arg("observe"));
+
+        let lf = parse_channel_args(&vec_args(&[
+            "cdp",
+            "list-frames",
+            "--port",
+            "9333",
+            "--target",
+            "T1",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            lf,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::ListFrames {
+                    port: Some(9333),
+                    ref target_id
+                }),
+                ..
+            }) if target_id == "T1"
+        ));
+
+        let clk = parse_channel_args(&vec_args(&[
+            "cdp",
+            "click",
+            "--target",
+            "T1",
+            "--frame-id",
+            "F1",
+            "--input-mode",
+            "synthetic_dom",
+            "--selector",
+            "#go",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            clk,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::ClickSelector {
+                    ref frame_id,
+                    input_mode: CdpInputMode::SyntheticDom,
+                    ..
+                }),
+                ..
+            }) if frame_id.as_deref() == Some("F1")
+        ));
+
+        let sv = parse_channel_args(&vec_args(&[
+            "cdp",
+            "set-value",
+            "--target",
+            "T1",
+            "--selector",
+            "#q",
+            "--value",
+            "hi",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            sv,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::Cdp(CdpOp::SetValueSelector {
+                    input_mode: CdpInputMode::TrustedInput,
+                    ..
+                }),
+                ..
+            })
+        ));
+        assert!(parse_channel_args(&vec_args(&[
+            "cdp",
+            "click",
+            "--target",
+            "T1",
+            "--input-mode",
+            "bogus",
+            "--selector",
+            "#go",
+        ]))
+        .is_err());
+
+        let tabs = parse_channel_args(&vec_args(&["browser-ext", "tabs"])).unwrap();
+        assert!(matches!(
+            tabs,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::BrowserExt(BrowserExtOp::ListApprovedTabs),
+                ..
+            })
+        ));
+        let obs = parse_channel_args(&vec_args(&[
+            "browser-ext",
+            "observe",
+            "--tab-id",
+            "7",
+            "--frame-id",
+            "2",
+            "--max-bytes",
+            "1024",
+        ]))
+        .unwrap();
+        assert!(matches!(
+            obs,
+            DaemonRequest::ChannelOp(ChannelOpRequest {
+                request: ChannelRequest::BrowserExt(BrowserExtOp::ObserveDom {
+                    tab_id: 7,
+                    frame_id: Some(2),
+                    max_bytes: Some(1024),
+                }),
+                ..
+            })
+        ));
+        assert!(parse_channel_args(&vec_args(&[
+            "browser-ext",
+            "click",
+            "--tab-id",
+            "7",
+            "--frame-id=-1",
+            "--selector",
+            "#ok",
+        ]))
         .is_err());
     }
 }

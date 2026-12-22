@@ -7,6 +7,7 @@ max_visited = 2500
 max_depth = 16
 timeout_ms = 500
 quality_threshold = 0.25
+enable_msaa_fallback = true
 
 [diff]
 max_bytes = 1200
@@ -22,6 +23,10 @@ max_consecutive_visual = 3
 som_max_edge = 1024
 raw_max_edge = 1280
 som_max_marks = 25
+allow_capture_relative_click = true
+onnx_sidecar_enabled = false
+onnx_sidecar_pipe = ""
+onnx_timeout_ms = 1500
 
 [worker]
 isolated_worker = true

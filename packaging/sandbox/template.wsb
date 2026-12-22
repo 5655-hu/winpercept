@@ -1,0 +1,20 @@
+<Configuration>
+  <VGpu>Disable</VGpu>
+  <Networking>Enable</Networking>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>__BIN_DIR__</HostFolder>
+      <SandboxFolder>C:\WinPercept\bin</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>__IPC_DIR__</HostFolder>
+      <SandboxFolder>C:\WinPercept\ipc</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+    __WORK_FOLDER_BLOCK__
+  </MappedFolders>
+  <LogonCommand>
+    <Command>C:\WinPercept\bin\winpercept.exe daemon --profile vm_sandbox --no-hud --bridge-dir C:\WinPercept\ipc --idle-secs 3600</Command>
+  </LogonCommand>
+</Configuration>
