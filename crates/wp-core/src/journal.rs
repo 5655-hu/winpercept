@@ -888,6 +888,7 @@ impl IdempotencyJournal {
             "kind": "visual_act",
             "capture_id": req.capture_id,
             "mark_id": req.mark_id,
+            "rel_point": req.rel_point,
             "action": req.action,
             "settle_ms": req.settle_ms,
             "expect": req.expect,

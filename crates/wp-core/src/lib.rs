@@ -8,6 +8,7 @@
 //! verified via `cargo test -p wp-core`.
 
 pub mod config;
+pub mod consent;
 pub mod diff;
 pub mod error;
 pub mod evidence;

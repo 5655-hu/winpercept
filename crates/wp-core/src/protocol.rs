@@ -289,7 +289,7 @@ pub enum WindowTarget {
     Foreground,
 }
 
-/// Phase 3 routing channel identifier.
+/// Phase 3/v2.0 routing channel identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
@@ -298,11 +298,13 @@ pub enum ChannelKind {
     Uia,
     Sys,
     ExcelCom,
+    OfficeCom,
     Cdp,
+    BrowserExt,
     Visual,
 }
 
-/// `ch-sys` local non-GUI operations (processes, files, clipboard).
+/// `ch-sys` local non-GUI operations (processes, scoped files, clipboard).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum SysOp {
@@ -314,6 +316,29 @@ pub enum SysOp {
         path: String,
         #[serde(default)]
         max_bytes: Option<usize>,
+    },
+    ListDir {
+        path: String,
+        #[serde(default)]
+        max_entries: Option<usize>,
+    },
+    WriteFileText {
+        path: String,
+        content: String,
+        #[serde(default)]
+        create_if_missing: bool,
+    },
+    CopyFile {
+        src: String,
+        dst: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    MoveFile {
+        src: String,
+        dst: String,
+        #[serde(default)]
+        overwrite: bool,
     },
     GetClipboardText,
     SetClipboardText {
@@ -351,6 +376,80 @@ pub enum ExcelOp {
     },
 }
 
+/// Target desktop office suite application for `OfficeOp` (`v2.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfficeAppKind {
+    #[default]
+    Auto,
+    Word,
+    PowerPoint,
+    WpsWriter,
+    WpsPresentation,
+}
+
+impl OfficeAppKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Word => "word",
+            Self::PowerPoint => "powerpoint",
+            Self::WpsWriter => "wps_writer",
+            Self::WpsPresentation => "wps_presentation",
+        }
+    }
+}
+
+/// `ch-com` Word / PowerPoint / WPS COM operations executed on a dedicated `STA` thread (`v2.0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum OfficeOp {
+    GetDocumentStatus {
+        #[serde(default)]
+        app: OfficeAppKind,
+    },
+    ReadDocumentText {
+        #[serde(default)]
+        app: OfficeAppKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+        #[serde(default)]
+        slide_index: Option<u32>,
+        #[serde(default)]
+        max_bytes: Option<usize>,
+    },
+    ReplaceText {
+        #[serde(default)]
+        app: OfficeAppKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+        find: String,
+        replace: String,
+        #[serde(default)]
+        match_case: bool,
+    },
+    SetSlideText {
+        #[serde(default)]
+        app: OfficeAppKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+        slide_index: u32,
+        shape_index: u32,
+        text: String,
+    },
+}
+
+/// Input dispatch mode for mutating `ch-cdp` actions (`v2.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CdpInputMode {
+    /// Browser-level `Input.dispatchMouseEvent` / `Input.dispatchKeyEvent` (`isTrusted === true`).
+    #[default]
+    TrustedInput,
+    /// Legacy synthetic DOM `el.click()` / setter (`isTrusted === false`).
+    SyntheticDom,
+}
+
 /// `ch-cdp` Chromium/Edge DevTools Protocol operations over WebSocket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -359,10 +458,17 @@ pub enum CdpOp {
         #[serde(default)]
         port: Option<u16>,
     },
+    ListFrames {
+        #[serde(default)]
+        port: Option<u16>,
+        target_id: String,
+    },
     ObserveDom {
         #[serde(default)]
         port: Option<u16>,
         target_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_id: Option<String>,
         #[serde(default)]
         max_bytes: Option<usize>,
     },
@@ -370,24 +476,61 @@ pub enum CdpOp {
         #[serde(default)]
         port: Option<u16>,
         target_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_id: Option<String>,
         selector: String,
+        #[serde(default)]
+        input_mode: CdpInputMode,
     },
     SetValueSelector {
         #[serde(default)]
         port: Option<u16>,
         target_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_id: Option<String>,
+        selector: String,
+        value: String,
+        #[serde(default)]
+        input_mode: CdpInputMode,
+    },
+}
+
+/// Everyday Edge/Chrome MV3 WebExtension Native Messaging bridge operations (`v2.0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BrowserExtOp {
+    ListApprovedTabs,
+    ObserveDom {
+        tab_id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_id: Option<i64>,
+        #[serde(default)]
+        max_bytes: Option<usize>,
+    },
+    ClickSelector {
+        tab_id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_id: Option<i64>,
+        selector: String,
+    },
+    SetValueSelector {
+        tab_id: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_id: Option<i64>,
         selector: String,
         value: String,
     },
 }
 
-/// Unified Phase 3 channel operation envelope (`ch-sys` / `Excel COM` / `CDP`).
+/// Unified channel operation envelope (`ch-sys` / `Excel` / `Office` / `CDP` / `BrowserExt`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "channel", content = "op", rename_all = "snake_case")]
 pub enum ChannelRequest {
     Sys(SysOp),
     Excel(ExcelOp),
+    Office(OfficeOp),
     Cdp(CdpOp),
+    BrowserExt(BrowserExtOp),
 }
 
 /// Structured channel execution receipt.
@@ -432,11 +575,23 @@ pub struct InspectVisualReceipt {
     pub elapsed_ms: f64,
 }
 
-/// Visual-mark action request bound to a one-use `capture_id` and `mark_id`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Normalized coordinate `(0.0..=1.0)` inside an existing `V2Som` / `V4Raw` capture ROI (`v2.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RelativePoint {
+    pub x_norm: f32,
+    pub y_norm: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_px: Option<u32>,
+}
+
+/// Visual action request bound to a one-use `capture_id` and either `mark_id` OR `rel_point`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VisualActRequest {
     pub capture_id: String,
-    pub mark_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_point: Option<RelativePoint>,
     pub action: ActionKind,
     #[serde(default)]
     pub idempotency_key: Option<String>,
@@ -474,6 +629,10 @@ pub struct VisualCaptureData {
     pub win_rect: Option<Rect>,
     pub roi_dhash: u64,
     pub marks: Vec<VisualMark>,
+    #[serde(default)]
+    pub password_rects_phys: Vec<Rect>,
+    #[serde(default)]
+    pub roi_tile_dhashes: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_b64: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -486,6 +645,8 @@ pub struct VisualCaptureData {
 pub struct VisualActionRequest {
     pub hwnd: u64,
     pub rect: Rect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dhash_rect: Option<Rect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_win_rect: Option<Rect>,
     pub expected_dhash: u64,
@@ -514,8 +675,8 @@ pub struct WorkerReplyFrame {
 }
 
 /// Worker-side `ch-cdp` page binding passed alongside `WorkerRequest::Channel` so the
-/// worker re-verifies `origin`, `loaderId`, full `url` (`pushState`/`#hash`), and target
-/// element DOM fingerprint on the same WebSocket right before execution (`WP-047`).
+/// worker re-verifies `origin`, `loaderId`, full `url` (`pushState`/`#hash`), frame ID, and target
+/// element DOM fingerprint on the same WebSocket right before execution (`WP-047`, `v2.0`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CdpPageGuard {
     pub origin: String,
@@ -524,6 +685,8 @@ pub struct CdpPageGuard {
     pub url: String,
     #[serde(default)]
     pub dom_fingerprint: String,
+    #[serde(default)]
+    pub frame_id: String,
 }
 
 /// Worker-side `ch-sys` read boundary passed alongside `WorkerRequest::Channel` so the
@@ -532,6 +695,16 @@ pub struct CdpPageGuard {
 pub struct SysReadGuard {
     #[serde(default)]
     pub allowed_read_roots: Vec<String>,
+    #[serde(default)]
+    pub denied_path_patterns: Vec<String>,
+}
+
+/// Worker-side `ch-sys` write boundary passed alongside `WorkerRequest::Channel` so the
+/// worker re-verifies destination handle roots against `allowed_write_roots` + denylist (`v2.0`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysWriteGuard {
+    #[serde(default)]
+    pub allowed_write_roots: Vec<String>,
     #[serde(default)]
     pub denied_path_patterns: Vec<String>,
 }
@@ -594,9 +767,13 @@ pub enum WorkerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sys_guard: Option<SysReadGuard>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        sys_write_guard: Option<SysWriteGuard>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         cdp_guard: Option<CdpPageGuard>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         excel_guard: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        office_guard: Option<String>,
     },
 }
 
@@ -613,6 +790,8 @@ pub enum WorkerResponse {
         visited: usize,
         timed_out: bool,
         elapsed_ms: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        a11y_backend: Option<String>,
     },
     HitTestResult {
         hwnd_matches: usize,
@@ -674,6 +853,8 @@ pub struct ObserveReceipt {
     pub mode_used: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_change_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a11y_backend: Option<String>,
     pub compact_text: String,
 }
 
@@ -970,6 +1151,10 @@ pub struct SessionStatus {
     pub hud_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_path: Option<String>,
+    #[serde(default)]
+    pub consent_mode: String,
+    #[serde(default)]
+    pub active_session_rules: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

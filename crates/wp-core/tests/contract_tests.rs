@@ -1663,6 +1663,8 @@ fn phase2_worker_and_daemon_protocol_roundtrip() {
         flight_events_count: 0,
         hud_enabled: false,
         journal_path: None,
+        consent_mode: "deterministic".into(),
+        active_session_rules: 0,
     };
     let back_st: SessionStatus =
         serde_json::from_str(&serde_json::to_string(&status).unwrap()).unwrap();
@@ -2135,7 +2137,8 @@ fn visual_act_hash_ignores_key_and_consent_and_conflicts_on_diff_payload() {
 
     let base = VisualActRequest {
         capture_id: "cap_1_100".into(),
-        mark_id: "v1".into(),
+        mark_id: Some("v1".into()),
+        rel_point: None,
         action: ActionKind::Click,
         idempotency_key: Some("vis-key-1".into()),
         settle_ms: Some(250),
@@ -2154,7 +2157,7 @@ fn visual_act_hash_ignores_key_and_consent_and_conflicts_on_diff_payload() {
     );
 
     let mut diff_mark = base.clone();
-    diff_mark.mark_id = "v2".into();
+    diff_mark.mark_id = Some("v2".into());
     let h_diff_mark = IdempotencyJournal::compute_visual_act_hash(&diff_mark);
     assert_ne!(h_base, h_diff_mark);
 
@@ -2409,6 +2412,8 @@ fn visual_protocol_win_rect_fields_are_backward_compatible() {
         win_rect: Some(win),
         roi_dhash: 99,
         marks: vec![],
+        password_rects_phys: vec![],
+        roi_tile_dhashes: vec![],
         image_b64: None,
         image_mime: None,
         elapsed_ms: 12.0,
@@ -2425,6 +2430,7 @@ fn visual_protocol_win_rect_fields_are_backward_compatible() {
             right: 80,
             bottom: 60,
         },
+        dhash_rect: None,
         expected_win_rect: Some(win),
         expected_dhash: 99,
         max_dhash_distance: 4,
@@ -2464,8 +2470,10 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
             req: WorkerRequest::Channel {
                 req: ChannelRequest::Sys(SysOp::ListProcesses),
                 sys_guard: None,
+                sys_write_guard: None,
                 cdp_guard: None,
                 excel_guard: None,
+                office_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -2477,8 +2485,10 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
                     range: "A1:B2".into(),
                 }),
                 sys_guard: None,
+                sys_write_guard: None,
                 cdp_guard: None,
                 excel_guard: None,
+                office_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -2487,11 +2497,15 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
                 req: ChannelRequest::Cdp(CdpOp::ClickSelector {
                     port: Some(9222),
                     target_id: "tab-1".into(),
+                    frame_id: None,
                     selector: "#submit".into(),
+                    input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
                 }),
                 sys_guard: None,
+                sys_write_guard: None,
                 cdp_guard: None,
                 excel_guard: None,
+                office_guard: None,
             },
         },
         WorkerFrame::Request {
@@ -2517,6 +2531,7 @@ fn worker_frame_roundtrip_avoids_op_tag_collision_for_channel_and_visual_request
                     right: 110,
                     bottom: 60,
                 },
+                dhash_rect: None,
                 expected_win_rect: Some(Rect {
                     left: 0,
                     top: 0,
@@ -2604,21 +2619,25 @@ fn channel_op_request_wire_backward_compatibility_and_consent_token() {
         ChannelOpRequest::from(ChannelRequest::Cdp(CdpOp::ClickSelector {
             port: Some(9222),
             target_id: "t1".into(),
+            frame_id: None,
             selector: "#go".into(),
+            input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
         }))
-        .with_consent_token(Some("channel:cdp:click_selector:9222:t1:#go".into())),
+        .with_consent_token(Some(
+            "channel:cdp:click_selector:9222:t1:frame=top:#go".into(),
+        )),
     );
     let json = serde_json::to_string(&consented).unwrap();
     assert_eq!(
         json,
-        r##"{"method":"channel_op","params":{"channel":"cdp","op":{"op":"click_selector","port":9222,"target_id":"t1","selector":"#go"},"consent_token":"channel:cdp:click_selector:9222:t1:#go"}}"##
+        r##"{"method":"channel_op","params":{"channel":"cdp","op":{"op":"click_selector","port":9222,"target_id":"t1","selector":"#go","input_mode":"trusted_input"},"consent_token":"channel:cdp:click_selector:9222:t1:frame=top:#go"}}"##
     );
     let back: DaemonRequest = serde_json::from_str(&json).unwrap();
     match back {
         DaemonRequest::ChannelOp(ch) => {
             assert_eq!(
                 ch.consent_token.as_deref(),
-                Some("channel:cdp:click_selector:9222:t1:#go")
+                Some("channel:cdp:click_selector:9222:t1:frame=top:#go")
             );
         }
         other => panic!("expected ChannelOp, got {other:?}"),
@@ -2683,6 +2702,7 @@ fn policy_channel_sys_clipboard_and_read_only_ops() {
         ChannelRequest::Cdp(CdpOp::ObserveDom {
             port: None,
             target_id: "t1".into(),
+            frame_id: None,
             max_bytes: Some(1024),
         }),
     ];
@@ -2925,7 +2945,9 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
             ChannelRequest::Cdp(CdpOp::ClickSelector {
                 port: None,
                 target_id: "t1".into(),
+                frame_id: None,
                 selector: "#submit".into(),
+                input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
             }),
             "",
         ),
@@ -2933,8 +2955,10 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
             ChannelRequest::Cdp(CdpOp::SetValueSelector {
                 port: Some(9333),
                 target_id: "t2".into(),
+                frame_id: None,
                 selector: "#pwd".into(),
                 value: "secret_cdp_payload_xyz".into(),
+                input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
             }),
             "secret_cdp_payload_xyz",
         ),
@@ -2950,14 +2974,14 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
 
     assert_eq!(
         PolicyEngine::expected_channel_consent_scope(&ops[3].0).as_deref(),
-        Some("channel:cdp:click_selector:9222:t1:#submit")
+        Some("channel:cdp:click_selector:9222:t1:frame=top:#submit")
     );
 
     let cdp_set_scope = PolicyEngine::expected_channel_consent_scope(&ops[4].0).unwrap();
-    assert!(cdp_set_scope.starts_with("channel:cdp:set_value_selector:9333:t2:#pwd:"));
+    assert!(cdp_set_scope.starts_with("channel:cdp:set_value_selector:9333:t2:frame=top:#pwd:"));
     assert_eq!(
         cdp_set_scope.len(),
-        "channel:cdp:set_value_selector:9333:t2:#pwd:".len() + 64
+        "channel:cdp:set_value_selector:9333:t2:frame=top:#pwd:".len() + 64
     );
 
     // Changing only the payload must produce a different consent_token for all value-carrying ops
@@ -3115,7 +3139,9 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
     let alias_click = ChannelRequest::Cdp(CdpOp::ClickSelector {
         port: Some(9351),
         target_id: "first".into(),
+        frame_id: None,
         selector: "#wp-button".into(),
+        input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
     });
     assert!(matches!(
         std_pe.evaluate_channel_op(&alias_click, None),
@@ -3124,7 +3150,9 @@ fn policy_channel_mutating_ops_consent_all_five_and_profiles() {
     let bound_click = ChannelRequest::Cdp(CdpOp::ClickSelector {
         port: Some(9351),
         target_id: "TID1".into(),
+        frame_id: None,
         selector: "#wp-button".into(),
+        input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
     });
     let fp_save = r#"{"tag":"button","text":"Save Draft"}"#;
     let fp_delete = r#"{"tag":"button","text":"Delete Account"}"#;
@@ -3851,4 +3879,143 @@ fn wp032_to_wp035_protocol_policy_and_window_action_hash() {
         IdempotencyJournal::compute_window_action_hash(&w_close, 0x200),
         IdempotencyJournal::compute_window_action_hash(&w_close, 0x201)
     );
+}
+
+#[test]
+fn visual_relative_point_guards_stage_bounds_password_and_tile_dhash() {
+    use wp_core::protocol::VisualActionRequest;
+    use wp_core::visual::{
+        compute_roi_tile_dhashes_bgra, tile_rect_for_index, VisualCaptureStore, VisualStage,
+    };
+
+    let roi = Rect {
+        left: 100,
+        top: 50,
+        right: 260,
+        bottom: 210,
+    };
+    let pw = Rect {
+        left: 120,
+        top: 70,
+        right: 160,
+        bottom: 95,
+    };
+    let mut store = VisualCaptureStore::new();
+
+    // 1. V1Ocr rejects relative clicks.
+    let v1 = store.mint_capture_with_meta(
+        0x100,
+        VisualStage::V1Ocr,
+        roi,
+        0xAAA,
+        96,
+        1_000,
+        vec![],
+        vec![pw],
+        vec![],
+    );
+    assert_eq!(
+        store
+            .resolve_relative_point_with_tile(&v1.capture_id, 0.5, 0.5, None, None, 1_100)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidRequest
+    );
+
+    // 2. BGRA 16x16 tile dHashes select matching tile rect and exact dHash.
+    let (w, h) = (160u32, 160u32);
+    let mut bgra = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            let lum = ((x * 3 + y * 5) % 256) as u8;
+            bgra[idx] = lum;
+            bgra[idx + 1] = lum;
+            bgra[idx + 2] = lum;
+            bgra[idx + 3] = 255;
+        }
+    }
+    let tiles = compute_roi_tile_dhashes_bgra(&bgra, w, h);
+    assert_eq!(tiles.len(), 256);
+
+    let v2 = store.mint_capture_with_meta(
+        0x100,
+        VisualStage::V2Som,
+        roi,
+        0xBBB,
+        96,
+        1_000,
+        vec![],
+        vec![pw],
+        tiles.clone(),
+    );
+    // Out-of-bounds and NaN coordinates rejected.
+    assert_eq!(
+        store
+            .resolve_relative_point_with_tile(&v2.capture_id, 1.2, 0.5, None, None, 1_100)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        store
+            .resolve_relative_point_with_tile(&v2.capture_id, f32::NAN, 0.5, None, None, 1_100)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidRequest
+    );
+    // Target overlapping redacted password box is blocked.
+    assert_eq!(
+        store
+            .resolve_relative_point_with_tile(&v2.capture_id, 0.25, 0.2, Some(32), None, 1_100)
+            .unwrap_err()
+            .code,
+        ErrorCode::PrivacyAppBlocked
+    );
+    // Safe point returns exact 16x16 tile rect and tile dHash.
+    let (_cap, patch, dhash_rect, dhash) = store
+        .resolve_relative_point_with_tile(&v2.capture_id, 0.8, 0.75, Some(24), Some(0x100), 1_100)
+        .unwrap();
+    let expected_tx = ((0.8f32 * 15.0).round() as usize).min(15);
+    let expected_ty = ((0.75f32 * 15.0).round() as usize).min(15);
+    assert_eq!(
+        dhash_rect,
+        tile_rect_for_index(roi, expected_tx, expected_ty)
+    );
+    assert_eq!(dhash, tiles[expected_ty * 16 + expected_tx]);
+    assert!(patch.width() > 0 && patch.height() > 0);
+
+    // 3. Empty tile grid falls back safely to whole ROI rect + roi_dhash.
+    let v4 = store.mint_capture_with_meta(
+        0x100,
+        VisualStage::V4Raw,
+        roi,
+        0xCCC,
+        96,
+        1_000,
+        vec![],
+        vec![],
+        vec![],
+    );
+    let (_cap4, _p4, dhash_rect4, dhash4) = store
+        .resolve_relative_point_with_tile(&v4.capture_id, 0.5, 0.5, None, None, 1_100)
+        .unwrap();
+    assert_eq!(dhash_rect4, roi);
+    assert_eq!(dhash4, 0xCCC);
+
+    // 4. VisualActionRequest.dhash_rect is backward-compatible when omitted or populated.
+    let act_with_tile = VisualActionRequest {
+        hwnd: 0x100,
+        rect: patch,
+        dhash_rect: Some(dhash_rect),
+        expected_win_rect: Some(roi),
+        expected_dhash: dhash,
+        max_dhash_distance: 4,
+        action: ActionKind::Click,
+        settle_ms: None,
+        expect: None,
+    };
+    let encoded = serde_json::to_string(&act_with_tile).unwrap();
+    let decoded: VisualActionRequest = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.dhash_rect, Some(dhash_rect));
 }

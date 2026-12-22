@@ -207,6 +207,7 @@ pub(crate) fn dispatch_on_mta(
                     visited,
                     timed_out,
                     elapsed_ms,
+                    a11y_backend: Some("uia3".to_string()),
                 }
             }
             Err(e) => WorkerResponse::Error(e),
@@ -293,12 +294,23 @@ pub(crate) fn dispatch_on_mta(
         WorkerRequest::Channel {
             req: ch_req,
             sys_guard,
+            sys_write_guard,
             cdp_guard,
             excel_guard,
-        } => match channels.execute(ch_req, sys_guard, cdp_guard, excel_guard) {
-            Ok(resp) => WorkerResponse::Channel(resp),
-            Err(e) => WorkerResponse::Error(e),
-        },
+            office_guard,
+        } => {
+            match channels.execute(
+                ch_req,
+                sys_guard,
+                sys_write_guard,
+                cdp_guard,
+                excel_guard,
+                office_guard,
+            ) {
+                Ok(resp) => WorkerResponse::Channel(resp),
+                Err(e) => WorkerResponse::Error(e),
+            }
+        }
         WorkerRequest::CaptureVisual(vreq) => match win::visual::capture_visual(&vreq) {
             Ok(data) => WorkerResponse::VisualCaptured(data),
             Err(e) => WorkerResponse::Error(e),

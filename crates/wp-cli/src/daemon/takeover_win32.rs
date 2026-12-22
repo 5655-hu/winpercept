@@ -3,10 +3,10 @@
 
 use crate::worker::WorkerWakeHandle;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, Once};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::core::w;
 use windows::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
@@ -44,10 +44,19 @@ struct TakeoverInner {
     trigger_instant: Option<Instant>,
 }
 
+fn epoch_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// Thread-safe takeover coordinator bridging the Win32 Raw Input thread,
 /// `SessionControl` fast-path, `WorkerWakeHandle`, and `ModifierGuard`.
 pub struct TakeoverController {
     frozen: Arc<AtomicBool>,
+    consent_dialog_active: AtomicBool,
+    last_physical_input_epoch_ms: AtomicU64,
     inner: Mutex<TakeoverInner>,
     modifier_tracker: Arc<ModifierTracker>,
     worker_wake: WorkerWakeHandle,
@@ -63,6 +72,8 @@ impl TakeoverController {
     ) -> Self {
         Self {
             frozen,
+            consent_dialog_active: AtomicBool::new(false),
+            last_physical_input_epoch_ms: AtomicU64::new(0),
             inner: Mutex::new(TakeoverInner {
                 core: TakeoverCore::new(window_ms, threshold_units),
                 trigger_instant: None,
@@ -70,6 +81,15 @@ impl TakeoverController {
             modifier_tracker,
             worker_wake,
         }
+    }
+
+    pub fn set_consent_dialog_active(&self, active: bool) {
+        self.consent_dialog_active.store(active, Ordering::Release);
+    }
+
+    pub fn had_recent_physical_input(&self, window_ms: u64) -> bool {
+        let last = self.last_physical_input_epoch_ms.load(Ordering::Acquire);
+        last > 0 && epoch_ms_now().saturating_sub(last) <= window_ms
     }
 
     pub fn is_frozen(&self) -> bool {
@@ -143,6 +163,11 @@ impl TakeoverController {
         if !is_physical {
             return None;
         }
+        self.last_physical_input_epoch_ms
+            .store(epoch_ms_now(), Ordering::Release);
+        if self.consent_dialog_active.load(Ordering::Acquire) {
+            return None;
+        }
         let now = Instant::now();
         let (triggered, was_frozen) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,6 +202,13 @@ impl TakeoverController {
         is_key_up: bool,
     ) -> Option<TakeoverReason> {
         if !is_physical {
+            return None;
+        }
+        self.last_physical_input_epoch_ms
+            .store(epoch_ms_now(), Ordering::Release);
+        // Kill-switch always works even while the consent dialog is open.
+        let is_kill = vkey == VK_PAUSE.0 || vkey == 0x03;
+        if self.consent_dialog_active.load(Ordering::Acquire) && !is_kill {
             return None;
         }
         let now = Instant::now();

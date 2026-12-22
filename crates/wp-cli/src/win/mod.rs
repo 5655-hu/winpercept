@@ -171,6 +171,7 @@ pub fn inspect_hwnd(hwnd: HWND) -> Result<WindowSummary, WpError> {
 pub(crate) fn should_exclude_self_window(pid: u32, self_pid: u32, class_name: &str) -> bool {
     pid == self_pid
         || class_name == "WinPerceptHudOverlay"
+        || class_name == crate::daemon::consent_ui::CONSENT_DIALOG_CLASS
         || class_name == "WinPerceptRawInputMsgWindow"
 }
 

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "WinPercept Browser Bridge",
+  "version": "2.0.0",
+  "description": "Per-tab user-approved bridge connecting Microsoft Edge / Chrome to the local WinPercept runtime via Native Messaging.",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {
+    "default_title": "Click to attach/detach this tab for WinPercept"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

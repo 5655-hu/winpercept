@@ -56,7 +56,7 @@ pub fn default_journal_path() -> PathBuf {
 }
 
 /// Create a DACL-locked Named Pipe server instance accessible ONLY to Owner (`OW`) and SYSTEM (`SY`).
-unsafe fn create_dacl_pipe(pipe_name: &str) -> Result<HANDLE, WpError> {
+pub(crate) unsafe fn create_dacl_pipe(pipe_name: &str) -> Result<HANDLE, WpError> {
     let sddl = HSTRING::from("D:P(A;;GA;;;OW)(A;;GA;;;SY)");
     let mut sd = PSECURITY_DESCRIPTOR::default();
     ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -183,6 +183,8 @@ fn handle_session_control_fast(
         flight_events_count: snap.flight_events_count,
         hud_enabled: snap.hud_enabled,
         journal_path: snap.journal_path,
+        consent_mode: snap.consent_mode,
+        active_session_rules: snap.active_session_rules,
     }
 }
 
@@ -194,7 +196,11 @@ pub struct DaemonRunOptions {
     pub hud: bool,
     pub no_hud: bool,
     pub allow_read_roots: Vec<String>,
+    pub allow_write_roots: Vec<String>,
     pub allow_clipboard_read: bool,
+    pub profile: Option<String>,
+    pub native_consent: bool,
+    pub bridge_dir: Option<PathBuf>,
 }
 
 /// Run the concurrent DACL-locked Named Pipe daemon loop until `shutdown` or `idle_secs`.
@@ -233,9 +239,28 @@ pub fn run_daemon_server_with_options(
             .allowed_read_roots
             .extend(opts.allow_read_roots);
     }
+    if !opts.allow_write_roots.is_empty() {
+        config
+            .channels
+            .sys
+            .allowed_write_roots
+            .extend(opts.allow_write_roots);
+    }
     if opts.allow_clipboard_read {
         config.channels.sys.allow_clipboard_read = true;
     }
+    if let Some(ref prof_str) = opts.profile {
+        config.profile = wp_core::policy::PolicyProfile::parse(prof_str).ok_or_else(|| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                format!("unknown --profile '{prof_str}' (expected standard|readonly|vm_sandbox)"),
+            )
+        })?;
+    }
+    if opts.native_consent {
+        config.safety.consent_mode = wp_core::consent::ConsentMode::NativePopup;
+    }
+    let bridge_dir = opts.bridge_dir.clone();
     let mut engine_raw = DaemonEngine::with_config(journal_path, config)?;
     let hud_on = super::hud::hud_enabled_for_runtime(opts.hud, opts.no_hud);
     engine_raw.set_hud_enabled(hud_on);
@@ -289,6 +314,37 @@ pub fn run_daemon_server_with_options(
     let start = Instant::now();
     let last_active_ms = Arc::new(AtomicU64::new(0));
     let idle_limit_ms = idle_secs.max(10).saturating_mul(1000);
+
+    // Optional HMAC-authenticated Host <-> Windows Sandbox/VM file-channel bridge.
+    if let Some(bdir) = bridge_dir {
+        let token = super::bridge::read_bridge_token(&bdir)?;
+        let sd = Arc::clone(&shutdown_flag);
+        let eng = Arc::clone(&engine);
+        let sc = Arc::clone(&status_cache);
+        let la = Arc::clone(&last_active_ms);
+        let pname = pipe_name.to_string();
+        std::thread::Builder::new()
+            .name("wp-sandbox-bridge".into())
+            .spawn(move || {
+                while !sd.load(Ordering::Acquire) {
+                    super::bridge::poll_bridge_once(&bdir, &token, |req| {
+                        la.store(start.elapsed().as_millis() as u64, Ordering::Release);
+                        let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
+                        let resp = guard.handle(req);
+                        if let Ok(mut cache) = sc.lock() {
+                            *cache = guard.status_snapshot();
+                        }
+                        if guard.should_shutdown() {
+                            sd.store(true, Ordering::Release);
+                            wake_accept_loop(&pname);
+                        }
+                        resp
+                    });
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+            })
+            .ok();
+    }
 
     // Lightweight idle watchdog so idle-exit unblocks ConnectNamedPipe cleanly.
     {

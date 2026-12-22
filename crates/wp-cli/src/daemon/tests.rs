@@ -27,6 +27,8 @@ struct MockState {
     last_capture_req: Option<VisualCaptureRequest>,
     last_visual_action_req: Option<VisualActionRequest>,
     visual_marks_override: Option<Vec<VisualMark>>,
+    visual_password_rects_override: Option<Vec<Rect>>,
+    visual_tile_dhashes_override: Option<Vec<u64>>,
 }
 
 struct MockWorker {
@@ -87,6 +89,7 @@ impl WorkerClient for MockWorker {
                         visited: 5,
                         timed_out: false,
                         elapsed_ms: 2.0,
+                        a11y_backend: Some("uia3".into()),
                     },
                     None => WorkerResponse::Error(WpError::new(
                         ErrorCode::WindowNotFound,
@@ -215,6 +218,11 @@ impl WorkerClient for MockWorker {
                     }),
                     roi_dhash: 0x1234_5678_9ABC_DEF0,
                     marks,
+                    password_rects_phys: st
+                        .visual_password_rects_override
+                        .clone()
+                        .unwrap_or_default(),
+                    roi_tile_dhashes: st.visual_tile_dhashes_override.clone().unwrap_or_default(),
                     image_b64,
                     image_mime,
                     elapsed_ms: 4.2,
@@ -266,7 +274,9 @@ impl WorkerClient for MockWorker {
                 let channel = match &ch_req {
                     ChannelRequest::Sys(_) => ChannelKind::Sys,
                     ChannelRequest::Excel(_) => ChannelKind::ExcelCom,
+                    ChannelRequest::Office(_) => ChannelKind::OfficeCom,
                     ChannelRequest::Cdp(_) => ChannelKind::Cdp,
+                    ChannelRequest::BrowserExt(_) => ChannelKind::BrowserExt,
                 };
                 WorkerResponse::Channel(ChannelResponse {
                     channel,
@@ -391,6 +401,8 @@ fn sample_state() -> Arc<Mutex<MockState>> {
         last_capture_req: None,
         last_visual_action_req: None,
         visual_marks_override: None,
+        visual_password_rects_override: None,
+        visual_tile_dhashes_override: None,
     }))
 }
 
@@ -834,7 +846,8 @@ fn daemon_visual_circuit_breaker_trips_and_resets_on_verified_act_and_resume() {
     // Verified visual_act resets the breaker so V2Som succeeds again.
     let DaemonResponse::Act(act_ok) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
         capture_id: last_cap,
-        mark_id: "v1".into(),
+        mark_id: Some("v1".into()),
+        rel_point: None,
         action: ActionKind::Click,
         idempotency_key: None,
         settle_ms: None,
@@ -865,7 +878,8 @@ fn daemon_visual_circuit_breaker_trips_and_resets_on_verified_act_and_resume() {
     };
     let DaemonResponse::Error(stale) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
         capture_id: v4.capture_id,
-        mark_id: "v1".into(),
+        mark_id: Some("v1".into()),
+        rel_point: None,
         action: ActionKind::Click,
         idempotency_key: None,
         settle_ms: None,
@@ -897,7 +911,8 @@ fn daemon_visual_act_one_use_consent_and_idempotency() {
     // Destructive mark ("Delete") requires consent_token BEFORE consuming capture_id.
     let DaemonResponse::Act(refused) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
         capture_id: vis.capture_id.clone(),
-        mark_id: "v2".into(),
+        mark_id: Some("v2".into()),
+        rel_point: None,
         action: ActionKind::Click,
         idempotency_key: Some("va-key-1".into()),
         settle_ms: None,
@@ -922,7 +937,8 @@ fn daemon_visual_act_one_use_consent_and_idempotency() {
     // Same capture_id still usable with valid consent_token!
     let DaemonResponse::Act(ok) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
         capture_id: vis.capture_id.clone(),
-        mark_id: "v2".into(),
+        mark_id: Some("v2".into()),
+        rel_point: None,
         action: ActionKind::Click,
         idempotency_key: Some("va-key-1".into()),
         settle_ms: None,
@@ -950,7 +966,8 @@ fn daemon_visual_act_one_use_consent_and_idempotency() {
     // One-use capture_id replay without idempotency_key fails with CaptureStale.
     let DaemonResponse::Error(stale) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
         capture_id: vis.capture_id.clone(),
-        mark_id: "v1".into(),
+        mark_id: Some("v1".into()),
+        rel_point: None,
         action: ActionKind::Click,
         idempotency_key: None,
         settle_ms: None,
@@ -964,7 +981,8 @@ fn daemon_visual_act_one_use_consent_and_idempotency() {
     // Idempotency replay returns cached receipt without executing worker again.
     let DaemonResponse::Act(replay) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
         capture_id: vis.capture_id.clone(),
-        mark_id: "v2".into(),
+        mark_id: Some("v2".into()),
+        rel_point: None,
         action: ActionKind::Click,
         idempotency_key: Some("va-key-1".into()),
         settle_ms: None,
@@ -982,7 +1000,8 @@ fn daemon_visual_act_one_use_consent_and_idempotency() {
     // Idempotency key conflict with different payload returns IdempotencyKeyConflict.
     let DaemonResponse::Error(conflict) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
         capture_id: vis.capture_id,
-        mark_id: "v1".into(),
+        mark_id: Some("v1".into()),
+        rel_point: None,
         action: ActionKind::Click,
         idempotency_key: Some("va-key-1".into()),
         settle_ms: None,
@@ -1028,12 +1047,15 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
         loader_id: "nav-1".into(),
         url: "http://127.0.0.1:56658/app".into(),
         dom_fingerprint: fp_save.into(),
+        frame_id: String::new(),
     }));
 
     let alias_req = ChannelRequest::Cdp(CdpOp::ClickSelector {
         port: Some(9222),
         target_id: "first".into(),
+        frame_id: None,
         selector: "#submit".into(),
+        input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
     });
     tk.trigger_kill_switch();
     let DaemonResponse::Error(tk_err) = eng.handle(DaemonRequest::ChannelOp(
@@ -1058,7 +1080,9 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
     let click_req = ChannelRequest::Cdp(CdpOp::ClickSelector {
         port: Some(9222),
         target_id: "TID1".into(),
+        frame_id: None,
         selector: "#submit".into(),
+        input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
     });
     let expected_tok = wp_core::policy::PolicyEngine::expected_cdp_bound_consent_scope(
         &click_req,
@@ -1105,6 +1129,7 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
         loader_id: "nav-1".into(),
         url: "http://127.0.0.1:56659/app".into(),
         dom_fingerprint: fp_save.into(),
+        frame_id: String::new(),
     }));
     let DaemonResponse::Error(cross_origin_err) = eng.handle(DaemonRequest::ChannelOp(
         ChannelOpRequest::new(click_req.clone()).with_consent_token(Some(expected_tok.clone())),
@@ -1120,24 +1145,28 @@ fn daemon_channel_op_enforces_takeover_readonly_and_scrubbing() {
             loader_id: "nav-1".into(),
             url: "http://127.0.0.1:56658/admin/delete".into(),
             dom_fingerprint: fp_save.into(),
+            frame_id: String::new(),
         },
         wp_core::protocol::CdpPageGuard {
             origin: "http://127.0.0.1:56658".into(),
             loader_id: "nav-1".into(),
             url: "http://127.0.0.1:56658/app#danger".into(),
             dom_fingerprint: fp_save.into(),
+            frame_id: String::new(),
         },
         wp_core::protocol::CdpPageGuard {
             origin: "http://127.0.0.1:56658".into(),
             loader_id: "nav-1".into(),
             url: "http://127.0.0.1:56658/app".into(),
             dom_fingerprint: fp_delete.into(),
+            frame_id: String::new(),
         },
         wp_core::protocol::CdpPageGuard {
             origin: "http://127.0.0.1:56658".into(),
             loader_id: "none".into(),
             url: "http://127.0.0.1:56658/app".into(),
             dom_fingerprint: fp_save.into(),
+            frame_id: String::new(),
         },
     ] {
         eng.set_cdp_context_override(Some(drifted));
@@ -1273,13 +1302,17 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
         ChannelRequest::Cdp(CdpOp::ClickSelector {
             port: Some(9222),
             target_id: "tab1".into(),
+            frame_id: None,
             selector: "#go".into(),
+            input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
         }),
         ChannelRequest::Cdp(CdpOp::SetValueSelector {
             port: None,
             target_id: "tab2".into(),
+            frame_id: None,
             selector: "#name".into(),
             value: "alice".into(),
+            input_mode: wp_core::protocol::CdpInputMode::TrustedInput,
         }),
     ];
 
@@ -1292,6 +1325,7 @@ fn daemon_channel_mutating_ops_consent_readonly_and_vmsandbox() {
         loader_id: "nav-1".into(),
         url: "http://127.0.0.1:9222/app".into(),
         dom_fingerprint: fp_std.into(),
+        frame_id: String::new(),
     }));
 
     for op in mutating_ops {
@@ -1723,4 +1757,107 @@ fn daemon_window_action_consent_hotkey_and_freeze_latency_stays_fresh() {
         panic!("expected Act receipt for kill-switch hotkey");
     };
     assert_eq!(hk_blk.error.as_ref().unwrap().code, ErrorCode::PolicyDenied);
+}
+
+#[test]
+fn daemon_visual_relative_point_preserves_password_guard_and_tile_dhash() {
+    let st = sample_state();
+    let pw_rect = Rect {
+        left: 100,
+        top: 100,
+        right: 220,
+        bottom: 140,
+    };
+    let mut tile_hashes = vec![0u64; 256];
+    let expected_tx = ((0.8f32 * 15.0).round() as usize).min(15);
+    let expected_ty = ((0.75f32 * 15.0).round() as usize).min(15);
+    let target_hash = 0xCAFE_BABE_1234_5678u64;
+    tile_hashes[expected_ty * 16 + expected_tx] = target_hash;
+    {
+        let mut guard = st.lock().unwrap();
+        guard.visual_password_rects_override = Some(vec![pw_rect]);
+        guard.visual_tile_dhashes_override = Some(tile_hashes);
+    }
+
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+    let DaemonResponse::InspectVisual(vis) =
+        eng.handle(DaemonRequest::InspectVisual(InspectVisualRequest {
+            target: WindowTarget::Hwnd(0x100),
+            stage: VisualStage::V2Som,
+            roi: None,
+            caller_supports_vision: true,
+            max_bytes: None,
+        }))
+    else {
+        panic!("expected InspectVisual");
+    };
+
+    // Clicking inside the redacted password box must fail closed with PrivacyAppBlocked.
+    let DaemonResponse::Error(pw_err) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: vis.capture_id.clone(),
+        mark_id: None,
+        rel_point: Some(wp_core::protocol::RelativePoint {
+            x_norm: 0.2,
+            y_norm: 0.2,
+            patch_px: Some(32),
+        }),
+        action: ActionKind::Click,
+        idempotency_key: None,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+    })) else {
+        panic!("expected PrivacyAppBlocked for relative click over password rect");
+    };
+    assert_eq!(pw_err.code, ErrorCode::PrivacyAppBlocked);
+
+    // Clicking a safe region forwards the exact 16x16 tile rect and tile dHash to the worker.
+    let DaemonResponse::Act(ok_rcpt) = eng.handle(DaemonRequest::VisualAct(VisualActRequest {
+        capture_id: vis.capture_id,
+        mark_id: None,
+        rel_point: Some(wp_core::protocol::RelativePoint {
+            x_norm: 0.8,
+            y_norm: 0.75,
+            patch_px: Some(24),
+        }),
+        action: ActionKind::Click,
+        idempotency_key: None,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+    })) else {
+        panic!("expected Act receipt for safe relative click");
+    };
+    assert_eq!(ok_rcpt.status, ActionStatus::Verified);
+
+    let last = st.lock().unwrap().last_visual_action_req.clone().unwrap();
+    let expected_tile = wp_core::visual::tile_rect_for_index(
+        Rect {
+            left: 0,
+            top: 0,
+            right: 800,
+            bottom: 600,
+        },
+        expected_tx,
+        expected_ty,
+    );
+    assert_eq!(last.dhash_rect, Some(expected_tile));
+    assert_eq!(last.expected_dhash, target_hash);
+}
+
+#[test]
+fn daemon_status_snapshot_reports_active_session_rules() {
+    let st = sample_state();
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+    assert_eq!(eng.status_snapshot().active_session_rules, 0);
+
+    let hash = "a".repeat(64);
+    let prefix = format!("channel:excel:write_cell:wb={hash}:");
+    eng.consent_broker
+        .grant_session_rule(&prefix, now_ms(), 60_000, None)
+        .unwrap();
+    assert_eq!(eng.status_snapshot().active_session_rules, 1);
+
+    eng.consent_broker.revoke_all_rules();
+    assert_eq!(eng.status_snapshot().active_session_rules, 0);
 }

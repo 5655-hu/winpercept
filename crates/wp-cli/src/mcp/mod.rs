@@ -8,14 +8,15 @@ use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Write};
 use wp_core::error::{ActionStatus, ErrorCode, WpError};
 use wp_core::protocol::{
-    ActRequest, ActionKind, BatchRequest, BatchStep, CdpOp, ChannelOpRequest, ChannelRequest,
-    DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, InspectVisualRequest, MouseButton,
-    ObserveMode, Point, QueryFilter, Rect, SessionAction, SysOp, VisualActRequest, WaitCondition,
-    WaitForRequest, WindowActionKind, WindowActionRequest, WindowTarget,
+    ActRequest, ActionKind, BatchRequest, BatchStep, BrowserExtOp, CdpOp, ChannelOpRequest,
+    ChannelRequest, DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, InspectVisualRequest,
+    MouseButton, ObserveMode, OfficeOp, Point, QueryFilter, Rect, RelativePoint, SessionAction,
+    SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowActionKind, WindowActionRequest,
+    WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
-/// Return the compact MCP `tools/list` definition (8 orthogonal Phase 3 tools, < 5200B).
+/// Return the compact MCP `tools/list` definition (8 orthogonal tools, < 5800B).
 pub fn tool_definitions() -> Value {
     json!([
         {
@@ -29,7 +30,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "observe",
-            "description": "Observe a window via UIA3 (or sys/excel_com/cdp channel) into a budgeted snapshot.",
+            "description": "Observe a window via UIA3 (or sys/excel_com/office_com/cdp/browser_ext channel).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -39,7 +40,7 @@ pub fn tool_definitions() -> Value {
                     "max_bytes": { "type": "integer" },
                     "max_nodes": { "type": "integer" },
                     "mode": { "type": "string", "enum": ["full", "diff"] },
-                    "channel": { "type": "string", "enum": ["auto", "uia", "sys", "excel_com", "cdp"] },
+                    "channel": { "type": "string", "enum": ["auto", "uia", "sys", "excel_com", "office_com", "cdp", "browser_ext"] },
                     "channel_op": { "type": "object", "description": "Channel op payload when channel != uia." }
                 },
                 "additionalProperties": false
@@ -63,7 +64,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "act",
-            "description": "Execute UIA/input/visual/window or sys/excel_com/cdp channel action.",
+            "description": "Execute UIA/input/visual/window or sys/excel_com/office_com/cdp/browser_ext action.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -73,6 +74,9 @@ pub fn tool_definitions() -> Value {
                     "foreground": { "type": "boolean" },
                     "capture_id": { "type": "string" },
                     "mark_id": { "type": "string" },
+                    "rel_x": { "type": "number" },
+                    "rel_y": { "type": "number" },
+                    "patch_px": { "type": "integer" },
                     "action": { "type": "string", "enum": ["click", "double_click", "focus", "toggle", "set_value", "type_text", "hotkey", "drag", "window_close", "close_tab"] },
                     "text": { "type": "string" },
                     "clear_first": { "type": "boolean" },
@@ -89,7 +93,7 @@ pub fn tool_definitions() -> Value {
                     "settle_ms": { "type": "integer" },
                     "consent_token": { "type": "string" },
                     "force_pointer": { "type": "boolean" },
-                    "channel": { "type": "string", "enum": ["auto", "uia", "sys", "excel_com", "cdp"] },
+                    "channel": { "type": "string", "enum": ["auto", "uia", "sys", "excel_com", "office_com", "cdp", "browser_ext"] },
                     "channel_op": { "type": "object" }
                 },
                 "additionalProperties": false
@@ -388,7 +392,7 @@ pub fn parse_act_request(args: &Value) -> Result<ActRequest, WpError> {
     })
 }
 
-/// Parse a `VisualActRequest` from MCP tool arguments (`capture_id` + `mark_id`).
+/// Parse a `VisualActRequest` from MCP tool arguments (`capture_id` + (`mark_id` XOR `rel_x`/`rel_y`)).
 pub fn parse_visual_act_request(args: &Value) -> Result<VisualActRequest, WpError> {
     let capture_id = args
         .get("capture_id")
@@ -405,18 +409,38 @@ pub fn parse_visual_act_request(args: &Value) -> Result<VisualActRequest, WpErro
         .get("mark_id")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            WpError::new(
+        .map(|s| s.to_string());
+    let rel_x = args.get("rel_x").and_then(|v| v.as_f64());
+    let rel_y = args.get("rel_y").and_then(|v| v.as_f64());
+    let rel_point = match (rel_x, rel_y) {
+        (Some(x), Some(y)) => Some(RelativePoint {
+            x_norm: x as f32,
+            y_norm: y as f32,
+            patch_px: args
+                .get("patch_px")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32),
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(WpError::new(
                 ErrorCode::InvalidRequest,
-                "visual act requires non-empty 'mark_id'",
-            )
-        })?
-        .to_string();
+                "visual act requires both 'rel_x' and 'rel_y' together",
+            ));
+        }
+    };
+    if mark_id.is_some() == rel_point.is_some() {
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            "visual act requires exactly one of 'mark_id' or ('rel_x', 'rel_y')",
+        ));
+    }
 
     let (action, expect, settle_ms) = parse_action_and_expect(args)?;
     Ok(VisualActRequest {
         capture_id,
         mark_id,
+        rel_point,
         action,
         idempotency_key: args
             .get("idempotency_key")
@@ -637,12 +661,28 @@ fn parse_channel_tool_op(channel: &str, args: &Value) -> Result<ChannelRequest, 
                     format!("invalid excel_com channel_op: {e}"),
                 )
             }),
+        "office_com" | "office" => serde_json::from_value::<OfficeOp>(payload.clone())
+            .map(ChannelRequest::Office)
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("invalid office_com channel_op: {e}"),
+                )
+            }),
         "cdp" => serde_json::from_value::<CdpOp>(payload.clone())
             .map(ChannelRequest::Cdp)
             .map_err(|e| {
                 WpError::new(
                     ErrorCode::InvalidRequest,
                     format!("invalid cdp channel_op: {e}"),
+                )
+            }),
+        "browser_ext" => serde_json::from_value::<BrowserExtOp>(payload.clone())
+            .map(ChannelRequest::BrowserExt)
+            .map_err(|e| {
+                WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("invalid browser_ext channel_op: {e}"),
                 )
             }),
         other => Err(WpError::new(
@@ -658,7 +698,10 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
         "desktop_list" => Ok(DaemonRequest::DesktopList),
         "observe" => {
             if let Some(ch) = args.get("channel").and_then(|v| v.as_str()) {
-                if matches!(ch, "sys" | "excel_com" | "excel" | "cdp") {
+                if matches!(
+                    ch,
+                    "sys" | "excel_com" | "excel" | "office_com" | "office" | "cdp" | "browser_ext"
+                ) {
                     let request = parse_channel_tool_op(ch, args)?;
                     let consent_token = args
                         .get("consent_token")
@@ -729,7 +772,10 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<DaemonRequest, WpErro
         }),
         "act" => {
             if let Some(ch) = args.get("channel").and_then(|v| v.as_str()) {
-                if matches!(ch, "sys" | "excel_com" | "excel" | "cdp") {
+                if matches!(
+                    ch,
+                    "sys" | "excel_com" | "excel" | "office_com" | "office" | "cdp" | "browser_ext"
+                ) {
                     let request = parse_channel_tool_op(ch, args)?;
                     let consent_token = args
                         .get("consent_token")
@@ -1141,7 +1187,7 @@ mod tests {
         );
         let schema_bytes = serde_json::to_string(&list).unwrap().len();
         assert!(
-            schema_bytes < 5200,
+            schema_bytes < 5800,
             "MCP tool schema too bloated: {schema_bytes}B"
         );
     }
@@ -1487,7 +1533,7 @@ mod tests {
         match va {
             DaemonRequest::VisualAct(r) => {
                 assert_eq!(r.capture_id, "cap_1_100");
-                assert_eq!(r.mark_id, "v2");
+                assert_eq!(r.mark_id.as_deref(), Some("v2"));
                 assert_eq!(r.action, ActionKind::Click);
                 assert_eq!(r.idempotency_key.as_deref(), Some("va-1"));
                 assert_eq!(r.expect, Some(ExpectCondition::AnyUiChange));
