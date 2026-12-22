@@ -129,8 +129,8 @@
 | `windows_x86_64_gnullvm` | `0.52.6` | `MIT OR Apache-2.0` | `PASS` |
 | `windows_x86_64_msvc` | `0.52.6` | `MIT OR Apache-2.0` | `PASS` |
 | `wit-bindgen` | `0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | `PASS` |
-| `wp-cli` | `1.1.0` | `Apache-2.0` | `PASS` |
-| `wp-core` | `1.1.0` | `Apache-2.0` | `PASS` |
+| `wp-cli` | `2.0.0-alpha.1` | `Apache-2.0` | `PASS` |
+| `wp-core` | `2.0.0-alpha.1` | `Apache-2.0` | `PASS` |
 | `zerocopy` | `0.8.66` | `BSD-2-Clause OR Apache-2.0 OR MIT` | `PASS` |
 | `zerocopy-derive` | `0.8.66` | `BSD-2-Clause OR Apache-2.0 OR MIT` | `PASS` |
 | `zlib-rs` | `0.6.10` | `Zlib` | `PASS` |

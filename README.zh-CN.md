@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#快速开始)
-[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1)
+[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) [![Pre-release: v2.0.0-alpha.1](https://img.shields.io/badge/Pre--release-v2.0.0--alpha.1-f59e0b.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-alpha.1)
 
 [English](./README.md) | **简体中文**
 
@@ -78,8 +78,8 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（当前 `main`：**138/138 通过**，`74` `wp-cli` + `5` `worker_recovery` + `1` `wp-core` 单元测试 + `54` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
-- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（当前 `main`：**6/6 通过**，`0.944s`，零外部依赖）。
+- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（当前 `main`：**156/156 通过**，`89` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` 单元测试 + `55` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（当前 `main`：**7/7 通过**，`0.741s`，零外部依赖）。
 - **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**：
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
   - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
@@ -92,10 +92,10 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
   - `CanvasFixture` `observe`（P50 `20.812 ms`，`max_quality=0.1`，`100.0%` 触发 `escalate_ocr`）与 `V1Ocr`（P50 `299.375 ms`，`image_b64=None`，`0` 泄露）。
   - `7-Gate` 安全拒止（`N=20`）：P50 `211.228 ms`（遮挡 `10/10` 拒止、移动 `10/10` 拒止、`0` 误点、`0` 泄露）；`takeover_freeze_latency = 0.0 ms`（`0` 卡键）。
   - `flight_recorder` 开销：开启后 P50 增量 `-57.8 ms`（关闭 `639.249 ms` vs. 开启 `581.449 ms`），zip 导出耗时 `25.352 ms`（`76,546 B`，`20` 条事件，`zip_valid=True`，`0` 隐私泄露）。
-- **`Layer B` 三方消融对比（`eval/layer_b_ablation.py --mode auto --strict`）**：**`execution_mode: offline_harness_verified`**（`projected_cost_rmb = 0.023722 <= 50.00 RMB` 预算保护，真实本地 Windows 靶标实测对比，绝不编造离线 LLM 分数）：
-  - `pure_screenshot`：`0/4` 完成，`70,158 B`，预估 `5,456` Tokens，`0` 次误点，`3` 次 PII 泄露（预估 `0.010912 RMB`）。
-  - `naive_full_uia`：`0/4` 完成，`20,761 B`，预估 `5,188` Tokens，`0` 次误点，`4` 次 PII 泄露（预估 `0.010376 RMB`）。
-  - **`winpercept`**：**`4/4` 全部完成（`100%`）**，**`4,951 B`**，预估 **`1,217` Tokens**，**`0` 次误点**，**`0` 次 PII 泄露**（预估 `0.002434 RMB`）。
+- **`Layer B` 三方消融对比（`eval/layer_b_ablation.py --mode auto --strict`）**：**`execution_mode: offline_harness_verified`**（`projected_cost_rmb = 0.023720 <= 50.00 RMB` 预算保护，真实本地 Windows 靶标实测对比，绝不编造离线 LLM 分数）：
+  - `pure_screenshot`：`0/4` 完成，`89,256 B`，预估 `5,456` Tokens，`0` 次误点，`3` 次 PII 泄露（预估 `0.010912 RMB`）。
+  - `naive_full_uia`：`0/4` 完成，`20,753 B`，预估 `5,186` Tokens，`0` 次误点，`4` 次 PII 泄露（预估 `0.010372 RMB`）。
+  - **`winpercept`**：**`4/4` 全部完成（`100%`）**，**`4,954 B`**，预估 **`1,218` Tokens**，**`0` 次误点**，**`0` 次 PII 泄露**（预估 `0.002436 RMB`）。
 
 详见 [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)、[`CHANGELOG.md`](./CHANGELOG.md) 与 [`SECURITY.md`](./SECURITY.md)。
 
@@ -232,7 +232,7 @@ winpercept/
 │   ├── budget.default.toml    # 硬 UTF-8 字节与节点上限（4096B / 40 节点；Diff 1200B）
 │   └── policy.standard.toml   # 4 级安全策略、隐私黑名单、Raw Input 接管阈值
 ├── crates/
-│   ├── wp-core/               # 纯 Rust 核心逻辑与 54 个确定性契约测试
+│   ├── wp-core/               # 纯 Rust 核心逻辑与 55 个确定性契约测试
 │   └── wp-cli/                # 单二进制：守护进程、--worker-mode、多通道、WGC/OCR/SoM、MCP 与 CLI
 ├── sdks/
 │   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK
@@ -257,7 +257,8 @@ winpercept/
 - [x] **Phase 3（`v0.3.0`）**：可强杀 `--worker-mode`（`Job Object`）、`ch-sys`、`Excel COM (STA)`、`Edge CDP`、`WGC` + `WinRT OCR` + 局部 `SoM`、Python SDK、`S2–S4` 评测集
 - [x] **Phase 4（`v1.0.0`）**：`ProcessWorker` `max_restarts`/`ping_timeout_ms` 预算控制、按需脱敏 `flight_recorder` `F1–F6` zip 导出、可选 `--hud` 与自 PID 过滤、`Layer A` 与 `Layer B`（`offline_harness_verified`）消融评测、`SHA-256` GitHub Release 产物与通过校验的仓库内 `packaging/winget/`、`packaging/npm/` 定义（[`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)）
 - [x] **`v1.1.1` 后加固（`main`）**：默认开启 HUD 边框与 `TakeoverMouseTelemetry`、Excel 强制显式 `workbook` 与只读拒绝（`WP-045`）、CDP HTTP/1.1 keep-alive 读取器（`WP-046`）、CDP `origin+loaderId` token 绑定与 `is_trusted: false`（`WP-047`/`OBS-018`）、`type_text` 精确回读守卫与纯乱序 `ValuePattern::SetValue` 自愈（`WP-048`/`OBS-019`）、CI 升至 Node 24（`@v6`）以及 `.github/workflows/release.yml` `SignPath.io` 签名模板（`WP-009`）
-- [x] **`v2.0.0-alpha.1`（`feat/v2.0-computer-use`）**：`ConsentBroker` 与原生确认弹窗、Windows Sandbox 桥接、相对坐标点击（`16x16` 分块 `dHash`）、CDP `list_frames`/`frame_id`/`trusted_input`、MV3 `browser_ext`（`native-host`）、`MSAA` 回退、可选本地 `ONNX` sidecar 管道、扩展 `ch-sys` 写操作（`GetFinalPathNameByHandleW` 与重解析点守卫）、`Office COM`（`Word`/`PowerPoint`/`WPS`）STA 及 `PowerPoint` 序列化修复、Python SDK `2.0.0a1`（Rust `155/155`、SDK `7/7`、Stage 4–5 实机 `12/12`、CDP `10/10`、MV3 `10/10`、`S1 15/15`、`S2 8/8`、`S3 5/6`、`S4 8/9`、`Layer A 6/6`）
+- [x] **`v2.0.0-alpha.1`（已发布 Pre-release，`4950ff4`）**：`ConsentBroker` 与原生确认弹窗、Windows Sandbox 桥接、相对坐标点击（`16x16` 分块 `dHash`）、CDP `list_frames`/`frame_id`/`trusted_input`、MV3 `browser_ext`（`native-host`）、`MSAA` 回退、可选本地 `ONNX` sidecar 管道、扩展 `ch-sys` 写操作（`GetFinalPathNameByHandleW` 与重解析点守卫）、`Office COM`（`Word`/`PowerPoint`/`WPS`）STA 及 `PowerPoint` 序列化修复、Python SDK `2.0.0a1`（`main` Rust `156/156`、SDK `7/7`、Stage 4–5 实机 `12/12`、CDP `10/10`、MV3 `10/10`、`edge://extensions` 影子 DOM G1 修复实机验证通过、`S1 15/15`、`S2 8/8`、`S3 5/6`、`S4 8/9`、`Layer A 6/6`）
+- [ ] **`v2.0.0-beta.1` / `v2.0.0` GA**：启用 `SignPath.io` 代码签名（`WP-009`）、在安装 `WPS` 的环境完成 `KWPS`/`KWPP` 实机验证、升级工作区与 SDK 版本号并发布正式标签
 
 ---
 

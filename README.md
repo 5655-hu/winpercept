@@ -10,7 +10,7 @@ Structured-first UIA3/Win32 observation with zero screenshots by default, hard b
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#quick-start)
-[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1)
+[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) [![Pre-release: v2.0.0-alpha.1](https://img.shields.io/badge/Pre--release-v2.0.0--alpha.1-f59e0b.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-alpha.1)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -78,8 +78,8 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
-- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (latest `main`: **138/138 passed** — `74` `wp-cli` + `5` `worker_recovery` + `1` `wp-core` unit + `54` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
-- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (latest `main`: **6/6 passed** in `0.944s`, `0` external dependencies).
+- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (latest `main`: **156/156 passed** — `89` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` unit + `55` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
+- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (latest `main`: **7/7 passed** in `0.741s`, `0` external dependencies).
 - **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed**:
   - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
@@ -92,10 +92,10 @@ All tests and evaluation suites below were executed locally on Windows 11 (`150%
   - `CanvasFixture` `observe` (`20.812 ms` P50, `max_quality=0.1`, `100.0%` `escalate_ocr`) & `V1Ocr` (`299.375 ms` P50, `image_b64=None`, `0` PII leaks).
   - `7-Gate` refusals (`N=20`): `211.228 ms` P50 (`10/10` occluded, `10/10` unstable, `0` misclicks, `0` PII leaks); `takeover_freeze_latency = 0.0 ms` (`0` stuck modifiers).
   - `flight_recorder`: `-57.8 ms` P50 overhead (`639.249 ms` off vs. `581.449 ms` on), `25.352 ms` zip export (`76,546 B`, `20` events, `zip_valid=True`, `0` zip PII leaks).
-- **`Layer B` 3-Way Ablation (`eval/layer_b_ablation.py --mode auto --strict`)**: **`execution_mode: offline_harness_verified`** (`projected_cost_rmb = 0.023722 <= 50.00 RMB` budget guard, zero fabricated live LLM scores):
-  - `pure_screenshot`: `0/4` completed, `70,158 B`, `5,456` est. tokens, `0` misclicks, `3` PII leaks (`0.010912 RMB` est.).
-  - `naive_full_uia`: `0/4` completed, `20,761 B`, `5,188` est. tokens, `0` misclicks, `4` PII leaks (`0.010376 RMB` est.).
-  - **`winpercept`**: **`4/4` completed (`100%`)**, **`4,951 B`**, **`1,217` est. tokens**, **`0` misclicks**, **`0` PII leaks** (`0.002434 RMB` est.).
+- **`Layer B` 3-Way Ablation (`eval/layer_b_ablation.py --mode auto --strict`)**: **`execution_mode: offline_harness_verified`** (`projected_cost_rmb = 0.023720 <= 50.00 RMB` budget guard, zero fabricated live LLM scores):
+  - `pure_screenshot`: `0/4` completed, `89,256 B`, `5,456` est. tokens, `0` misclicks, `3` PII leaks (`0.010912 RMB` est.).
+  - `naive_full_uia`: `0/4` completed, `20,753 B`, `5,186` est. tokens, `0` misclicks, `4` PII leaks (`0.010372 RMB` est.).
+  - **`winpercept`**: **`4/4` completed (`100%`)**, **`4,954 B`**, **`1,218` est. tokens**, **`0` misclicks**, **`0` PII leaks** (`0.002436 RMB` est.).
 
 See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHANGELOG.md), and [`SECURITY.md`](./SECURITY.md) for full details.
 
@@ -239,7 +239,7 @@ winpercept/
 │   ├── budget.default.toml    # Hard UTF-8 byte & node caps (4096B / 40 nodes; 1200B diff)
 │   └── policy.standard.toml   # 4-tier safety policy, PII deny-list, Raw Input thresholds
 ├── crates/
-│   ├── wp-core/               # Pure-Rust core logic & 54 deterministic contract tests
+│   ├── wp-core/               # Pure-Rust core logic & 55 deterministic contract tests
 │   └── wp-cli/                # Single binary: daemon, --worker-mode, channels, WGC/OCR/SoM, MCP & CLI
 ├── sdks/
 │   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK
@@ -264,7 +264,8 @@ winpercept/
 - [x] **Phase 3 (`v0.3.0`)**: Killable `--worker-mode` (`Job Object`), `ch-sys`, `Excel COM (STA)`, `Edge CDP`, `WGC` + `WinRT OCR` + cropped `SoM`, Python Named-Pipe SDK, `S2–S4` suites
 - [x] **Phase 4 (`v1.0.0`)**: `ProcessWorker` `max_restarts`/`ping_timeout_ms` budget, `F1–F6` opt-in redacted `flight_recorder` zip export, optional `--hud` + self-PID filter, `Layer A` & `Layer B` (`offline_harness_verified`) ablation, `SHA-256` GitHub Release + validated in-repo `packaging/winget/` & `packaging/npm/` definitions ([`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md))
 - [x] **Post-`v1.1.1` Hardening (`main`)**: Default-on HUD border + `TakeoverMouseTelemetry`, mandatory Excel `workbook` + read-only refusal (`WP-045`), CDP HTTP/1.1 keep-alive reader (`WP-046`), CDP `origin+loaderId` consent binding + `is_trusted: false` (`WP-047`/`OBS-018`), `type_text` exact readback guard + pure-reordering `ValuePattern::SetValue` self-healing (`WP-048`/`OBS-019`), Node 24 (`@v6`) CI actions, and `.github/workflows/release.yml` `SignPath.io` template (`WP-009`)
-- [x] **`v2.0.0-alpha.1` (`feat/v2.0-computer-use`)**: `ConsentBroker` + native consent dialog + Windows Sandbox bridge, capture-bound relative clicking (`16x16` tile `dHash`), CDP `list_frames`/`frame_id`/`trusted_input`, MV3 `browser_ext` (`native-host`), `MSAA` fallback, optional local `ONNX` sidecar pipe, extended `ch-sys` write ops (`GetFinalPathNameByHandleW` + reparse guard), `Office COM` (`Word`/`PowerPoint`/`WPS`) STA + `PowerPoint` serde fix, and Python SDK `2.0.0a1` (`155/155` Rust, `7/7` SDK, `12/12` Stage 4–5 live, `10/10` CDP, `10/10` MV3, `S1 15/15`, `S2 8/8`, `S3 5/6`, `S4 8/9`, `Layer A 6/6`)
+- [x] **`v2.0.0-alpha.1` (published Pre-release on `4950ff4`)**: `ConsentBroker` + native consent dialog + Windows Sandbox bridge, capture-bound relative clicking (`16x16` tile `dHash`), CDP `list_frames`/`frame_id`/`trusted_input`, MV3 `browser_ext` (`native-host`), `MSAA` fallback, optional local `ONNX` sidecar pipe, extended `ch-sys` write ops (`GetFinalPathNameByHandleW` + reparse guard), `Office COM` (`Word`/`PowerPoint`/`WPS`) STA + `PowerPoint` serde fix, and Python SDK `2.0.0a1` (`156/156` Rust on `main`, `7/7` SDK, `12/12` Stage 4–5 live, `10/10` CDP, `10/10` MV3, live `edge://extensions` shadow-DOM G1 fix verified, `S1 15/15`, `S2 8/8`, `S3 5/6`, `S4 8/9`, `Layer A 6/6`)
+- [ ] **`v2.0.0-beta.1` / `v2.0.0` GA**: Activate `SignPath.io` Authenticode signing (`WP-009`), live-verify `WPS` COM (`KWPS`/`KWPP`) where installed, bump workspace/SDK versions, and publish beta/GA release tags
 
 ---
 

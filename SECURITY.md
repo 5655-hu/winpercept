@@ -66,7 +66,7 @@ All security and safety metrics reported in `README.md`, `CHANGELOG.md`, and `ev
 - These suites verify specific implemented invariants (7-gate occlusion/stability guards, PII scrubbing, `ch-sys` path/clipboard boundaries, per-op `consent_token` enforcement, `Raw Input` freeze latency, and token/byte caps).
 - They do **not** represent universal guarantees across arbitrary third-party desktop applications, and they do **not** substitute for long-term real-application testing or an **independent third-party security audit**.
 - In GitHub Actions CI, `windows-build-and-test` runs unit/contract tests, license/packaging checks, and the headless-safe `s3-multichannel` suite, and `windows-eval-gui` runs `s1-adversarial` and `layer_a_bench.py` as **blocking checks on push, pull_request, and `workflow_dispatch`**. `s2-native`, `s4-chinese-dpi`, and `layer_b_ablation.py` remain local interactive desktop suites.
-- **Release signing status**: Release binaries (including `v1.1.0`) are currently **unsigned** pending activation of Authenticode signing via `SignPath.io` (`docs/SIGNING_SIGNPATH.md`). Always verify downloaded binaries against `SHA256SUMS.txt`.
+- **Release signing status**: Release binaries (including `v2.0.0-alpha.1`) are currently **unsigned** pending activation of Authenticode signing via `SignPath.io` (`docs/SIGNING_SIGNPATH.md`). Always verify downloaded binaries against `SHA256SUMS.txt`.
 
 ---
 

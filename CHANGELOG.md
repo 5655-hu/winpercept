@@ -5,6 +5,15 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 
 ## [Unreleased]
 
+### Fixed & Changed (Post-`v2.0.0-alpha.1` Hardening on `main`)
+- **G1 Shadow-DOM Verification Limits & O(1) `RuntimeId` Fast-Path (`crates/wp-cli/src/win/gates.rs`, `d507d9a`)**:
+  - Raised G1 ceilings from `14/1500/450ms` to `G1_MAX_DEPTH = 16`, `G1_MAX_CANDIDATES = 2500`, `G1_TIMEOUT_MS = 650` (covering `BudgetConfig::default()`), added an O(1) `ElementFromPointBuildCache` exact `RuntimeId` fast-path verified via `GetAncestor(WindowFromPoint(pt), GA_ROOT) == hwnd_raw`, and added `g1_limits_cover_default_observe_budget` (`156/156` Rust tests PASS).
+  - Live-verified against `edge://extensions` with 3 duplicate shadow-DOM `"详细信息"` buttons (`e64`, `e74`, `e84`): `act --ref e84 --action click` succeeded (`status: "verified"`, `channel: "uia_invoke"`, `0` `REF_NOT_FOUND`).
+- **Dynamic Release Packaging Version (`packaging/release/build_release.ps1`, `d507d9a`)**:
+  - Parsed default `$Version` dynamically from `Cargo.toml` `[workspace.package]` instead of hardcoding `"1.1.1"` (optional `-Version` override preserved).
+- **Refreshed Reports (`eval/reports/layer_b_latest.md`, `packaging/release/LICENSE_AUDIT_v1.0.0.md`)**:
+  - Updated `layer_b_latest.md` (`0.023720 RMB <= 50.00 RMB`, `winpercept` `4/4`, `4,954 B`, `1,218` est. tokens, `0` misclicks, `0` PII leaks) and `LICENSE_AUDIT_v1.0.0.md` (`wp-cli`/`wp-core` `2.0.0-alpha.1`, `107/107` permissive, `0` GPL/AGPL).
+
 ## [2.0.0-alpha.1] - 2026-12-22
 
 ### Added
