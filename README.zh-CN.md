@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#快速开始)
-[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) [![Pre-release: v2.0.0-alpha.1](https://img.shields.io/badge/Pre--release-v2.0.0--alpha.1-f59e0b.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-alpha.1)
+[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) [![Pre-release: v2.0.0-beta.1](https://img.shields.io/badge/Pre--release-v2.0.0--beta.1-f59e0b.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-beta.1)
 
 [English](./README.md) | **简体中文**
 
@@ -258,7 +258,8 @@ winpercept/
 - [x] **Phase 4（`v1.0.0`）**：`ProcessWorker` `max_restarts`/`ping_timeout_ms` 预算控制、按需脱敏 `flight_recorder` `F1–F6` zip 导出、可选 `--hud` 与自 PID 过滤、`Layer A` 与 `Layer B`（`offline_harness_verified`）消融评测、`SHA-256` GitHub Release 产物与通过校验的仓库内 `packaging/winget/`、`packaging/npm/` 定义（[`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)）
 - [x] **`v1.1.1` 后加固（`main`）**：默认开启 HUD 边框与 `TakeoverMouseTelemetry`、Excel 强制显式 `workbook` 与只读拒绝（`WP-045`）、CDP HTTP/1.1 keep-alive 读取器（`WP-046`）、CDP `origin+loaderId` token 绑定与 `is_trusted: false`（`WP-047`/`OBS-018`）、`type_text` 精确回读守卫与纯乱序 `ValuePattern::SetValue` 自愈（`WP-048`/`OBS-019`）、CI 升至 Node 24（`@v6`）以及 `.github/workflows/release.yml` `SignPath.io` 签名模板（`WP-009`）
 - [x] **`v2.0.0-alpha.1`（已发布 Pre-release，`4950ff4`）**：`ConsentBroker` 与原生确认弹窗、Windows Sandbox 桥接、相对坐标点击（`16x16` 分块 `dHash`）、CDP `list_frames`/`frame_id`/`trusted_input`、MV3 `browser_ext`（`native-host`）、`MSAA` 回退、可选本地 `ONNX` sidecar 管道、扩展 `ch-sys` 写操作（`GetFinalPathNameByHandleW` 与重解析点守卫）、`Office COM`（`Word`/`PowerPoint`/`WPS`）STA 及 `PowerPoint` 序列化修复、Python SDK `2.0.0a1`（`main` Rust `156/156`、SDK `7/7`、Stage 4–5 实机 `12/12`、CDP `10/10`、MV3 `10/10`、`edge://extensions` 影子 DOM G1 修复实机验证通过、`S1 15/15`、`S2 8/8`、`S3 5/6`、`S4 8/9`、`Layer A 6/6`）
-- [ ] **`v2.0.0-beta.1` / `v2.0.0` GA**：`main` 分支工作区与 SDK 已升至 `2.0.0-beta.1`（`2.0.0b1`）；待办项：发布 `v2.0.0-beta.1` 标签、启用 `SignPath.io` 代码签名（`WP-009`）并在安装 `WPS` 的环境完成 `KWPS`/`KWPP` 实机验证
+- [x] **`v2.0.0-beta.1`（已发布 Pre-release，`2753136`）**：G1 影子 DOM 预算对齐与 O(1) `RuntimeId` 快路径（`edge://extensions` `e84` 实机验证 `G1_EDGE_PASS`）、`build_release.ps1` 动态版本号、工作区 `2.0.0-beta.1`、Python SDK `2.0.0b1`，`Windows CI` `51040866586` 与 `release.yml` `51042908767` 全绿通过
+- [ ] **`v2.0.0` 正式版（GA）**：启用 `SignPath.io` 代码签名（`WP-009`）、在安装 `WPS` 的环境完成 `KWPS`/`KWPP` 实机验证并发布正式标签
 
 ---
 

@@ -10,7 +10,7 @@ Structured-first UIA3/Win32 observation with zero screenshots by default, hard b
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#quick-start)
-[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) [![Pre-release: v2.0.0-alpha.1](https://img.shields.io/badge/Pre--release-v2.0.0--alpha.1-f59e0b.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-alpha.1)
+[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) [![Pre-release: v2.0.0-beta.1](https://img.shields.io/badge/Pre--release-v2.0.0--beta.1-f59e0b.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-beta.1)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -265,7 +265,8 @@ winpercept/
 - [x] **Phase 4 (`v1.0.0`)**: `ProcessWorker` `max_restarts`/`ping_timeout_ms` budget, `F1–F6` opt-in redacted `flight_recorder` zip export, optional `--hud` + self-PID filter, `Layer A` & `Layer B` (`offline_harness_verified`) ablation, `SHA-256` GitHub Release + validated in-repo `packaging/winget/` & `packaging/npm/` definitions ([`RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md))
 - [x] **Post-`v1.1.1` Hardening (`main`)**: Default-on HUD border + `TakeoverMouseTelemetry`, mandatory Excel `workbook` + read-only refusal (`WP-045`), CDP HTTP/1.1 keep-alive reader (`WP-046`), CDP `origin+loaderId` consent binding + `is_trusted: false` (`WP-047`/`OBS-018`), `type_text` exact readback guard + pure-reordering `ValuePattern::SetValue` self-healing (`WP-048`/`OBS-019`), Node 24 (`@v6`) CI actions, and `.github/workflows/release.yml` `SignPath.io` template (`WP-009`)
 - [x] **`v2.0.0-alpha.1` (published Pre-release on `4950ff4`)**: `ConsentBroker` + native consent dialog + Windows Sandbox bridge, capture-bound relative clicking (`16x16` tile `dHash`), CDP `list_frames`/`frame_id`/`trusted_input`, MV3 `browser_ext` (`native-host`), `MSAA` fallback, optional local `ONNX` sidecar pipe, extended `ch-sys` write ops (`GetFinalPathNameByHandleW` + reparse guard), `Office COM` (`Word`/`PowerPoint`/`WPS`) STA + `PowerPoint` serde fix, and Python SDK `2.0.0a1` (`156/156` Rust on `main`, `7/7` SDK, `12/12` Stage 4–5 live, `10/10` CDP, `10/10` MV3, live `edge://extensions` shadow-DOM G1 fix verified, `S1 15/15`, `S2 8/8`, `S3 5/6`, `S4 8/9`, `Layer A 6/6`)
-- [ ] **`v2.0.0-beta.1` / `v2.0.0` GA**: Workspace/SDK bumped to `2.0.0-beta.1` (`2.0.0b1`) on `main`; remaining items: publish `v2.0.0-beta.1` tag, activate `SignPath.io` Authenticode signing (`WP-009`), and live-verify `WPS` COM (`KWPS`/`KWPP`) where installed
+- [x] **`v2.0.0-beta.1` (published Pre-release on `2753136`)**: G1 shadow-DOM limits + O(1) `RuntimeId` fast-path (live-verified `G1_EDGE_PASS` on `edge://extensions` `e84`), dynamic `build_release.ps1` version, workspace `2.0.0-beta.1`, Python SDK `2.0.0b1`, `Windows CI` `51040866586` & `release.yml` `51042908767` PASS
+- [ ] **`v2.0.0` GA**: Activate `SignPath.io` Authenticode signing (`WP-009`), live-verify `WPS` COM (`KWPS`/`KWPP`) where installed, and cut final GA release tag
 
 ---
 
