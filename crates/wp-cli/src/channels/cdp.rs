@@ -1630,6 +1630,19 @@ const CDP_CONTEXT_HELPER_JS: &str = r#"function __wpNormUrl(raw) {
   if (rest === '' || rest[0] === '?' || rest[0] === '#') rest = '/' + rest;
   return scheme + '://' + auth + rest;
 }
+function __wpHashStr(raw) {
+  const s = String(raw || '');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (c + (i & 0xff));
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return s.length + ':' + (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
 function __wpTargetMeta(el, includeText) {
   const tag = (el.tagName || '').toLowerCase();
   const get = (k) => (el.getAttribute ? (el.getAttribute(k) || '') : '');
@@ -1643,8 +1656,83 @@ function __wpTargetMeta(el, includeText) {
   const formAction = get('formaction') || (el.form && el.form.getAttribute ? (el.form.getAttribute('action') || '') : '');
   const isPwd = (tag === 'input' && typeAttr.toLowerCase() === 'password');
   const isEditable = (tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable);
+  const skipValue = isPwd || (isEditable && !includeText);
   const text = (!includeText || isPwd || isEditable) ? '' : String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-  return JSON.stringify({ tag, role, id, ariaLabel, name, type: typeAttr, placeholder, href, formAction, text });
+  const attrs = [];
+  const attrCount = el.attributes ? el.attributes.length : 0;
+  if (el.attributes) {
+    const names = [];
+    for (let i = 0; i < el.attributes.length; i++) {
+      const a = el.attributes[i];
+      if (!a || !a.name) continue;
+      const k = String(a.name).toLowerCase();
+      if (skipValue && k === 'value') continue;
+      names.push(k);
+    }
+    names.sort();
+    for (let i = 0; i < names.length && i < 64; i++) {
+      const k = names[i];
+      attrs.push([k, __wpHashStr(el.getAttribute(k) || '')]);
+    }
+  }
+  const handlerKeys = ['onclick', 'ondblclick', 'onmousedown', 'onmouseup', 'onpointerdown', 'onpointerup', 'onkeydown', 'onkeyup', 'oninput', 'onchange', 'onsubmit', 'onfocus'];
+  const handlers = [];
+  for (let i = 0; i < handlerKeys.length; i++) {
+    const hk = handlerKeys[i];
+    if (typeof el[hk] === 'function') {
+      handlers.push([hk, __wpHashStr(Function.prototype.toString.call(el[hk]))]);
+    }
+  }
+  const ancestors = [];
+  let p = el.parentElement;
+  for (let d = 0; p && d < 6; d++, p = p.parentElement) {
+    const pAttrs = [];
+    if (p.attributes) {
+      const pNames = [];
+      for (let i = 0; i < p.attributes.length; i++) {
+        const a = p.attributes[i];
+        if (!a || !a.name) continue;
+        const k = String(a.name).toLowerCase();
+        if (k === 'id' || k === 'name' || k === 'role' || k === 'href' || k === 'action' || k === 'formaction' || k === 'target' || k === 'method' || k.startsWith('on')) {
+          pNames.push(k);
+        }
+      }
+      pNames.sort();
+      for (let i = 0; i < pNames.length && i < 16; i++) {
+        const k = pNames[i];
+        pAttrs.push([k, __wpHashStr(p.getAttribute(k) || '')]);
+      }
+    }
+    const pOnSubmit = (typeof p.onsubmit === 'function') ? __wpHashStr(Function.prototype.toString.call(p.onsubmit)) : '';
+    const pOnClick = (typeof p.onclick === 'function') ? __wpHashStr(Function.prototype.toString.call(p.onclick)) : '';
+    ancestors.push({ tag: (p.tagName || '').toLowerCase(), attrs: pAttrs, oc: pOnClick, os: pOnSubmit });
+  }
+  let subHash = '';
+  if (includeText && !isPwd && !isEditable) {
+    const hasPwdChild = !!(el.querySelector && el.querySelector('input[type="password"]'));
+    subHash = hasPwdChild ? 'pwd_child' : __wpHashStr(el.innerHTML || '');
+  }
+  return JSON.stringify({
+    v: 2,
+    tag,
+    role,
+    id,
+    ariaLabel,
+    name,
+    type: typeAttr,
+    placeholder,
+    href,
+    formAction,
+    text,
+    disabled: !!el.disabled,
+    readOnly: !!el.readOnly,
+    hidden: !!el.hidden,
+    attrCount,
+    attrs,
+    handlers,
+    ancestors,
+    subHash,
+  });
 }"#;
 
 fn build_probe_context_js(selector: &str, include_text: bool) -> String {
@@ -2370,5 +2458,16 @@ mod tests {
             );
             h.abort();
         });
+    }
+
+    #[test]
+    fn cdp_target_meta_covers_attrs_handlers_ancestors_and_subtree_wp049() {
+        assert!(CDP_CONTEXT_HELPER_JS.contains("__wpHashStr"));
+        assert!(CDP_CONTEXT_HELPER_JS.contains("el.attributes"));
+        assert!(CDP_CONTEXT_HELPER_JS.contains("onclick"));
+        assert!(CDP_CONTEXT_HELPER_JS.contains("ancestors"));
+        assert!(CDP_CONTEXT_HELPER_JS.contains("attrCount"));
+        assert!(CDP_CONTEXT_HELPER_JS.contains("skipValue"));
+        assert!(CDP_CONTEXT_HELPER_JS.contains("hasPwdChild"));
     }
 }

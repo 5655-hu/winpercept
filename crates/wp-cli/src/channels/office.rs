@@ -383,7 +383,19 @@ unsafe fn find_open_document(
             format!("target Office document '{exp}' is not open in active instance"),
         ));
     }
-    disp_get_obj(app_disp, active_name, &[])
+    match disp_get_obj(app_disp, active_name, &[]) {
+        Ok(doc) => Ok(doc),
+        Err(active_err) => {
+            if let Ok(coll) = disp_get_obj(app_disp, coll_name, &[]) {
+                if disp_get_i32(&coll, "Count") >= 1 {
+                    if let Ok(doc) = disp_get_obj(&coll, "Item", &[VARIANT::from(1i32)]) {
+                        return Ok(doc);
+                    }
+                }
+            }
+            Err(active_err)
+        }
+    }
 }
 
 fn execute_office_on_sta(

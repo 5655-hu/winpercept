@@ -326,20 +326,26 @@ pub fn run_daemon_server_with_options(
         std::thread::Builder::new()
             .name("wp-sandbox-bridge".into())
             .spawn(move || {
+                let mut replay = super::bridge::BridgeReplayFilter::default();
                 while !sd.load(Ordering::Acquire) {
-                    super::bridge::poll_bridge_once(&bdir, &token, |req| {
-                        la.store(start.elapsed().as_millis() as u64, Ordering::Release);
-                        let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
-                        let resp = guard.handle(req);
-                        if let Ok(mut cache) = sc.lock() {
-                            *cache = guard.status_snapshot();
-                        }
-                        if guard.should_shutdown() {
-                            sd.store(true, Ordering::Release);
-                            wake_accept_loop(&pname);
-                        }
-                        resp
-                    });
+                    super::bridge::poll_bridge_once_with_replay(
+                        &bdir,
+                        &token,
+                        &mut replay,
+                        |req| {
+                            la.store(start.elapsed().as_millis() as u64, Ordering::Release);
+                            let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
+                            let resp = guard.handle(req);
+                            if let Ok(mut cache) = sc.lock() {
+                                *cache = guard.status_snapshot();
+                            }
+                            if guard.should_shutdown() {
+                                sd.store(true, Ordering::Release);
+                                wake_accept_loop(&pname);
+                            }
+                            resp
+                        },
+                    );
                     std::thread::sleep(Duration::from_millis(30));
                 }
             })

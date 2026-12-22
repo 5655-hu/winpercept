@@ -1,6 +1,16 @@
 """Thin async Named-Pipe Python SDK for WinPercept."""
 
 from .client import WinPerceptClient, WinPerceptConnectionError, default_pipe_name
+from .planner import (
+    AutonomousRunner,
+    ConsentChallenge,
+    LoopRunReport,
+    RecoveryPolicy,
+    StepContext,
+    StepOutcome,
+    StepTelemetry,
+    extract_expected_consent_token,
+)
 from .types import (
     ActionReceipt,
     BatchReceipt,

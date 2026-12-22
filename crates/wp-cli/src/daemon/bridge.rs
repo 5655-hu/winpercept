@@ -6,12 +6,47 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use wp_core::error::{ErrorCode, WpError};
 use wp_core::protocol::{DaemonRequest, DaemonResponse};
 
 pub const BRIDGE_TOKEN_FILE: &str = "bridge.token";
+const MAX_BRIDGE_FRAME_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_REPLAY_IDS: usize = 1024;
+
+/// Strictly allow `[A-Za-z0-9_-]{1,64}` so `req_<id>.json` / `resp_<id>.json` cannot traverse paths.
+pub fn is_valid_bridge_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Bounded in-session replay filter for bridge frame IDs.
+#[derive(Default)]
+pub struct BridgeReplayFilter {
+    seen: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl BridgeReplayFilter {
+    pub fn check_and_record(&mut self, id: &str) -> bool {
+        if self.seen.contains(id) {
+            return false;
+        }
+        if self.order.len() >= MAX_REPLAY_IDS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.seen.remove(&oldest);
+            }
+        }
+        self.seen.insert(id.to_string());
+        self.order.push_back(id.to_string());
+        true
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedBridgeFrame {
@@ -83,7 +118,7 @@ pub fn sign_frame(id: &str, payload_json: &str, token: &str) -> SignedBridgeFram
 }
 
 pub fn verify_frame(frame: &SignedBridgeFrame, token: &str) -> bool {
-    if frame.id.is_empty() || token.trim().is_empty() {
+    if !is_valid_bridge_id(&frame.id) || token.trim().is_empty() {
         return false;
     }
     let msg = format!("{}\n{}", frame.id, frame.payload_json);
@@ -129,8 +164,22 @@ fn write_atomic(dest: &Path, content: &[u8]) -> Result<(), WpError> {
 }
 
 /// Process any pending authenticated request files inside `bridge_dir` once (called by daemon loop).
-pub fn poll_bridge_once<F>(bridge_dir: &Path, token: &str, mut handle_fn: F)
+#[cfg(test)]
+pub fn poll_bridge_once<F>(bridge_dir: &Path, token: &str, handle_fn: F)
 where
+    F: FnMut(DaemonRequest) -> DaemonResponse,
+{
+    let mut replay = BridgeReplayFilter::default();
+    poll_bridge_once_with_replay(bridge_dir, token, &mut replay, handle_fn);
+}
+
+/// Process pending authenticated request files with size, frame-ID, and replay guards.
+pub fn poll_bridge_once_with_replay<F>(
+    bridge_dir: &Path,
+    token: &str,
+    replay: &mut BridgeReplayFilter,
+    mut handle_fn: F,
+) where
     F: FnMut(DaemonRequest) -> DaemonResponse,
 {
     let Ok(entries) = std::fs::read_dir(bridge_dir) else {
@@ -144,24 +193,44 @@ where
         if !fname.starts_with("req_") || !fname.ends_with(".json") {
             continue;
         }
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() && m.len() <= MAX_BRIDGE_FRAME_BYTES => m,
+            Ok(_) => {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let _ = meta;
         let Ok(raw) = std::fs::read_to_string(&path) else {
             continue;
         };
         let _ = std::fs::remove_file(&path);
         let resp = match serde_json::from_str::<SignedBridgeFrame>(&raw) {
+            Ok(frame) if !is_valid_bridge_id(&frame.id) => continue,
             Ok(frame) if verify_frame(&frame, token) => {
-                match serde_json::from_str::<DaemonRequest>(&frame.payload_json) {
-                    Ok(req) => {
-                        let out = handle_fn(req);
-                        (frame.id, out)
-                    }
-                    Err(e) => (
+                if !replay.check_and_record(&frame.id) {
+                    (
                         frame.id,
                         DaemonResponse::Error(WpError::new(
-                            ErrorCode::InvalidRequest,
-                            format!("invalid bridge request JSON: {e}"),
+                            ErrorCode::PolicyDenied,
+                            "bridge frame replay rejected (duplicate frame id)",
                         )),
-                    ),
+                    )
+                } else {
+                    match serde_json::from_str::<DaemonRequest>(&frame.payload_json) {
+                        Ok(req) => {
+                            let out = handle_fn(req);
+                            (frame.id, out)
+                        }
+                        Err(e) => (
+                            frame.id,
+                            DaemonResponse::Error(WpError::new(
+                                ErrorCode::InvalidRequest,
+                                format!("invalid bridge request JSON: {e}"),
+                            )),
+                        ),
+                    }
                 }
             }
             Ok(frame) => (
@@ -191,6 +260,12 @@ pub fn send_bridge_request(
     req: &DaemonRequest,
     timeout: Duration,
 ) -> Result<DaemonResponse, WpError> {
+    if !is_valid_bridge_id(req_id) {
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            "bridge request id must match [A-Za-z0-9_-]{1,64}",
+        ));
+    }
     let payload = serde_json::to_string(req).map_err(|e| {
         WpError::new(
             ErrorCode::InvalidRequest,
@@ -292,6 +367,77 @@ mod tests {
         assert!(verify_frame(&bad_resp, tok));
         assert!(matches!(
             serde_json::from_str::<DaemonResponse>(&bad_resp.payload_json).unwrap(),
+            DaemonResponse::Error(e) if e.code == ErrorCode::PolicyDenied
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bridge_rejects_traversal_id_oversized_and_replay() {
+        let dir = std::env::temp_dir().join(format!("wp_bridge_sec_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("ipc");
+        std::fs::create_dir_all(&sub).unwrap();
+        let tok = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        let mut replay = BridgeReplayFilter::default();
+
+        // 1. Traversal frame id must never write outside ipc dir.
+        let evil = SignedBridgeFrame {
+            id: "../escaped".into(),
+            payload_json: r#"{"method":"desktop_list"}"#.into(),
+            hmac_sha256: "0".repeat(64),
+        };
+        std::fs::write(
+            sub.join("req_evil.json"),
+            serde_json::to_vec(&evil).unwrap(),
+        )
+        .unwrap();
+        poll_bridge_once_with_replay(&sub, tok, &mut replay, |_| {
+            DaemonResponse::DesktopList(vec![])
+        });
+        assert!(!dir.join("resp_escaped.json").exists());
+        assert!(!sub.join("resp_..").exists());
+        assert!(!sub.join("req_evil.json").exists());
+
+        // 2. Oversized frame is dropped without invoking handler.
+        let big = vec![b'a'; (MAX_BRIDGE_FRAME_BYTES as usize) + 16];
+        std::fs::write(sub.join("req_big.json"), big).unwrap();
+        let mut calls = 0usize;
+        poll_bridge_once_with_replay(&sub, tok, &mut replay, |_| {
+            calls += 1;
+            DaemonResponse::DesktopList(vec![])
+        });
+        assert_eq!(calls, 0);
+        assert!(!sub.join("req_big.json").exists());
+
+        // 3. Replaying same signed frame id is rejected with PolicyDenied.
+        let good = sign_frame("once_1", r#"{"method":"desktop_list"}"#, tok);
+        std::fs::write(
+            sub.join("req_once_1.json"),
+            serde_json::to_vec(&good).unwrap(),
+        )
+        .unwrap();
+        poll_bridge_once_with_replay(&sub, tok, &mut replay, |_| {
+            calls += 1;
+            DaemonResponse::DesktopList(vec![])
+        });
+        assert_eq!(calls, 1);
+
+        std::fs::write(
+            sub.join("req_once_1.json"),
+            serde_json::to_vec(&good).unwrap(),
+        )
+        .unwrap();
+        poll_bridge_once_with_replay(&sub, tok, &mut replay, |_| {
+            calls += 1;
+            DaemonResponse::DesktopList(vec![])
+        });
+        assert_eq!(calls, 1);
+        let rep: SignedBridgeFrame =
+            serde_json::from_slice(&std::fs::read(sub.join("resp_once_1.json")).unwrap()).unwrap();
+        assert!(matches!(
+            serde_json::from_str::<DaemonResponse>(&rep.payload_json).unwrap(),
             DaemonResponse::Error(e) if e.code == ErrorCode::PolicyDenied
         ));
 
