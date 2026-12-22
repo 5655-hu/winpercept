@@ -30,8 +30,8 @@ use wp_core::protocol::{
     ActRequest, ActionKind, BrowserExtOp, CdpInputMode, CdpOp, ChannelOpRequest, ChannelRequest,
     DaemonRequest, DaemonResponse, ExcelOp, ExpectCondition, FlightRecordAction,
     InspectVisualRequest, MouseButton, ObserveMode, OfficeAppKind, OfficeOp, Point, QueryFilter,
-    Rect, SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest, WindowActionKind,
-    WindowActionRequest, WindowTarget,
+    Rect, RelativePoint, SessionAction, SysOp, VisualActRequest, WaitCondition, WaitForRequest,
+    WindowActionKind, WindowActionRequest, WindowTarget,
 };
 use wp_core::visual::VisualStage;
 
@@ -45,7 +45,7 @@ USAGE:
   winpercept observe (--title <SUBSTR> | --hwnd <HEX|DEC> | --foreground) [--mode <full|diff>] [--max-bytes N] [--max-nodes N] [--json]
   winpercept query [--role R] [--name S] [--id AID] [--interactive] [--snapshot-id ID] [--limit N] [--json]
   winpercept inspect-visual (--hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) [--stage <v1_ocr|v2_som|v4_raw>] [--roi L,T,R,B] [--vision] [--max-bytes N] [--json]
-  winpercept act (--ref <eN> | --capture-id <CAP_ID> --mark-id <MARK_ID> | --hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) --action <click|double_click|focus|toggle|set_value|type_text|hotkey|drag|window_close|close_tab> [--text T] [--clear-first] [--hotkey CHORD] [--points X1,Y1;X2,Y2 | --from X,Y --to X,Y] [--button <left|right|middle>] [--step-ms MS] [--hold-ms MS] [--focus-first] [--wait-closed-ms MS] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
+  winpercept act (--ref <eN> | --capture-id <CAP_ID> (--mark-id <MARK_ID> | --rel-x <0..1> --rel-y <0..1> [--patch-px N]) | --hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) --action <click|double_click|focus|toggle|set_value|type_text|hotkey|drag|window_close|close_tab> [--text T] [--clear-first] [--hotkey CHORD] [--points X1,Y1;X2,Y2 | --from X,Y --to X,Y] [--button <left|right|middle>] [--step-ms MS] [--hold-ms MS] [--focus-first] [--wait-closed-ms MS] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
   winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--foreground] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
   winpercept channel <sys|excel|office|cdp|browser-ext> <op> [--path P] [--src P] [--dst P] [--content T] [--create-if-missing] [--overwrite] [--max-entries N] [--text T] [--app <auto|word|powerpoint|wps_writer|wps_presentation>] [--document PATH] [--find S] [--replace S] [--match-case] [--slide N] [--shape N] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--tab-id N] [--frame-id ID] [--input-mode <trusted_input|synthetic_dom>] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
@@ -53,7 +53,7 @@ USAGE:
   winpercept browser-ext <install|uninstall> --browser <edge|chrome> [--extension-id ID] [--json]
   winpercept session-control <status|pause|resume|shutdown> [--json]
   winpercept flight-record <status|enable|disable|export|clear> [--out <PATH>] [--json]
-  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud | --no-hud] [--allow-read-root DIR] [--allow-clipboard-read]
+  winpercept daemon [--pipe NAME] [--journal PATH] [--idle-secs N] [--record-failures] [--flight-dir DIR] [--hud | --no-hud] [--allow-read-root DIR] [--allow-write-root DIR] [--allow-clipboard-read] [--profile <standard|readonly|vm_sandbox>] [--native-consent] [--bridge-dir DIR]
   winpercept mcp [--pipe NAME]
   winpercept doctor [--pipe NAME] [--journal PATH] [--quarantine-journal [--yes]] [--json]
   winpercept --version | -V
@@ -61,6 +61,62 @@ Global: --pipe <NAME> (or --pipe=<NAME>) may be placed before or after the subco
 ",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn parse_cli_visual_target(
+    mark_opt: Option<&str>,
+    rel_x_opt: Option<&str>,
+    rel_y_opt: Option<&str>,
+    patch_opt: Option<&str>,
+) -> Result<(Option<String>, Option<RelativePoint>), String> {
+    match (mark_opt, rel_x_opt, rel_y_opt) {
+        (Some(mark), None, None) => {
+            if patch_opt.is_some() {
+                return Err("--patch-px is only valid with --rel-x and --rel-y".to_string());
+            }
+            Ok((Some(mark.to_string()), None))
+        }
+        (None, Some(rx_s), Some(ry_s)) => {
+            let x_norm = rx_s
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .ok_or_else(|| format!("invalid --rel-x '{rx_s}' (expected 0.0..=1.0)"))?;
+            let y_norm = ry_s
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                .ok_or_else(|| format!("invalid --rel-y '{ry_s}' (expected 0.0..=1.0)"))?;
+            let patch_px = match patch_opt {
+                Some(p) => {
+                    let v = p
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| format!("invalid --patch-px '{p}' (expected > 0)"))?;
+                    Some(v)
+                }
+                None => None,
+            };
+            Ok((
+                None,
+                Some(RelativePoint {
+                    x_norm,
+                    y_norm,
+                    patch_px,
+                }),
+            ))
+        }
+        (Some(_), _, _) => {
+            Err("visual act accepts either --mark-id or (--rel-x --rel-y), not both".to_string())
+        }
+        (None, Some(_), None) | (None, None, Some(_)) => {
+            Err("visual act requires both --rel-x and --rel-y together".to_string())
+        }
+        (None, None, None) => {
+            Err("visual act requires --mark-id <MARK_ID> or (--rel-x <X> --rel-y <Y>)".to_string())
+        }
+    }
 }
 
 fn split_eq_flag(arg: &str) -> Option<(&str, &str)> {
@@ -1138,6 +1194,9 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                     "--title",
                     "--capture-id",
                     "--mark-id",
+                    "--rel-x",
+                    "--rel-y",
+                    "--patch-px",
                     "--action",
                     "--text",
                     "--hotkey",
@@ -1168,12 +1227,20 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             let wait_closed_ms = parse_u64_flag(rest, "--wait-closed-ms")?;
             let cap_opt = flag_val(rest, "--capture-id");
             let mark_opt = flag_val(rest, "--mark-id");
+            let rel_x_opt = flag_val(rest, "--rel-x");
+            let rel_y_opt = flag_val(rest, "--rel-y");
+            let patch_opt = flag_val(rest, "--patch-px");
+            let has_visual = cap_opt.is_some()
+                || mark_opt.is_some()
+                || rel_x_opt.is_some()
+                || rel_y_opt.is_some()
+                || patch_opt.is_some();
             if let Some(win_act @ ("window_close" | "close_window" | "close_tab")) =
                 flag_val(rest, "--action")
             {
-                if cap_opt.is_some() || mark_opt.is_some() {
+                if has_visual {
                     return Err(format!(
-                        "--action {win_act} does not accept --capture-id/--mark-id"
+                        "--action {win_act} does not accept --capture-id/--mark-id/--rel-x/--rel-y"
                     ));
                 }
                 let kind = if win_act == "close_tab" {
@@ -1200,17 +1267,16 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             }
             let action = parse_cli_action_kind(rest)?;
             let expect = parse_cli_expect(rest);
-            if cap_opt.is_some() || mark_opt.is_some() {
+            if has_visual {
                 let capture_id = cap_opt
-                    .ok_or_else(|| "act --mark-id requires --capture-id <CAP_ID>".to_string())?
+                    .ok_or_else(|| "visual act requires --capture-id <CAP_ID>".to_string())?
                     .to_string();
-                let mark_id = mark_opt
-                    .ok_or_else(|| "act --capture-id requires --mark-id <MARK_ID>".to_string())?
-                    .to_string();
+                let (mark_id, rel_point) =
+                    parse_cli_visual_target(mark_opt, rel_x_opt, rel_y_opt, patch_opt)?;
                 Ok(DaemonRequest::VisualAct(VisualActRequest {
                     capture_id,
-                    mark_id: Some(mark_id),
-                    rel_point: None,
+                    mark_id,
+                    rel_point,
                     action,
                     idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
                     settle_ms,
@@ -1219,7 +1285,8 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                 }))
             } else {
                 let ref_id = flag_val(rest, "--ref").ok_or_else(|| {
-                    "act requires --ref <eN> or (--capture-id & --mark-id)".to_string()
+                    "act requires --ref <eN> or (--capture-id & (--mark-id | --rel-x --rel-y))"
+                        .to_string()
                 })?;
                 Ok(DaemonRequest::Act(ActRequest {
                     ref_id: ref_id.to_string(),
@@ -1240,6 +1307,9 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                     "--pipe",
                     "--capture-id",
                     "--mark-id",
+                    "--rel-x",
+                    "--rel-y",
+                    "--patch-px",
                     "--action",
                     "--text",
                     "--hotkey",
@@ -1265,14 +1335,17 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
             let capture_id = flag_val(rest, "--capture-id")
                 .ok_or_else(|| "visual-act requires --capture-id <CAP_ID>".to_string())?
                 .to_string();
-            let mark_id = flag_val(rest, "--mark-id")
-                .ok_or_else(|| "visual-act requires --mark-id <MARK_ID>".to_string())?
-                .to_string();
+            let (mark_id, rel_point) = parse_cli_visual_target(
+                flag_val(rest, "--mark-id"),
+                flag_val(rest, "--rel-x"),
+                flag_val(rest, "--rel-y"),
+                flag_val(rest, "--patch-px"),
+            )?;
             let action = parse_cli_action_kind(rest)?;
             Ok(DaemonRequest::VisualAct(VisualActRequest {
                 capture_id,
-                mark_id: Some(mark_id),
-                rel_point: None,
+                mark_id,
+                rel_point,
                 action,
                 idempotency_key: flag_val(rest, "--key").map(|s| s.to_string()),
                 settle_ms: parse_u64_flag(rest, "--settle-ms")?,
@@ -2957,5 +3030,63 @@ mod tests {
                 ..
             })
         ));
+        let rel = parse_rpc_subcommand(
+            "act",
+            &vec_args(&[
+                "--capture-id",
+                "cap_1_2",
+                "--rel-x",
+                "0.25",
+                "--rel-y",
+                "0.75",
+                "--patch-px",
+                "32",
+                "--action",
+                "click",
+            ]),
+        )
+        .unwrap();
+        assert!(matches!(
+            rel,
+            DaemonRequest::VisualAct(VisualActRequest {
+                mark_id: None,
+                rel_point: Some(RelativePoint {
+                    x_norm,
+                    y_norm,
+                    patch_px: Some(32),
+                }),
+                ..
+            }) if (x_norm - 0.25).abs() < 1e-6 && (y_norm - 0.75).abs() < 1e-6
+        ));
+        assert!(parse_rpc_subcommand(
+            "visual-act",
+            &vec_args(&[
+                "--capture-id",
+                "cap_1_2",
+                "--mark-id",
+                "v1",
+                "--rel-x",
+                "0.5",
+                "--rel-y",
+                "0.5",
+                "--action",
+                "click",
+            ]),
+        )
+        .is_err());
+        assert!(parse_rpc_subcommand(
+            "visual-act",
+            &vec_args(&[
+                "--capture-id",
+                "cap_1_2",
+                "--rel-x",
+                "1.5",
+                "--rel-y",
+                "0.5",
+                "--action",
+                "click",
+            ]),
+        )
+        .is_err());
     }
 }

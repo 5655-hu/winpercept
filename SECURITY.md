@@ -20,9 +20,9 @@ This document defines the security model, OS-user privilege boundary, `v1.1.0` c
 
 ---
 
-## 2. Channel Permission Controls (`v1.1.0`)
+## 2. Channel Permission Controls (`v1.1.0`–`v2.0.0-alpha.1`)
 
-Starting in `v1.1.0`, structured channels (`ch-sys`, `Excel COM`, `Edge CDP`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]` and `[channels.sys]`) and `PolicyEngine::evaluate_channel_op`.
+Starting in `v1.1.0` (and expanded in `v2.0.0-alpha.1`), structured channels (`ch-sys`, `Excel COM`, `Office COM`, `Edge CDP`, `browser_ext`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]`) and `PolicyEngine::evaluate_channel_op`. In `v2.0.0-alpha.1`, `ch-sys` writes (`WriteFileText`, `CopyFile`, `MoveFile`) default to `allowed_write_roots = []` with `FILE_FLAG_OPEN_REPARSE_POINT` and pre-truncate `GetFinalPathNameByHandleW` verification; `Office COM` writes require explicit absolute `document` paths and refuse `ReadOnly` files; `Edge CDP` defaults to `trusted_input` with `:frame=<id|top>` consent binding; `browser_ext` is disabled by default; and optional `ONNX` sidecar pipes accept local `\\.\pipe\<name>` only (post-password-redaction).
 
 ### 2.1 `ch-sys` Fail-Closed Read Boundary (`Standard` & `Readonly` profiles)
 
