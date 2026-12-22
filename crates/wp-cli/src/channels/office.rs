@@ -657,5 +657,18 @@ mod tests {
             classify_office_hr("test", HRESULT(RPC_E_CALL_REJECTED_HRESULT), None).code,
             ErrorCode::ExcelEditMode
         );
+        // Wire serde matches `as_str()` ("powerpoint") and still accepts legacy alias.
+        assert_eq!(
+            serde_json::to_string(&OfficeAppKind::PowerPoint).unwrap(),
+            "\"powerpoint\""
+        );
+        assert_eq!(
+            serde_json::from_str::<OfficeAppKind>("\"powerpoint\"").unwrap(),
+            OfficeAppKind::PowerPoint
+        );
+        assert_eq!(
+            serde_json::from_str::<OfficeAppKind>("\"power_point\"").unwrap(),
+            OfficeAppKind::PowerPoint
+        );
     }
 }

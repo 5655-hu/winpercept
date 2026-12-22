@@ -383,6 +383,7 @@ pub enum OfficeAppKind {
     #[default]
     Auto,
     Word,
+    #[serde(rename = "powerpoint", alias = "power_point")]
     PowerPoint,
     WpsWriter,
     WpsPresentation,

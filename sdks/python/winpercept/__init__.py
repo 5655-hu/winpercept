@@ -11,6 +11,7 @@ from .types import (
     ObserveReceipt,
     QueryReceipt,
     Rect,
+    RelativePoint,
     SessionStatus,
     VisualMark,
     WaitForReceipt,
@@ -19,7 +20,7 @@ from .types import (
     WpErrorData,
 )
 
-__version__ = "1.1.1"
+__version__ = "2.0.0a1"
 
 __all__ = [
     "__version__",
@@ -28,6 +29,7 @@ __all__ = [
     "WinPerceptError",
     "default_pipe_name",
     "Rect",
+    "RelativePoint",
     "WindowSummary",
     "ObserveReceipt",
     "QueryReceipt",

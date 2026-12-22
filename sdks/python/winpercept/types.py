@@ -104,6 +104,26 @@ class Rect:
 
 
 @dataclass(slots=True)
+class RelativePoint:
+    x_norm: float
+    y_norm: float
+    patch_px: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        x = float(self.x_norm)
+        y = float(self.y_norm)
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            raise ValueError(f"rel_point coords must be within [0.0, 1.0], got ({x}, {y})")
+        out: dict[str, Any] = {"x_norm": x, "y_norm": y}
+        if self.patch_px is not None:
+            px = int(self.patch_px)
+            if px <= 0:
+                raise ValueError(f"rel_point patch_px must be > 0, got {px}")
+            out["patch_px"] = px
+        return out
+
+
+@dataclass(slots=True)
 class WindowSummary:
     hwnd: int
     pid: int
@@ -148,6 +168,7 @@ class ObserveReceipt:
     mode_used: str
     diff_change_ratio: float | None
     compact_text: str
+    a11y_backend: str | None = None
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ObserveReceipt:
@@ -169,6 +190,7 @@ class ObserveReceipt:
             mode_used=str(data.get("mode_used", "full")),
             diff_change_ratio=float(ratio) if ratio is not None else None,
             compact_text=str(data.get("compact_text", "")),
+            a11y_backend=data.get("a11y_backend"),
         )
 
 
@@ -387,11 +409,20 @@ class SessionStatus:
     takeover_active: bool = False
     takeover_reason: str | None = None
     takeover_events_count: int = 0
+    takeover_episode_count: int = 0
+    takeover_events_in_episode: int = 0
     last_freeze_latency_ms: float | None = None
     watched_hwnds: int = 0
     policy_profile: str = "standard"
     worker_pid: int | None = None
     worker_restarts: int = 0
+    worker_exhausted: bool = False
+    flight_recorder_enabled: bool = False
+    flight_events_count: int = 0
+    hud_enabled: bool = False
+    journal_path: str | None = None
+    consent_mode: str = ""
+    active_session_rules: int = 0
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SessionStatus:
@@ -408,11 +439,20 @@ class SessionStatus:
             takeover_active=bool(data.get("takeover_active", False)),
             takeover_reason=data.get("takeover_reason"),
             takeover_events_count=int(data.get("takeover_events_count", 0)),
+            takeover_episode_count=int(data.get("takeover_episode_count", 0)),
+            takeover_events_in_episode=int(data.get("takeover_events_in_episode", 0)),
             last_freeze_latency_ms=float(freeze_lat) if freeze_lat is not None else None,
             watched_hwnds=int(data.get("watched_hwnds", 0)),
             policy_profile=str(data.get("policy_profile", "standard")),
             worker_pid=int(wpid) if wpid is not None else None,
             worker_restarts=int(data.get("worker_restarts", 0)),
+            worker_exhausted=bool(data.get("worker_exhausted", False)),
+            flight_recorder_enabled=bool(data.get("flight_recorder_enabled", False)),
+            flight_events_count=int(data.get("flight_events_count", 0)),
+            hud_enabled=bool(data.get("hud_enabled", False)),
+            journal_path=data.get("journal_path"),
+            consent_mode=str(data.get("consent_mode", "")),
+            active_session_rules=int(data.get("active_session_rules", 0)),
         )
 
 
@@ -421,7 +461,7 @@ class SessionStatus:
 # ---------------------------------------------------------------------------
 
 
-def normalize_target(target: int | str | Mapping[str, Any]) -> dict[str, Any]:
+def normalize_target(target: int | str | Mapping[str, Any]) -> dict[str, Any] | str:
     if isinstance(target, bool):
         raise TypeError("target cannot be a bool")
     if isinstance(target, int):
@@ -429,12 +469,43 @@ def normalize_target(target: int | str | Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(target, str):
         return {"title_contains": target}
     if isinstance(target, Mapping):
+        if target.get("foreground") is True:
+            return "foreground"
         if "hwnd" in target and target["hwnd"] is not None:
             return {"hwnd": int(target["hwnd"])}
         if "title_contains" in target and target["title_contains"] is not None:
             return {"title_contains": str(target["title_contains"])}
-        raise ValueError("target dict must contain 'hwnd' or 'title_contains'")
+        raise ValueError("target dict must contain 'hwnd', 'title_contains', or foreground=True")
     raise TypeError(f"unsupported target type: {type(target).__name__}")
+
+
+def normalize_relative_point(
+    rel_point: RelativePoint | Mapping[str, Any] | Sequence[float] | None,
+) -> dict[str, Any] | None:
+    if rel_point is None:
+        return None
+    if isinstance(rel_point, RelativePoint):
+        return rel_point.to_dict()
+    if isinstance(rel_point, Mapping):
+        return RelativePoint(
+            x_norm=float(rel_point["x_norm"]),
+            y_norm=float(rel_point["y_norm"]),
+            patch_px=int(rel_point["patch_px"]) if rel_point.get("patch_px") is not None else None,
+        ).to_dict()
+    if (
+        isinstance(rel_point, Sequence)
+        and not isinstance(rel_point, (str, bytes))
+        and len(rel_point) in (2, 3)
+    ):
+        px = int(rel_point[2]) if len(rel_point) == 3 and rel_point[2] is not None else None
+        return RelativePoint(
+            x_norm=float(rel_point[0]),
+            y_norm=float(rel_point[1]),
+            patch_px=px,
+        ).to_dict()
+    raise ValueError(
+        "rel_point must be RelativePoint, {x_norm, y_norm, patch_px?}, or (x_norm, y_norm[, patch_px])"
+    )
 
 
 def normalize_rect(
@@ -596,6 +667,18 @@ _SYS_OP_ALIASES: dict[str, str] = {
     "stat": "file_stat",
     "read_file_tail": "read_file_tail",
     "tail": "read_file_tail",
+    "list_dir": "list_dir",
+    "list-dir": "list_dir",
+    "ls": "list_dir",
+    "write_file_text": "write_file_text",
+    "write_file": "write_file_text",
+    "write-file": "write_file_text",
+    "copy_file": "copy_file",
+    "copy-file": "copy_file",
+    "cp": "copy_file",
+    "move_file": "move_file",
+    "move-file": "move_file",
+    "mv": "move_file",
     "get_clipboard_text": "get_clipboard_text",
     "clipboard_get": "get_clipboard_text",
     "clipboard-get": "get_clipboard_text",
@@ -615,14 +698,46 @@ _EXCEL_OP_ALIASES: dict[str, str] = {
     "write-range": "write_range",
 }
 
+_OFFICE_OP_ALIASES: dict[str, str] = {
+    "get_document_status": "get_document_status",
+    "status": "get_document_status",
+    "read_document_text": "read_document_text",
+    "read": "read_document_text",
+    "read-text": "read_document_text",
+    "replace_text": "replace_text",
+    "replace-text": "replace_text",
+    "replace": "replace_text",
+    "set_slide_text": "set_slide_text",
+    "set-slide-text": "set_slide_text",
+}
+
 _CDP_OP_ALIASES: dict[str, str] = {
     "list_targets": "list_targets",
     "targets": "list_targets",
+    "list_frames": "list_frames",
+    "list-frames": "list_frames",
+    "frames": "list_frames",
     "observe_dom": "observe_dom",
     "observe": "observe_dom",
     "click_selector": "click_selector",
     "click": "click_selector",
     "set_value_selector": "set_value_selector",
+    "set_value": "set_value_selector",
+    "set-value": "set_value_selector",
+}
+
+_BROWSER_EXT_OP_ALIASES: dict[str, str] = {
+    "list_approved_tabs": "list_approved_tabs",
+    "list-tabs": "list_approved_tabs",
+    "tabs": "list_approved_tabs",
+    "observe_dom": "observe_dom",
+    "observe-dom": "observe_dom",
+    "observe": "observe_dom",
+    "click_selector": "click_selector",
+    "click-selector": "click_selector",
+    "click": "click_selector",
+    "set_value_selector": "set_value_selector",
+    "set-value-selector": "set_value_selector",
     "set_value": "set_value_selector",
     "set-value": "set_value_selector",
 }
@@ -634,6 +749,7 @@ def normalize_channel_op(
     kwargs: Mapping[str, Any],
     consent_token: str | None = None,
 ) -> dict[str, Any]:
+    norm_channel = channel.strip().lower().replace("-", "_")
     kw = dict(kwargs)
     kw_tok = kw.pop("consent_token", None)
 
@@ -643,24 +759,28 @@ def normalize_channel_op(
         op_payload.update(kw)
     else:
         raw_op = op.strip().lower()
-        if channel == "sys":
+        if norm_channel == "sys":
             canonical = _SYS_OP_ALIASES.get(raw_op)
-        elif channel == "excel":
+        elif norm_channel == "excel":
             canonical = _EXCEL_OP_ALIASES.get(raw_op)
-        elif channel == "cdp":
+        elif norm_channel == "office":
+            canonical = _OFFICE_OP_ALIASES.get(raw_op)
+        elif norm_channel == "cdp":
             canonical = _CDP_OP_ALIASES.get(raw_op)
+        elif norm_channel == "browser_ext":
+            canonical = _BROWSER_EXT_OP_ALIASES.get(raw_op)
         else:
             raise ValueError(f"unsupported channel: {channel!r}")
 
         if canonical is None:
-            raise ValueError(f"unknown {channel} op: {op!r}")
+            raise ValueError(f"unknown {norm_channel} op: {op!r}")
 
         op_payload = {"op": canonical}
         op_payload.update(kw)
         op_tok = None
 
     tok = consent_token if consent_token is not None else (kw_tok if kw_tok is not None else op_tok)
-    params: dict[str, Any] = {"channel": channel, "op": op_payload}
+    params: dict[str, Any] = {"channel": norm_channel, "op": op_payload}
     if tok is not None:
         params["consent_token"] = str(tok)
     return params
