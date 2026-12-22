@@ -53,10 +53,25 @@ pub struct CdpPageContext {
     pub url: String,
     pub origin: String,
     pub loader_id: String,
+    pub dom_fingerprint: String,
 }
 
-/// Probe `(target_id, url, origin, loader_id)` via `Page.getFrameTree` with zero JS side effects.
-pub fn probe_cdp_page_context(port: u16, target_id: &str) -> Result<CdpPageContext, WpError> {
+/// Probe `(target_id, url, origin, loader_id, dom_fingerprint)` via `Page.getFrameTree`
+/// plus a read-only `Runtime.evaluate` reading `location.href` and target element metadata.
+/// Fails closed if `Page.getFrameTree` errors, `loaderId` is missing/`"none"`, or the
+/// selector matches no element.
+pub fn probe_cdp_page_context(
+    port: u16,
+    target_id: &str,
+    selector: &str,
+    include_text: bool,
+) -> Result<CdpPageContext, WpError> {
+    if selector.trim().is_empty() {
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            "CDP mutating op requires a non-empty 'selector'",
+        ));
+    }
     let target = resolve_target_info(port, target_id)?;
     let ws_url = extract_loopback_ws_url(&target)?;
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -68,17 +83,23 @@ pub fn probe_cdp_page_context(port: u16, target_id: &str) -> Result<CdpPageConte
                 format!("tokio runtime init failed: {e}"),
             )
         })?;
-    let (url, loader_id) = rt.block_on(cdp_get_frame_context(&ws_url, &target.url))?;
-    let origin = PolicyEngine::normalize_cdp_origin(&url);
+    let (url, origin, loader_id, dom_fingerprint) = rt.block_on(cdp_probe_page_context(
+        &ws_url,
+        &target.url,
+        selector,
+        include_text,
+    ))?;
     Ok(CdpPageContext {
         target_id: target.id,
         url,
         origin,
         loader_id,
+        dom_fingerprint,
     })
 }
 
 /// Verify a live CDP frame `(url, loader_id)` still matches an approved `CdpPageGuard`.
+/// Strictly fail-closed: empty or `"none"` `loader_id` or empty `origin` is always rejected.
 pub fn verify_cdp_frame_guard(
     live_url: &str,
     live_loader_id: &str,
@@ -86,18 +107,20 @@ pub fn verify_cdp_frame_guard(
 ) -> Result<(), WpError> {
     let live_origin = PolicyEngine::normalize_cdp_origin(live_url);
     let expected_origin = PolicyEngine::normalize_cdp_origin(&guard.origin);
-    let origin_ok = live_origin == expected_origin;
-    let loader_ok = guard.loader_id.trim().is_empty()
-        || guard.loader_id == "none"
-        || live_loader_id == guard.loader_id;
+    let origin_ok =
+        !expected_origin.is_empty() && !live_origin.is_empty() && live_origin == expected_origin;
+    let expected_loader = guard.loader_id.trim();
+    let live_loader = live_loader_id.trim();
+    let loader_ok = PolicyEngine::is_valid_cdp_loader_id(expected_loader)
+        && PolicyEngine::is_valid_cdp_loader_id(live_loader)
+        && live_loader == expected_loader;
     if !origin_ok || !loader_ok {
         return Err(WpError::new(
             ErrorCode::ConsentRequired,
-            "CDP page origin or navigation generation changed before execution; re-observe target and request fresh consent",
+            "CDP page origin or navigation generation missing/changed before execution; re-observe target and request fresh consent",
         )
         .with_details(format!(
-            "cdp_page_changed=true expected_origin={expected_origin} live_origin={live_origin} expected_nav={} live_nav={live_loader_id}",
-            guard.loader_id
+            "cdp_page_changed=true expected_origin={expected_origin} live_origin={live_origin} expected_nav={expected_loader} live_nav={live_loader}"
         )));
     }
     Ok(())
@@ -240,7 +263,7 @@ impl CdpClient {
                 }
                 let p = port.unwrap_or(DEFAULT_CDP_PORT);
                 let ws_url = resolve_target_ws_url(p, &target_id)?;
-                let script = build_click_js(&selector);
+                let script = build_click_js(&selector, cdp_guard.as_ref());
                 let rt = self.runtime()?;
                 let mut val = rt.block_on(cdp_evaluate_value_guarded(
                     &ws_url,
@@ -270,6 +293,12 @@ impl CdpClient {
                     if let Some(ref g) = cdp_guard {
                         obj.insert("origin".to_string(), Value::String(g.origin.clone()));
                         obj.insert("loader_id".to_string(), Value::String(g.loader_id.clone()));
+                        if !g.url.is_empty() {
+                            obj.insert(
+                                "url".to_string(),
+                                Value::String(scrub_secrets(&strip_invisible_chars(&g.url))),
+                            );
+                        }
                     }
                 }
                 let tag = val.get("tag").and_then(|v| v.as_str()).unwrap_or("element");
@@ -297,7 +326,7 @@ impl CdpClient {
                 }
                 let p = port.unwrap_or(DEFAULT_CDP_PORT);
                 let ws_url = resolve_target_ws_url(p, &target_id)?;
-                let script = build_set_value_js(&selector, &value);
+                let script = build_set_value_js(&selector, &value, cdp_guard.as_ref());
                 let rt = self.runtime()?;
                 let mut val = rt.block_on(cdp_evaluate_value_guarded(
                     &ws_url,
@@ -336,6 +365,12 @@ impl CdpClient {
                     if let Some(ref g) = cdp_guard {
                         obj.insert("origin".to_string(), Value::String(g.origin.clone()));
                         obj.insert("loader_id".to_string(), Value::String(g.loader_id.clone()));
+                        if !g.url.is_empty() {
+                            obj.insert(
+                                "url".to_string(),
+                                Value::String(scrub_secrets(&strip_invisible_chars(&g.url))),
+                            );
+                        }
                     }
                 }
                 Ok(ChannelResponse {
@@ -699,10 +734,12 @@ async fn cdp_send_and_recv(
     ))
 }
 
-async fn cdp_get_frame_context(
+async fn cdp_probe_page_context(
     ws_url: &str,
     fallback_url: &str,
-) -> Result<(String, String), WpError> {
+    selector: &str,
+    include_text: bool,
+) -> Result<(String, String, String, String), WpError> {
     tokio::time::timeout(Duration::from_millis(CDP_CALL_TIMEOUT_MS), async {
         let (mut ws, _) = tokio_tungstenite::connect_async(ws_url)
             .await
@@ -718,29 +755,121 @@ async fn cdp_get_frame_context(
             json!({ "id": 1, "method": "Page.getFrameTree", "params": {} }),
         )
         .await?;
-        let _ = ws.close(None).await;
         if resp.get("error").is_some() {
-            return Ok((fallback_url.to_string(), "none".to_string()));
+            let _ = ws.close(None).await;
+            return Err(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP Page.getFrameTree returned an error; refusing unverified mutation",
+            ));
         }
-        let url = resp
+        let frame_url = resp
             .pointer("/result/frameTree/frame/url")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
             .unwrap_or(fallback_url)
             .to_string();
         let loader_id = resp
             .pointer("/result/frameTree/frame/loaderId")
             .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("none")
+            .map(str::trim)
+            .unwrap_or("")
             .to_string();
-        Ok((url, loader_id))
+        if !PolicyEngine::is_valid_cdp_loader_id(&loader_id) {
+            let _ = ws.close(None).await;
+            return Err(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP Page.getFrameTree omitted valid frame loaderId; refusing unverified mutation",
+            ));
+        }
+
+        let probe_js = build_probe_context_js(selector, include_text);
+        let probe_resp = cdp_send_and_recv(
+            &mut ws,
+            2,
+            json!({
+                "id": 2,
+                "method": "Runtime.evaluate",
+                "params": {
+                    "expression": probe_js,
+                    "returnByValue": true,
+                    "awaitPromise": false,
+                }
+            }),
+        )
+        .await?;
+        let _ = ws.close(None).await;
+
+        if let Some(err) = probe_resp.get("error") {
+            return Err(WpError::new(
+                ErrorCode::ConsentRequired,
+                format!("CDP context probe failed: {err}"),
+            ));
+        }
+        if let Some(exc) = probe_resp.pointer("/result/exceptionDetails") {
+            return Err(WpError::new(
+                ErrorCode::ActionUnsupported,
+                format!("CDP context probe script exception: {exc}"),
+            ));
+        }
+        let val = probe_resp
+            .pointer("/result/result/value")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let found = val.get("found").and_then(|v| v.as_bool()).unwrap_or(false);
+        if !found {
+            return Err(WpError::new(
+                ErrorCode::RefNotFound,
+                format!("CDP selector '{selector}' matched no element"),
+            ));
+        }
+        let href = val
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(frame_url.as_str());
+        if href.trim().is_empty() {
+            return Err(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP document URL unavailable during context probe; refusing unverified mutation",
+            ));
+        }
+        if !frame_url.trim().is_empty() {
+            let frame_origin = PolicyEngine::normalize_cdp_origin(&frame_url);
+            let href_origin = PolicyEngine::normalize_cdp_origin(href);
+            if !frame_origin.is_empty() && !href_origin.is_empty() && frame_origin != href_origin {
+                return Err(WpError::new(
+                    ErrorCode::ConsentRequired,
+                    "CDP frame origin and location.href origin diverged during probe; refusing unverified mutation",
+                ));
+            }
+        }
+        let dom_fingerprint = val
+            .get("fp")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        if dom_fingerprint.is_empty() {
+            return Err(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP target DOM fingerprint unavailable during probe; refusing unverified mutation",
+            ));
+        }
+        let norm_url = PolicyEngine::normalize_cdp_url(href);
+        let origin = PolicyEngine::normalize_cdp_origin(&norm_url);
+        if origin.is_empty() {
+            return Err(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP document origin unavailable during probe; refusing unverified mutation",
+            ));
+        }
+        Ok((norm_url, origin, loader_id, dom_fingerprint))
     })
     .await
     .map_err(|_| {
         WpError::new(
             ErrorCode::WorkerTimeout,
-            format!("CDP Page.getFrameTree timed out after {CDP_CALL_TIMEOUT_MS}ms"),
+            format!("CDP Page.getFrameTree/context probe timed out after {CDP_CALL_TIMEOUT_MS}ms"),
         )
     })?
 }
@@ -802,7 +931,15 @@ async fn cdp_evaluate_inner_guarded(
         let live_loader = frame_resp
             .pointer("/result/frameTree/frame/loaderId")
             .and_then(|v| v.as_str())
-            .unwrap_or("none");
+            .map(str::trim)
+            .unwrap_or("");
+        if live_url.trim().is_empty() || !PolicyEngine::is_valid_cdp_loader_id(live_loader) {
+            let _ = ws.close(None).await;
+            return Err(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP Page.getFrameTree omitted URL or valid frame loaderId during pre-execution guard; refusing unverified mutation",
+            ));
+        }
         if let Err(e) = verify_cdp_frame_guard(live_url, live_loader, g) {
             let _ = ws.close(None).await;
             return Err(e);
@@ -838,9 +975,22 @@ async fn cdp_evaluate_inner_guarded(
         ));
     }
     let _ = ws.close(None).await;
-    Ok(v.pointer("/result/result/value")
+    let out = v
+        .pointer("/result/result/value")
         .cloned()
-        .unwrap_or(Value::Null))
+        .unwrap_or(Value::Null);
+    if out.get("page_changed") == Some(&Value::Bool(true)) {
+        let reason = out
+            .get("reason")
+            .and_then(|r| r.as_str())
+            .unwrap_or("url_or_dom_changed");
+        return Err(WpError::new(
+            ErrorCode::ConsentRequired,
+            "CDP page URL or target DOM changed before execution; re-observe target and request fresh consent",
+        )
+        .with_details(format!("cdp_page_changed=true reason={reason}")));
+    }
+    Ok(out)
 }
 
 fn build_observe_dom_js() -> String {
@@ -870,12 +1020,73 @@ fn build_observe_dom_js() -> String {
         .to_string()
 }
 
-fn build_click_js(selector: &str) -> String {
+const CDP_CONTEXT_HELPER_JS: &str = r#"function __wpNormUrl(raw) {
+  const s = String(raw || '').trim();
+  const m = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]*)(.*)$/.exec(s);
+  if (!m) return s;
+  const scheme = m[1].toLowerCase();
+  if (scheme === 'file') return 'file://' + m[3];
+  const auth = m[2].toLowerCase().trim();
+  let rest = m[3] || '';
+  if (rest === '' || rest[0] === '?' || rest[0] === '#') rest = '/' + rest;
+  return scheme + '://' + auth + rest;
+}
+function __wpTargetMeta(el, includeText) {
+  const tag = (el.tagName || '').toLowerCase();
+  const get = (k) => (el.getAttribute ? (el.getAttribute(k) || '') : '');
+  const role = get('role');
+  const id = el.id || '';
+  const ariaLabel = get('aria-label');
+  const name = get('name');
+  const typeAttr = get('type');
+  const placeholder = get('placeholder');
+  const href = get('href');
+  const formAction = get('formaction') || (el.form && el.form.getAttribute ? (el.form.getAttribute('action') || '') : '');
+  const isPwd = (tag === 'input' && typeAttr.toLowerCase() === 'password');
+  const isEditable = (tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable);
+  const text = (!includeText || isPwd || isEditable) ? '' : String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  return JSON.stringify({ tag, role, id, ariaLabel, name, type: typeAttr, placeholder, href, formAction, text });
+}"#;
+
+fn build_probe_context_js(selector: &str, include_text: bool) -> String {
     let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+    let inc = if include_text { "true" } else { "false" };
     format!(
         r#"(() => {{
+{CDP_CONTEXT_HELPER_JS}
   const el = document.querySelector({sel_json});
-  if (!el) return {{ found: false }};
+  if (!el) return {{ url: location.href || '', found: false, fp: '' }};
+  return {{ url: location.href || '', found: true, fp: __wpTargetMeta(el, {inc}) }};
+}})()"#
+    )
+}
+
+fn build_click_js(selector: &str, guard: Option<&CdpPageGuard>) -> String {
+    let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+    let guard_block = match guard {
+        Some(g) if !g.url.trim().is_empty() || !g.dom_fingerprint.trim().is_empty() => {
+            let exp_url = serde_json::to_string(&PolicyEngine::normalize_cdp_url(&g.url))
+                .unwrap_or_else(|_| "\"\"".to_string());
+            let exp_fp = serde_json::to_string(g.dom_fingerprint.trim())
+                .unwrap_or_else(|_| "\"\"".to_string());
+            format!(
+                r#"{CDP_CONTEXT_HELPER_JS}
+  const __wpExpUrl = {exp_url};
+  if (__wpExpUrl && __wpNormUrl(location.href || '') !== __wpExpUrl) return {{ page_changed: true, reason: 'url_changed' }};
+  const el = document.querySelector({sel_json});
+  if (!el) return {{ page_changed: true, reason: 'target_missing' }};
+  const __wpExpFp = {exp_fp};
+  if (__wpExpFp && __wpTargetMeta(el, true) !== __wpExpFp) return {{ page_changed: true, reason: 'dom_changed' }};"#
+            )
+        }
+        _ => format!(
+            r#"const el = document.querySelector({sel_json});
+  if (!el) return {{ found: false }};"#
+        ),
+    };
+    format!(
+        r#"(() => {{
+  {guard_block}
   const disabled = !!el.disabled || el.getAttribute('aria-disabled') === 'true';
   if (disabled) return {{ found: true, disabled: true, tag: el.tagName.toLowerCase() }};
   el.scrollIntoView({{ block: 'center', inline: 'center' }});
@@ -885,13 +1096,33 @@ fn build_click_js(selector: &str) -> String {
     )
 }
 
-fn build_set_value_js(selector: &str, value: &str) -> String {
+fn build_set_value_js(selector: &str, value: &str, guard: Option<&CdpPageGuard>) -> String {
     let sel_json = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
     let val_json = serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+    let guard_block = match guard {
+        Some(g) if !g.url.trim().is_empty() || !g.dom_fingerprint.trim().is_empty() => {
+            let exp_url = serde_json::to_string(&PolicyEngine::normalize_cdp_url(&g.url))
+                .unwrap_or_else(|_| "\"\"".to_string());
+            let exp_fp = serde_json::to_string(g.dom_fingerprint.trim())
+                .unwrap_or_else(|_| "\"\"".to_string());
+            format!(
+                r#"{CDP_CONTEXT_HELPER_JS}
+  const __wpExpUrl = {exp_url};
+  if (__wpExpUrl && __wpNormUrl(location.href || '') !== __wpExpUrl) return {{ page_changed: true, reason: 'url_changed' }};
+  const el = document.querySelector({sel_json});
+  if (!el) return {{ page_changed: true, reason: 'target_missing' }};
+  const __wpExpFp = {exp_fp};
+  if (__wpExpFp && __wpTargetMeta(el, false) !== __wpExpFp) return {{ page_changed: true, reason: 'dom_changed' }};"#
+            )
+        }
+        _ => format!(
+            r#"const el = document.querySelector({sel_json});
+  if (!el) return {{ found: false }};"#
+        ),
+    };
     format!(
         r#"(() => {{
-  const el = document.querySelector({sel_json});
-  if (!el) return {{ found: false }};
+  {guard_block}
   const disabled = !!el.disabled || !!el.readOnly || el.getAttribute('aria-disabled') === 'true';
   if (disabled) return {{ found: true, disabled: true, tag: el.tagName.toLowerCase() }};
   el.focus();
@@ -997,10 +1228,12 @@ mod tests {
     }
 
     #[test]
-    fn cdp_frame_guard_blocks_cross_origin_and_navigation_change() {
+    fn cdp_frame_guard_blocks_cross_origin_navigation_and_missing_loader() {
         let guard = CdpPageGuard {
             origin: "http://127.0.0.1:56658".into(),
             loader_id: "loader-A".into(),
+            url: "http://127.0.0.1:56658/a?marker=1".into(),
+            dom_fingerprint: r#"{"tag":"button","text":"Save"}"#.into(),
         };
         assert!(
             verify_cdp_frame_guard("http://127.0.0.1:56658/a?marker=1", "loader-A", &guard).is_ok()
@@ -1020,5 +1253,165 @@ mod tests {
             verify_cdp_frame_guard("http://127.0.0.1:56658/a?marker=2", "loader-B", &guard)
                 .unwrap_err();
         assert_eq!(nav_changed.code, ErrorCode::ConsentRequired);
+
+        // Missing or sentinel "none" loaderId must fail closed (both live and guard sides).
+        for bad_loader in ["", "   ", "none", "NONE"] {
+            assert_eq!(
+                verify_cdp_frame_guard("http://127.0.0.1:56658/a", bad_loader, &guard)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ConsentRequired
+            );
+            let bad_guard = CdpPageGuard {
+                loader_id: bad_loader.into(),
+                ..guard.clone()
+            };
+            assert_eq!(
+                verify_cdp_frame_guard("http://127.0.0.1:56658/a", "loader-A", &bad_guard)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ConsentRequired
+            );
+        }
+
+        // Empty origin fails closed too.
+        assert_eq!(
+            verify_cdp_frame_guard("", "loader-A", &guard)
+                .unwrap_err()
+                .code,
+            ErrorCode::ConsentRequired
+        );
+    }
+
+    #[test]
+    fn cdp_ws_guard_fails_closed_on_missing_loader_and_same_doc_drift() {
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::accept_async;
+
+        async fn spawn_mock_ws(
+            frame_reply: Value,
+            eval_reply: Value,
+        ) -> (String, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let ws_url = format!("ws://127.0.0.1:{port}/devtools/page/T1");
+            let handle = tokio::spawn(async move {
+                let Ok((stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(mut ws) = accept_async(stream).await else {
+                    return;
+                };
+                while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                    let msg: Value = serde_json::from_str(&txt).unwrap_or(Value::Null);
+                    let id = msg.get("id").and_then(|v| v.as_u64()).unwrap_or(1);
+                    let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                    let mut reply = if method == "Page.getFrameTree" {
+                        frame_reply.clone()
+                    } else {
+                        eval_reply.clone()
+                    };
+                    if let Some(obj) = reply.as_object_mut() {
+                        obj.insert("id".into(), json!(id));
+                    }
+                    let _ = ws.send(Message::Text(reply.to_string().into())).await;
+                }
+            });
+            (ws_url, handle)
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let guard = CdpPageGuard {
+            origin: "http://127.0.0.1:56658".into(),
+            loader_id: "loader-1".into(),
+            url: "http://127.0.0.1:56658/app#tab1".into(),
+            dom_fingerprint: r#"{"tag":"button","text":"Save"}"#.into(),
+        };
+
+        // 1. Probe fails closed when Page.getFrameTree returns error.
+        rt.block_on(async {
+            let (ws_url, h) = spawn_mock_ws(
+                json!({ "error": { "code": -32000, "message": "boom" } }),
+                json!({}),
+            )
+            .await;
+            let err = cdp_probe_page_context(&ws_url, "http://127.0.0.1:56658/app", "#btn", true)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::ConsentRequired);
+            h.abort();
+        });
+
+        // 2. Probe fails closed when Page.getFrameTree omits loaderId.
+        rt.block_on(async {
+            let (ws_url, h) = spawn_mock_ws(
+                json!({ "result": { "frameTree": { "frame": { "url": "http://127.0.0.1:56658/app" } } } }),
+                json!({}),
+            )
+            .await;
+            let err = cdp_probe_page_context(&ws_url, "http://127.0.0.1:56658/app", "#btn", true)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::ConsentRequired);
+            h.abort();
+        });
+
+        // 3. Guarded exec fails closed when Page.getFrameTree omits loaderId.
+        rt.block_on(async {
+            let (ws_url, h) = spawn_mock_ws(
+                json!({ "result": { "frameTree": { "frame": { "url": "http://127.0.0.1:56658/app" } } } }),
+                json!({ "result": { "result": { "value": { "found": true, "clicked": true } } } }),
+            )
+            .await;
+            let err = cdp_evaluate_value_guarded(
+                &ws_url,
+                &build_click_js("#btn", Some(&guard)),
+                Some(&guard),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::ConsentRequired);
+            h.abort();
+        });
+
+        // 4. Guarded exec fails closed when atomic JS reports page_changed (URL/DOM drift).
+        rt.block_on(async {
+            let (ws_url, h) = spawn_mock_ws(
+                json!({ "result": { "frameTree": { "frame": { "url": "http://127.0.0.1:56658/app", "loaderId": "loader-1" } } } }),
+                json!({ "result": { "result": { "value": { "page_changed": true, "reason": "dom_changed" } } } }),
+            )
+            .await;
+            let err = cdp_evaluate_value_guarded(
+                &ws_url,
+                &build_click_js("#btn", Some(&guard)),
+                Some(&guard),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::ConsentRequired);
+            assert!(err.details.as_deref().unwrap_or("").contains("dom_changed"));
+            h.abort();
+        });
+
+        // 5. Probe captures full URL (incl. hash) and DOM fingerprint when valid.
+        rt.block_on(async {
+            let (ws_url, h) = spawn_mock_ws(
+                json!({ "result": { "frameTree": { "frame": { "url": "http://127.0.0.1:56658/app", "loaderId": "loader-1" } } } }),
+                json!({ "result": { "result": { "value": { "url": "HTTP://127.0.0.1:56658/app#tab2", "found": true, "fp": "{\"tag\":\"button\",\"text\":\"Save\"}" } } } }),
+            )
+            .await;
+            let (url, origin, loader, fp) =
+                cdp_probe_page_context(&ws_url, "http://127.0.0.1:56658/app", "#btn", true)
+                    .await
+                    .unwrap();
+            assert_eq!(url, "http://127.0.0.1:56658/app#tab2");
+            assert_eq!(origin, "http://127.0.0.1:56658");
+            assert_eq!(loader, "loader-1");
+            assert_eq!(fp, r#"{"tag":"button","text":"Save"}"#);
+            h.abort();
+        });
     }
 }

@@ -102,7 +102,7 @@ pub struct DaemonEngine {
     hud_enabled: bool,
     hud_notifier: Option<hud::HudNotifier>,
     #[cfg(test)]
-    cdp_context_override: Option<(String, String)>,
+    cdp_context_override: Option<wp_core::protocol::CdpPageGuard>,
 }
 
 impl DaemonEngine {
@@ -174,7 +174,10 @@ impl DaemonEngine {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_cdp_context_override(&mut self, ctx: Option<(String, String)>) {
+    pub(crate) fn set_cdp_context_override(
+        &mut self,
+        ctx: Option<wp_core::protocol::CdpPageGuard>,
+    ) {
         self.cdp_context_override = ctx;
     }
 
@@ -719,13 +722,18 @@ impl DaemonEngine {
             ));
         }
 
-        let cdp_guard = match &op_req.request {
+        let (cdp_guard, excel_guard) = match &op_req.request {
             ChannelRequest::Cdp(
                 CdpOp::ClickSelector {
-                    port, target_id, ..
+                    port,
+                    target_id,
+                    selector,
                 }
                 | CdpOp::SetValueSelector {
-                    port, target_id, ..
+                    port,
+                    target_id,
+                    selector,
+                    ..
                 },
             ) if self.policy.profile() == PolicyProfile::Standard => {
                 if PolicyEngine::is_cdp_target_alias(target_id) {
@@ -734,19 +742,30 @@ impl DaemonEngine {
                         "CDP mutating op requires an explicit target_id (aliases 'first'/'active' are not allowed under 'standard' profile); run cdp targets first",
                     ));
                 }
-                let (origin, loader_id) = {
+                let include_text = matches!(
+                    op_req.request,
+                    ChannelRequest::Cdp(CdpOp::ClickSelector { .. })
+                );
+                let guard = {
                     #[cfg(test)]
                     let test_ctx = self.cdp_context_override.clone();
                     #[cfg(not(test))]
-                    let test_ctx: Option<(String, String)> = None;
+                    let test_ctx: Option<wp_core::protocol::CdpPageGuard> = None;
                     if let Some(ctx) = test_ctx {
                         ctx
                     } else {
                         match crate::channels::cdp::probe_cdp_page_context(
                             port.unwrap_or(9222),
                             target_id,
+                            selector,
+                            include_text,
                         ) {
-                            Ok(ctx) => (ctx.origin, ctx.loader_id),
+                            Ok(ctx) => wp_core::protocol::CdpPageGuard {
+                                origin: ctx.origin,
+                                loader_id: ctx.loader_id,
+                                url: ctx.url,
+                                dom_fingerprint: ctx.dom_fingerprint,
+                            },
                             Err(e) => return DaemonResponse::Error(scrub_wp_error(e)),
                         }
                     }
@@ -756,14 +775,16 @@ impl DaemonEngine {
                     .evaluate_cdp_mutation_with_context(
                         &op_req.request,
                         op_req.consent_token.as_deref(),
-                        &origin,
-                        &loader_id,
+                        &guard.origin,
+                        &guard.loader_id,
+                        &guard.url,
+                        &guard.dom_fingerprint,
                     )
                     .into_result()
                 {
                     return DaemonResponse::Error(scrub_wp_error(e));
                 }
-                Some(wp_core::protocol::CdpPageGuard { origin, loader_id })
+                (Some(guard), None)
             }
             _ => {
                 if let Err(e) = self
@@ -773,7 +794,16 @@ impl DaemonEngine {
                 {
                     return DaemonResponse::Error(scrub_wp_error(e));
                 }
-                None
+                let eg = match &op_req.request {
+                    ChannelRequest::Excel(
+                        ExcelOp::WriteCell { workbook, .. } | ExcelOp::WriteRange { workbook, .. },
+                    ) if self.policy.profile() == PolicyProfile::Standard => workbook
+                        .as_deref()
+                        .map(PolicyEngine::canonicalize_excel_workbook_path)
+                        .filter(|s| !s.is_empty()),
+                    _ => None,
+                };
+                (None, eg)
             }
         };
 
@@ -788,6 +818,7 @@ impl DaemonEngine {
                 req: op_req.request,
                 sys_guard,
                 cdp_guard,
+                excel_guard,
             },
             Duration::from_secs(6),
         ) {

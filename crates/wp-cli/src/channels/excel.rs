@@ -69,7 +69,11 @@ pub fn classify_excel_com_error(context: &str, hr: HRESULT, excep_scode: Option<
 
 /// Dedicated single-thread COM `STA` worker hosting `Excel.Application` late-binding.
 pub struct ExcelStaClient {
-    tx: mpsc::Sender<(ExcelOp, mpsc::Sender<Result<ChannelResponse, WpError>>)>,
+    tx: mpsc::Sender<(
+        ExcelOp,
+        Option<String>,
+        mpsc::Sender<Result<ChannelResponse, WpError>>,
+    )>,
 }
 
 impl Default for ExcelStaClient {
@@ -80,7 +84,11 @@ impl Default for ExcelStaClient {
 
 impl ExcelStaClient {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel::<(ExcelOp, mpsc::Sender<Result<ChannelResponse, WpError>>)>();
+        let (tx, rx) = mpsc::channel::<(
+            ExcelOp,
+            Option<String>,
+            mpsc::Sender<Result<ChannelResponse, WpError>>,
+        )>();
         std::thread::Builder::new()
             .name("wp-excel-sta".into())
             .spawn(move || {
@@ -93,8 +101,8 @@ impl ExcelStaClient {
                         Some(StaComGuard)
                     }
                 };
-                while let Ok((op, reply_tx)) = rx.recv() {
-                    let res = execute_excel_on_sta(op);
+                while let Ok((op, excel_guard, reply_tx)) = rx.recv() {
+                    let res = execute_excel_on_sta(op, excel_guard);
                     let _ = reply_tx.send(res);
                 }
             })
@@ -103,9 +111,14 @@ impl ExcelStaClient {
         Self { tx }
     }
 
-    pub fn execute(&self, op: ExcelOp, timeout: Duration) -> Result<ChannelResponse, WpError> {
+    pub fn execute(
+        &self,
+        op: ExcelOp,
+        excel_guard: Option<String>,
+        timeout: Duration,
+    ) -> Result<ChannelResponse, WpError> {
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.tx.send((op, reply_tx)).map_err(|_| {
+        self.tx.send((op, excel_guard, reply_tx)).map_err(|_| {
             WpError::new(
                 ErrorCode::ExcelUnavailable,
                 "Excel STA thread channel closed",
@@ -579,10 +592,20 @@ unsafe fn query_excel_pid(app: &IDispatch) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
-fn workbook_matches(expected: &str, full_name: &str, name: &str) -> bool {
+fn workbook_matches(expected: &str, full_name: &str, name: &str, allow_basename: bool) -> bool {
     let exp = expected.trim();
     if exp.is_empty() {
         return true;
+    }
+    if !allow_basename {
+        if !wp_core::policy::PolicyEngine::is_explicit_full_workbook_path(exp) {
+            return false;
+        }
+        return !full_name.trim().is_empty()
+            && wp_core::journal::same_path(
+                std::path::Path::new(exp),
+                std::path::Path::new(full_name),
+            );
     }
     if exp.contains('\\') || exp.contains('/') || exp.contains(':') {
         return !full_name.trim().is_empty()
@@ -603,6 +626,8 @@ unsafe fn resolve_worksheet(
     app: &IDispatch,
     sheet: Option<&str>,
     expected_workbook: Option<&str>,
+    allow_basename: bool,
+    excel_guard: Option<&str>,
 ) -> Result<(IDispatch, String, String, bool), WpError> {
     let wb = disp_get_obj(app, "ActiveWorkbook", &[]).map_err(|e| {
         if e.code == ErrorCode::ExcelEditMode {
@@ -626,11 +651,35 @@ unsafe fn resolve_worksheet(
         .unwrap_or(false);
 
     if let Some(exp) = expected_workbook.map(str::trim).filter(|s| !s.is_empty()) {
-        if !workbook_matches(exp, &wb_full_path, &wb_name) {
+        if !allow_basename && !wp_core::policy::PolicyEngine::is_explicit_full_workbook_path(exp) {
+            return Err(WpError::new(
+                ErrorCode::InvalidRequest,
+                format!(
+                    "excel write requires an explicit absolute 'workbook' path (got '{exp}', refusing basename/relative match)"
+                ),
+            ));
+        }
+        if !workbook_matches(exp, &wb_full_path, &wb_name, allow_basename) {
             return Err(WpError::new(
                 ErrorCode::InvalidRequest,
                 format!(
                     "active workbook mismatch: expected '{exp}', got '{wb_full_path}' (name='{wb_name}')"
+                ),
+            ));
+        }
+    }
+
+    if let Some(guard_path) = excel_guard.map(str::trim).filter(|s| !s.is_empty()) {
+        let guard_ok = !wb_full_path.trim().is_empty()
+            && wp_core::journal::same_path(
+                std::path::Path::new(guard_path),
+                std::path::Path::new(&wb_full_path),
+            );
+        if !guard_ok {
+            return Err(WpError::new(
+                ErrorCode::InvalidRequest,
+                format!(
+                    "active workbook changed after policy verification (TOCTOU guard): expected canonical '{guard_path}', got '{wb_full_path}'"
                 ),
             ));
         }
@@ -656,7 +705,10 @@ unsafe fn resolve_worksheet(
     Ok((ws, wb_name, wb_full_path, wb_read_only))
 }
 
-fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
+fn execute_excel_on_sta(
+    op: ExcelOp,
+    excel_guard: Option<String>,
+) -> Result<ChannelResponse, WpError> {
     let t0 = Instant::now();
     let app = attach_active_excel()?;
 
@@ -712,7 +764,7 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                     ));
                 }
                 let (ws, wb_name, wb_full_path, _) =
-                    resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
+                    resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref(), true, None)?;
                 let sheet_name = variant_scalar_to_string(&disp_get_var(&ws, "Name")?);
                 let range_arg = VARIANT::from(BSTR::from(range.as_str()));
                 let rng = disp_get_obj(&ws, "Range", &[range_arg])?;
@@ -765,8 +817,13 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                         "excel write_cell requires a non-empty 'cell'",
                     ));
                 }
-                let (ws, wb_name, wb_full_path, wb_read_only) =
-                    resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
+                let (ws, wb_name, wb_full_path, wb_read_only) = resolve_worksheet(
+                    &app,
+                    sheet.as_deref(),
+                    workbook.as_deref(),
+                    false,
+                    excel_guard.as_deref(),
+                )?;
                 if wb_read_only {
                     return Err(WpError::new(
                         ErrorCode::InvalidRequest,
@@ -810,8 +867,13 @@ fn execute_excel_on_sta(op: ExcelOp) -> Result<ChannelResponse, WpError> {
                         "excel write_range requires a non-empty 'range'",
                     ));
                 }
-                let (ws, wb_name, wb_full_path, wb_read_only) =
-                    resolve_worksheet(&app, sheet.as_deref(), workbook.as_deref())?;
+                let (ws, wb_name, wb_full_path, wb_read_only) = resolve_worksheet(
+                    &app,
+                    sheet.as_deref(),
+                    workbook.as_deref(),
+                    false,
+                    excel_guard.as_deref(),
+                )?;
                 if wb_read_only {
                     return Err(WpError::new(
                         ErrorCode::InvalidRequest,
@@ -877,20 +939,55 @@ mod tests {
 
     #[test]
     fn workbook_matching_and_typed_scalar_conversion() {
+        // Read-only matching permits basename convenience.
         assert!(workbook_matches(
             "report.xlsx",
             r"C:\Temp\report.xlsx",
-            "report.xlsx"
+            "report.xlsx",
+            true
+        ));
+        // Write matching (allow_basename = false) rejects basenames, relative, drive-relative, and wrong dirs.
+        assert!(!workbook_matches(
+            "same.xlsx",
+            r"C:\dirA\same.xlsx",
+            "same.xlsx",
+            false
+        ));
+        assert!(!workbook_matches(
+            r".\same.xlsx",
+            r"C:\dirA\same.xlsx",
+            "same.xlsx",
+            false
+        ));
+        assert!(!workbook_matches(
+            r"dirA\same.xlsx",
+            r"C:\dirA\same.xlsx",
+            "same.xlsx",
+            false
+        ));
+        assert!(!workbook_matches(
+            "C:same.xlsx",
+            r"C:\dirA\same.xlsx",
+            "same.xlsx",
+            false
+        ));
+        assert!(!workbook_matches(
+            r"C:\dirA\same.xlsx",
+            r"C:\dirB\same.xlsx",
+            "same.xlsx",
+            false
         ));
         assert!(workbook_matches(
             r"C:\Temp\sub\..\REPORT.XLSX",
             r"C:\Temp\report.xlsx",
-            "report.xlsx"
+            "report.xlsx",
+            false
         ));
         assert!(!workbook_matches(
             "other.xlsx",
             r"C:\Temp\report.xlsx",
-            "report.xlsx"
+            "report.xlsx",
+            true
         ));
 
         assert_eq!(

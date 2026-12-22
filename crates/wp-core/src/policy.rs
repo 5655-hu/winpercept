@@ -548,35 +548,163 @@ impl PolicyEngine {
         lower
     }
 
+    /// Normalize a full CDP document URL (scheme+authority lowercased; path, query, and `#hash`
+    /// preserved verbatim; empty path normalized to `/`) so same-document `pushState` and hash
+    /// route transitions invalidate prior consent tokens.
+    pub fn normalize_cdp_url(url: &str) -> String {
+        let raw = url.trim();
+        if let Some((scheme_raw, rest)) = raw.split_once("://") {
+            let scheme = scheme_raw.to_ascii_lowercase();
+            if scheme == "file" {
+                return format!("file://{rest}");
+            }
+            let authority_end = rest
+                .find(|c| matches!(c, '/' | '?' | '#'))
+                .unwrap_or(rest.len());
+            let authority = rest[..authority_end].trim().to_ascii_lowercase();
+            let tail = &rest[authority_end..];
+            let norm_tail = if tail.is_empty() || tail.starts_with('?') || tail.starts_with('#') {
+                format!("/{tail}")
+            } else {
+                tail.to_string()
+            };
+            return format!("{scheme}://{authority}{norm_tail}");
+        }
+        raw.to_string()
+    }
+
+    /// Return true iff `loader_id` is present and not the legacy sentinel `"none"`.
+    pub fn is_valid_cdp_loader_id(loader_id: &str) -> bool {
+        let t = loader_id.trim();
+        !t.is_empty() && !t.eq_ignore_ascii_case("none")
+    }
+
+    /// Return true iff `raw` is an explicit absolute Windows drive (`X:\...`) or UNC
+    /// (`\\server\share\...`) workbook path (rejecting bare basenames, relative paths,
+    /// drive-relative paths, device prefixes, and NTFS alternate data streams).
+    pub fn is_explicit_full_workbook_path(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let norm = trimmed.replace('/', "\\");
+        if norm.starts_with(r"\\.\") {
+            return false;
+        }
+        let stripped = if let Some(rest) = norm.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = norm.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            norm
+        };
+        let bytes = stripped.as_bytes();
+        if bytes.len() >= 4
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            let rest = &stripped[3..];
+            return !rest.trim_matches('\\').is_empty() && !rest.contains(':');
+        }
+        if let Some(unc_rest) = stripped.strip_prefix(r"\\") {
+            if unc_rest.contains(':') {
+                return false;
+            }
+            let segs: Vec<&str> = unc_rest.split('\\').filter(|s| !s.is_empty()).collect();
+            return segs.len() >= 3;
+        }
+        false
+    }
+
+    /// Canonicalize an Excel workbook path for deterministic consent-scope hashing and
+    /// TOCTOU comparison across `policy.rs` and `excel.rs` (resolving symlinks/junctions,
+    /// `..`, 8.3 short names, `\\?\` prefixes, slash style, and casing).
+    pub fn canonicalize_excel_workbook_path(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        #[cfg(windows)]
+        {
+            crate::journal::canonicalize_path_for_compare(Path::new(trimmed))
+                .to_string_lossy()
+                .replace('/', "\\")
+                .to_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            let norm = trimmed.replace('/', "\\");
+            let mut stripped = if let Some(rest) = norm.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{rest}")
+            } else if let Some(rest) = norm.strip_prefix(r"\\?\") {
+                rest.to_string()
+            } else {
+                norm
+            };
+            let (prefix, rest) = if stripped.len() >= 3
+                && stripped.as_bytes()[0].is_ascii_alphabetic()
+                && stripped.as_bytes()[1] == b':'
+                && stripped.as_bytes()[2] == b'\\'
+            {
+                let p = stripped[..3].to_string();
+                (p, stripped.split_off(3))
+            } else if let Some(r) = stripped.strip_prefix(r"\\") {
+                (r"\\".to_string(), r.to_string())
+            } else {
+                (String::new(), stripped)
+            };
+            let mut parts: Vec<&str> = Vec::new();
+            for seg in rest.split('\\') {
+                if seg.is_empty() || seg == "." {
+                    continue;
+                }
+                if seg == ".." {
+                    parts.pop();
+                    continue;
+                }
+                parts.push(seg);
+            }
+            format!("{prefix}{}", parts.join("\\")).to_lowercase()
+        }
+    }
+
     /// Return true if `target_id` is a mutable dynamic alias (`first` / `active`).
     pub fn is_cdp_target_alias(target_id: &str) -> bool {
         let t = target_id.trim();
         t.eq_ignore_ascii_case("first") || t.eq_ignore_ascii_case("active")
     }
 
-    /// Compute the exact origin- and navigation-bound consent scope for mutating CDP ops (`WP-047`).
+    /// Compute the exact origin-, navigation-, URL-, and DOM-fingerprint-bound consent scope
+    /// for mutating CDP ops (`WP-047`). Returns `None` if `loader_id`, `origin`, `url`, or
+    /// `dom_fingerprint` is missing or invalid (fail-closed).
     pub fn expected_cdp_bound_consent_scope(
         req: &ChannelRequest,
         origin: &str,
         loader_id: &str,
+        url: &str,
+        dom_fingerprint: &str,
     ) -> Option<String> {
+        if !Self::is_valid_cdp_loader_id(loader_id) {
+            return None;
+        }
         let norm_origin = Self::normalize_cdp_origin(origin);
+        let norm_url = Self::normalize_cdp_url(url);
+        let fp_trimmed = dom_fingerprint.trim();
+        if norm_origin.is_empty() || norm_url.is_empty() || fp_trimmed.is_empty() {
+            return None;
+        }
         let origin_hash = sha256_hex(norm_origin.as_bytes());
-        let nav = {
-            let trimmed = loader_id.trim();
-            if trimmed.is_empty() {
-                "none"
-            } else {
-                trimmed
-            }
-        };
+        let nav = loader_id.trim();
+        let url_hash = sha256_hex(norm_url.as_bytes());
+        let dom_hash = sha256_hex(fp_trimmed.as_bytes());
         match req {
             ChannelRequest::Cdp(CdpOp::ClickSelector {
                 port,
                 target_id,
                 selector,
             }) => Some(format!(
-                "channel:cdp:click_selector:{}:{target_id}:origin={origin_hash}:nav={nav}:{selector}",
+                "channel:cdp:click_selector:{}:{target_id}:origin={origin_hash}:nav={nav}:url={url_hash}:dom={dom_hash}:{selector}",
                 port.unwrap_or(9222)
             )),
             ChannelRequest::Cdp(CdpOp::SetValueSelector {
@@ -585,7 +713,7 @@ impl PolicyEngine {
                 selector,
                 value,
             }) => Some(format!(
-                "channel:cdp:set_value_selector:{}:{target_id}:origin={origin_hash}:nav={nav}:{selector}:{}",
+                "channel:cdp:set_value_selector:{}:{target_id}:origin={origin_hash}:nav={nav}:url={url_hash}:dom={dom_hash}:{selector}:{}",
                 port.unwrap_or(9222),
                 sha256_hex(value.as_bytes())
             )),
@@ -593,13 +721,17 @@ impl PolicyEngine {
         }
     }
 
-    /// Evaluate a mutating CDP operation against live `(origin, loader_id)` page context (`WP-047`).
+    /// Evaluate a mutating CDP operation against live `(origin, loader_id, url, dom_fingerprint)`
+    /// page context (`WP-047`). Fails closed when `loader_id`, `origin`, `url`, or
+    /// `dom_fingerprint` is missing or `"none"`.
     pub fn evaluate_cdp_mutation_with_context(
         &self,
         req: &ChannelRequest,
         consent_token: Option<&str>,
         origin: &str,
         loader_id: &str,
+        url: &str,
+        dom_fingerprint: &str,
     ) -> PolicyDecision {
         match self.profile {
             PolicyProfile::Readonly => {
@@ -627,25 +759,45 @@ impl PolicyEngine {
             }
         }
 
+        if !Self::is_valid_cdp_loader_id(loader_id) {
+            return PolicyDecision::Deny(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP mutating op requires a valid non-empty frame loaderId from Page.getFrameTree; refusing unverified mutation",
+            ));
+        }
+
+        let norm_origin = Self::normalize_cdp_origin(origin);
+        let norm_url = Self::normalize_cdp_url(url);
+        let fp_trimmed = dom_fingerprint.trim();
+        if norm_origin.is_empty() || norm_url.is_empty() || fp_trimmed.is_empty() {
+            return PolicyDecision::Deny(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP mutating op requires valid origin, full URL, and target DOM fingerprint; refusing unverified mutation",
+            ));
+        }
+
         if !self.channels.require_consent_on_mutating {
             return PolicyDecision::Allow;
         }
-        let Some(expected_scope) = Self::expected_cdp_bound_consent_scope(req, origin, loader_id)
+        let Some(expected_scope) =
+            Self::expected_cdp_bound_consent_scope(req, origin, loader_id, url, dom_fingerprint)
         else {
-            return self.evaluate_channel_op(req, consent_token);
+            return PolicyDecision::Deny(WpError::new(
+                ErrorCode::ConsentRequired,
+                "CDP mutating op page context could not be bound to consent scope; refusing unverified mutation",
+            ));
         };
         if consent_token == Some(expected_scope.as_str()) {
             PolicyDecision::Allow
         } else {
-            let norm_origin = Self::normalize_cdp_origin(origin);
-            let nav = if loader_id.trim().is_empty() {
-                "none"
-            } else {
-                loader_id.trim()
-            };
+            let nav = loader_id.trim();
+            let url_short = &sha256_hex(norm_url.as_bytes())[..12];
+            let dom_short = &sha256_hex(fp_trimmed.as_bytes())[..12];
             let base_reason = channel_consent_reason(req);
             PolicyDecision::RequireConsent {
-                reason: format!("{base_reason} (origin='{norm_origin}', nav='{nav}')"),
+                reason: format!(
+                    "{base_reason} (origin='{norm_origin}', nav='{nav}', url_sha='{url_short}', dom_sha='{dom_short}')"
+                ),
                 expected_scope,
             }
         }
@@ -708,15 +860,14 @@ impl PolicyEngine {
                                 ExcelOp::WriteCell { workbook, .. }
                                 | ExcelOp::WriteRange { workbook, .. },
                             ) => {
-                                if workbook
+                                let valid = workbook
                                     .as_deref()
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                    .is_none()
-                                {
+                                    .map(PolicyEngine::is_explicit_full_workbook_path)
+                                    .unwrap_or(false);
+                                if !valid {
                                     return PolicyDecision::Deny(WpError::new(
                                         ErrorCode::InvalidRequest,
-                                        "excel write requires an explicit non-empty 'workbook' path under 'standard' profile to prevent active-workbook TOCTOU; call excel status first",
+                                        "excel write requires an explicit absolute 'workbook' path (drive or UNC path, not a basename or relative path) under 'standard' profile; call excel status first",
                                     ));
                                 }
                             }
@@ -876,7 +1027,7 @@ fn excel_workbook_scope_segment(workbook: Option<&str>) -> String {
     let Some(raw) = workbook.map(str::trim).filter(|s| !s.is_empty()) else {
         return String::new();
     };
-    let norm = raw.replace('/', "\\").to_ascii_lowercase();
+    let norm = PolicyEngine::canonicalize_excel_workbook_path(raw);
     format!(":wb={}", sha256_hex(norm.as_bytes()))
 }
 
