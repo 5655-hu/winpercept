@@ -14,3 +14,5 @@ __pycache__/
 *.pyc
 .pytest_cache/
 eval/failures/
+demo/artifacts/screenshots/
+*.mp4
