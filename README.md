@@ -10,7 +10,7 @@ Structured-first UIA3/Win32 observation with zero screenshots by default, hard b
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#quick-start)
-[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0)
+[![Release: v2.0.1](https://img.shields.io/badge/Release-v2.0.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.1)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -78,13 +78,13 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
-- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (`v2.0.0`: **158/158 passed** — `91` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` unit + `55` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
+- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (`v2.0.1`: **161/161 passed** — `94` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` unit + `55` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
 - **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (`v2.0.0`: **12/12 passed** in `0.767s`, `0` external dependencies, incl. `winpercept.planner`).
 - **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed**:
   - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
   - **Human Takeover**: `0.0002 ms` measured freeze latency (`hotkey_ctrl_alt_pause`), `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
-- **MCP Contract**: `8` tools, `4,526 B` total schema in `v2.0.0` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
+- **MCP Contract**: `8` tools, `4,330 B` total schema in `v2.0.1` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
 - **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **`22/23` passed** in `v2.0.0-beta.1` (`S2 8/8`, `S3 5/6` w/ `1` optional Edge `:9222` `skipped_unavailable`, `S4 9/9`), **`0` failed**, **`0` PII leaks**.
 - **`v2.0.0` Live P0/P1 Integration Probes**:
   - **P0**: `WP-049` & cross-site `OOPIF` (`12/12` PASS), `ConsentBroker` native dialog (`7/7` PASS, `native_popup`, `eng.lock()` blocks concurrent RPCs while open), sandbox bridge (`9/9` PASS; `WindowsSandbox.exe` absent locally), relative visual click (`6/6` PASS), MV3 `browser_ext` recheck (`6/6` + `10/10` PASS), `edge://extensions` shadow-DOM G1 (`G1_EDGE_PASS`).
@@ -150,13 +150,13 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHA
 
 ### Install & Verify (GitHub Releases & In-Repo Packaging)
 
-Download `winpercept-v2.0.0-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v2.0.0`)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0) and verify against `SHA256SUMS.txt` on the release page, or run the in-repo launcher from a local checkout:
+Download `winpercept-v2.0.1-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v2.0.1`)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.1) and verify against `SHA256SUMS.txt` on the release page, or run the in-repo launcher from a local checkout:
 
 ```powershell
-# 1. Recommended: Download v2.0.0 from GitHub Releases and verify SHA-256 against SHA256SUMS.txt
-#    https://github.com/5655-hu/winpercept/releases/tag/v2.0.0
+# 1. Recommended: Download v2.0.1 from GitHub Releases and verify SHA-256 against SHA256SUMS.txt
+#    https://github.com/5655-hu/winpercept/releases/tag/v2.0.1
 Get-FileHash .\winpercept.exe -Algorithm SHA256
-Get-FileHash .\winpercept-v2.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-FileHash .\winpercept-v2.0.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
 # Previous stable release (v1.1.1):
 # https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
@@ -253,7 +253,7 @@ winpercept/
 │   ├── wp-core/               # Pure-Rust core logic & 55 deterministic contract tests
 │   └── wp-cli/                # Single binary: daemon, --worker-mode, channels, WGC/OCR/SoM, MCP & CLI
 ├── sdks/
-│   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK + planner (2.0.0)
+│   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK + planner (2.0.1)
 ├── extensions/
 │   └── winpercept-bridge/     # Opt-in MV3 WebExtension Native Messaging bridge (Edge/Chrome)
 ├── packaging/

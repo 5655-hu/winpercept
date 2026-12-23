@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#快速开始)
-[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0)
+[![Release: v2.0.1](https://img.shields.io/badge/Release-v2.0.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.1)
 
 [English](./README.md) | **简体中文**
 
@@ -78,13 +78,13 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（`v2.0.0`：**158/158 通过**，`91` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` 单元测试 + `55` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（`v2.0.1`：**161/161 通过**，`94` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` 单元测试 + `55` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
 - **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（`v2.0.0`：**12/12 通过**，`0.767s`，零外部依赖，含 `winpercept.planner`）。
 - **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**：
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
   - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
   - **硬件接管与防卡键**：实测冻结延迟 `0.0002 ms`（`hotkey_ctrl_alt_pause`），`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入事件（`hDevice == 0`）。
-- **MCP 工具契约**：`8` 个工具，`v2.0.0` Schema 总计 `4,526 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
+- **MCP 工具契约**：`8` 个工具，`v2.0.1` Schema 总计 `4,330 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
 - **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：`v2.0.0-beta.1` 实测 **`22/23` 通过**（`S2 8/8`、`S3 5/6` 含 `1` 项可选 Edge `:9222` 跳过、`S4 9/9`），**`0` 失败**，**`0` 隐私泄露**。
 - **`v2.0.0` 实机 P0/P1 联调探针**：
   - **P0**：`WP-049` 与跨域 `OOPIF`（`12/12` 通过）、`ConsentBroker` 原生弹窗（`7/7` 通过，`native_popup`，弹窗打开期间 `eng.lock()` 阻塞并发 RPC）、Sandbox 桥接（`9/9` 通过；本地未安装 `WindowsSandbox.exe`）、相对视觉点击（`6/6` 通过）、MV3 `browser_ext` 复检（`6/6` + `10/10` 通过）、`edge://extensions` 影子 DOM G1（`G1_EDGE_PASS`）。
@@ -150,13 +150,13 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 ### 安装与校验（GitHub Releases 与仓库内分发包定义）
 
-推荐直接从 [GitHub Releases（`v2.0.0`）](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0) 下载预编译产物并对照页面附带的 `SHA256SUMS.txt` 校验，或在本地克隆后使用仓库内已校验的打包启动器：
+推荐直接从 [GitHub Releases（`v2.0.1`）](https://github.com/5655-hu/winpercept/releases/tag/v2.0.1) 下载预编译产物并对照页面附带的 `SHA256SUMS.txt` 校验，或在本地克隆后使用仓库内已校验的打包启动器：
 
 ```powershell
-# 1. 推荐方式：从 GitHub Releases v2.0.0 下载并对照 SHA256SUMS.txt 校验
-#    https://github.com/5655-hu/winpercept/releases/tag/v2.0.0
+# 1. 推荐方式：从 GitHub Releases v2.0.1 下载并对照 SHA256SUMS.txt 校验
+#    https://github.com/5655-hu/winpercept/releases/tag/v2.0.1
 Get-FileHash .\winpercept.exe -Algorithm SHA256
-Get-FileHash .\winpercept-v2.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-FileHash .\winpercept-v2.0.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
 # 上一个稳定版（v1.1.1）：
 # https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
@@ -252,7 +252,7 @@ winpercept/
 │   ├── wp-core/               # 纯 Rust 核心逻辑与 55 个确定性契约测试
 │   └── wp-cli/                # 单二进制：守护进程、--worker-mode、多通道、WGC/OCR/SoM、MCP 与 CLI
 ├── sdks/
-│   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK + planner（2.0.0）
+│   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK + planner（2.0.1）
 ├── extensions/
 │   └── winpercept-bridge/     # 按需开启的 MV3 浏览器扩展原生消息桥接（Edge/Chrome）
 ├── packaging/

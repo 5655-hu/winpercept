@@ -5,13 +5,19 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-23
+
 ### Added & Changed
-- **Packaging Updated to `v2.0.0` (`packaging/npm/`, `packaging/winget/`, `packaging/release/SHA256SUMS.v2.0.0.txt`)**:
+- **Packaging Updated to `v2.0.0` (`packaging/npm/`, `packaging/winget/`, `packaging/release/SHA256SUMS.v2.0.0.txt`, `1104949`)**:
   - Updated `packaging/npm/` (`package.json`, `bin/winpercept.js`, `validate_npm.mjs`, `README.md`), `packaging/winget/` (`WinPercept.WinPercept*.yaml`, `validate_winget.py`), and `SHA256SUMS.v2.0.0.txt` to published GitHub Release `v2.0.0` (`44fc487ed6327b89ec71734b3e7e818590784fe39204f05bf8acf3aa221c7f15`). Both `validate_npm.mjs` and `validate_winget.py` PASS.
-- **Non-Blocking `native_popup` Consent Prompting (`crates/wp-cli/src/daemon/mod.rs`, `ipc.rs`)**:
+- **Non-Blocking `native_popup` Consent Prompting (`crates/wp-cli/src/daemon/mod.rs`, `ipc.rs`, `1104949`)**:
   - Decoupled `consent_ui::prompt_native_consent` from `eng.lock()` using deferred consent state plus a dedicated `consent_ui_lock` so read-only RPCs stay responsive while the dialog waits (`desktop-list` `46.66ms`, `session-control status` `38.12ms` in live probe `8/8` PASS; `Batch` stays inline to avoid re-running succeeded steps).
-- **Standalone Pointer & Wheel Verbs (`wp-core`, `wp-cli`, `sdks/python/`)**:
-  - Added `ActionKind::RightClick`, `ActionKind::MiddleClick`, and `ActionKind::Scroll { dx, dy }` (bounded `-2400..=2400` Win32 wheel units, `120` = 1 notch, requiring non-zero delta and `allow_pointer_fallback` / `force_pointer`) across `protocol.rs`, `policy.rs`, `win/mod.rs`, `win/visual.rs`, `hud.rs`, `mcp/mod.rs` (schema `< 5200 B` verified), `main.rs` (`--dx`/`--dy`), and `sdks/python/winpercept/{types,client}.py` (`161/161` Rust tests, `12/12` SDK tests, live probe `4/4` PASS receiving `right_click`, `middle_click`, `scroll:-120`).
+- **Standalone Pointer & Wheel Verbs (`wp-core`, `wp-cli`, `sdks/python/`, `1104949`)**:
+  - Added `ActionKind::RightClick`, `ActionKind::MiddleClick`, and `ActionKind::Scroll { dx, dy }` (bounded `-2400..=2400` Win32 wheel units, `120` = 1 notch, requiring non-zero delta and `allow_pointer_fallback` / `force_pointer`) across `protocol.rs`, `policy.rs`, `win/mod.rs`, `win/visual.rs`, `hud.rs`, `mcp/mod.rs` (schema `4,330 B < 5,200 B` verified), `main.rs` (`--dx`/`--dy`), and `sdks/python/winpercept/{types,client}.py` (`161/161` Rust tests, `12/12` SDK tests, live probe `4/4` PASS receiving `right_click`, `middle_click`, `scroll:-120`).
+- **Fixed `S1` Burst Diff CI Race (`eval/runner.py`, `config/budget.default.toml`, `577b0bd`)**:
+  - Changed `wait_for_and_diff_burst_auto_reset` to wait for `"Burst 34"` (the last of 35 burst buttons instead of `"Burst 0"`), retry once if `timed_out=True`, and bumped `wait_for` timeout to `4000ms`. Raised `observe.timeout_ms` in `config/budget.default.toml` from `500` to `650` (matching `G1_TIMEOUT_MS`). Verified `S1 15/15` locally (`raw_nodes=59`, `timed_out=False`, `ratio=0.7119`) and `Windows CI` `51273425295` green on both jobs.
+- **Patch Release Bump (`2.0.1`)**:
+  - Bumped workspace (`wp-core`, `wp-cli`) and Python SDK (`sdks/python/`) from `2.0.0` to `2.0.1`.
 
 ## [2.0.0] - 2026-12-23
 

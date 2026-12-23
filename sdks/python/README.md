@@ -1,4 +1,4 @@
-# WinPercept Python SDK (`v2.0.0` / `2.0.0`)
+# WinPercept Python SDK (`v2.0.1` / `2.0.1`)
 
 Thin, zero-dependency async Python 3.12 client for the `WinPercept` Windows AI perception runtime (`wp-daemon`) over DACL-locked Win32 Named Pipes.
 
@@ -6,7 +6,7 @@ Thin, zero-dependency async Python 3.12 client for the `WinPercept` Windows AI p
 
 - **Zero external runtime dependencies**: Pure Python 3.12 standard library (`asyncio`, `ctypes`, `json`, `os`, `subprocess`, `dataclasses`).
 - **Apache-2.0 licensed**: Matches the `wp-core` and `wp-cli` workspace.
-- **Full `v2.0.0` Named-Pipe protocol compatibility**:
+- **Full `v2.0.1` Named-Pipe protocol compatibility**:
   - UIA observation & control (`desktop_list`, `observe` with `a11y_backend`, `query`, `act`, `batch`, `wait_for`, `session_control`)
   - Model-agnostic recovery planner (`winpercept.planner`: `AutonomousRunner`, `RecoveryPolicy`, `ConsentChallenge`, `StepContext`, `StepOutcome`, `StepTelemetry`, `LoopRunReport`)
   - Backward-compatible `SessionStatus` parsing (`consent_mode`, `active_session_rules`, `takeover_episode_count`, `worker_exhausted`, `flight_recorder_enabled`, `flight_events_count`, `hud_enabled`, `journal_path`)
@@ -58,7 +58,7 @@ if __name__ == "__main__":
 
 ## Running Tests
 
-Verified `12/12` tests passing (`0.767s`) against `winpercept.exe` (`d88bf7f` / `v2.0.0`):
+Verified `12/12` tests passing (`0.763s`) against `winpercept.exe` (`v2.0.1`):
 
 ```powershell
 uv run python -m unittest discover -s sdks/python/tests -v
