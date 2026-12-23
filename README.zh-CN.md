@@ -43,6 +43,39 @@
   <sub><em>左：5 点命中测试拦截同窗浮层遮挡误点；右：物理键鼠 <code>Raw Input</code>（<code>hDevice != 0</code>）在 &lt; 1 ms 内冻结执行流。</em></sub>
 </div>
 
+### 接入你的 MCP 客户端（直接复制粘贴）
+
+先从 [GitHub Releases（`v2.0.1`）](https://github.com/5655-hu/winpercept/releases/latest) 下载 `winpercept.exe`（对照 `SHA256SUMS.txt` 校验 `SHA-256`），把下面示例里的 `C:\\path\\to\\winpercept.exe` 改成你的实际路径：
+
+**Claude Desktop**（`%APPDATA%\Claude\claude_desktop_config.json`）与 **Cursor**（`%USERPROFILE%\.cursor\mcp.json`）：
+
+```json
+{
+  "mcpServers": {
+    "winpercept": {
+      "command": "C:\\path\\to\\winpercept.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**VS Code**（`.vscode/mcp.json`）：
+
+```json
+{
+  "servers": {
+    "winpercept": {
+      "type": "stdio",
+      "command": "C:\\path\\to\\winpercept.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+> 提示：如果想关闭屏幕状态角标（HUD），在 `"winpercept"` 里加上 `"env": { "WINPERCEPT_HUD": "0" }` 即可。
+
 ---
 
 ## 总体架构

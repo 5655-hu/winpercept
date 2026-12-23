@@ -43,6 +43,39 @@ Most desktop agents rely on full-screen screenshots on every turn or thin Python
   <sub><em>Left: 5-point hit-test blocks same-window overlay misclicks. Right: physical Raw Input (<code>hDevice != 0</code>) freezes automation in &lt; 1 ms.</em></sub>
 </div>
 
+### Plug Into Your MCP Client (Copy & Paste)
+
+Download `winpercept.exe` from [GitHub Releases (`v2.0.1`)](https://github.com/5655-hu/winpercept/releases/latest) (verify `SHA-256` against `SHA256SUMS.txt`), replace `C:\\path\\to\\winpercept.exe`, and paste into your client config:
+
+**Claude Desktop** (`%APPDATA%\Claude\claude_desktop_config.json`) & **Cursor** (`%USERPROFILE%\.cursor\mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "winpercept": {
+      "command": "C:\\path\\to\\winpercept.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**VS Code** (`.vscode/mcp.json`):
+
+```json
+{
+  "servers": {
+    "winpercept": {
+      "type": "stdio",
+      "command": "C:\\path\\to\\winpercept.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+> Tip: Add `"env": { "WINPERCEPT_HUD": "0" }` inside the `"winpercept"` object to disable the on-screen status HUD.
+
 ---
 
 ## Architecture
