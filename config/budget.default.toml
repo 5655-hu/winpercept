@@ -5,7 +5,7 @@ max_bytes = 4096
 max_nodes = 40
 max_visited = 2500
 max_depth = 16
-timeout_ms = 650
+timeout_ms = 1200
 quality_threshold = 0.25
 enable_msaa_fallback = true
 

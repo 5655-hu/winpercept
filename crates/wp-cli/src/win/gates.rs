@@ -34,11 +34,11 @@ use wp_core::evidence::Evidence;
 use wp_core::identity::{fingerprint_score, is_destructive_label, ElementFingerprint};
 use wp_core::protocol::{ActionKind, Rect};
 
-/// G1 traversal ceilings kept >= `BudgetConfig::default()` (`16` / `2500` / `500ms`) so
+/// G1 traversal ceilings kept >= `BudgetConfig::default()` (`16` / `2500` / `1200ms`) so
 /// deep shadow-DOM controls seen by `observe` (e.g. `edge://extensions`) do not fail G1.
 const G1_MAX_DEPTH: usize = 16;
 const G1_MAX_CANDIDATES: usize = 2500;
-const G1_TIMEOUT_MS: u64 = 650;
+const G1_TIMEOUT_MS: u64 = 1200;
 
 /// Resolve the lowercase executable basename (e.g. `"notepad.exe"`) for `pid`.
 /// Returns `""` on failure (e.g., `pid == 0` or `ERROR_ACCESS_DENIED` on elevated/PPL targets).

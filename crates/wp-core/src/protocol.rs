@@ -68,7 +68,7 @@ impl Default for BudgetConfig {
             max_nodes: 40,
             max_visited: 2500,
             max_depth: 16,
-            timeout_ms: 500,
+            timeout_ms: 1200,
             quality_threshold: 0.25,
         }
     }

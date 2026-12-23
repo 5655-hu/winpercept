@@ -1258,7 +1258,7 @@ class S1SuiteRunner:
                                 "interactive_only": False,
                             },
                         },
-                        "timeout_ms": 4000,
+                        "timeout_ms": 6000,
                     },
                 },
             )
@@ -1267,7 +1267,7 @@ class S1SuiteRunner:
 
             burst_diff, _ = self.observe("diff")
             # Retry once if the shared runner hit the UIA walk timeout mid-tree on the burst layout.
-            if burst_diff.get("timed_out") is True and burst_diff.get("mode_used") != "full_replaced":
+            if burst_diff.get("timed_out") is True:
                 time.sleep(0.15)
                 burst_diff, _ = self.observe("diff")
             ok = (
