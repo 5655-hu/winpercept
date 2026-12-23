@@ -1,0 +1,3 @@
+#!/bin/sh
+set -e
+exec python packaging/release/check_privacy.py --staged

@@ -16,3 +16,6 @@ __pycache__/
 eval/failures/
 demo/artifacts/screenshots/
 *.mp4
+*.webm
+*.mov
+demo/artifacts/winpercept_*.gif

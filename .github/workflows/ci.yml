@@ -49,6 +49,9 @@ jobs:
       - name: Audit Cargo.lock licenses (V3)
         run: python packaging/release/audit_licenses.py
 
+      - name: Audit repository privacy & hardcoded paths
+        run: python packaging/release/check_privacy.py
+
       - name: Validate npm launcher wrapper
         run: node packaging/npm/validate_npm.mjs
 
