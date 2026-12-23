@@ -200,11 +200,19 @@ pub struct WindowActionRequest {
 pub enum ActionKind {
     Click,
     DoubleClick,
+    RightClick,
+    MiddleClick,
     Focus,
     SetValue {
         text: String,
     },
     Toggle,
+    Scroll {
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+    },
     TypeText {
         text: String,
         #[serde(default)]

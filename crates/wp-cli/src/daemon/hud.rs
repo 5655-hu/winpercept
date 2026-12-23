@@ -176,8 +176,11 @@ pub(crate) fn hud_op_tag(req: &DaemonRequest) -> Option<&'static str> {
         DaemonRequest::Act(act_req) => Some(match act_req.action {
             ActionKind::Click => "act:click",
             ActionKind::DoubleClick => "act:double_click",
+            ActionKind::RightClick => "act:right_click",
+            ActionKind::MiddleClick => "act:middle_click",
             ActionKind::Focus => "act:focus",
             ActionKind::Toggle => "act:toggle",
+            ActionKind::Scroll { .. } => "act:scroll",
             ActionKind::SetValue { .. } => "act:set_value",
             ActionKind::TypeText { .. } => "act:type_text",
             ActionKind::Hotkey { .. } => "act:hotkey",

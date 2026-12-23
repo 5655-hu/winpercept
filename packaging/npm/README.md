@@ -1,6 +1,6 @@
 # winpercept (npm / npx launcher)
 
-Zero-dependency Windows x64 launcher for the **WinPercept v1.1.1** AI perception runtime (`Apache-2.0`).
+Zero-dependency Windows x64 launcher for the **WinPercept v2.0.0** AI perception runtime (`Apache-2.0`).
 
 ## Status
 
@@ -21,14 +21,14 @@ node ./packaging/npm/bin/winpercept.js mcp
 
 1. `WINPERCEPT_BIN` environment variable (explicit binary override)
 2. Local workspace build (`target/release/winpercept.exe`) when running inside a source checkout
-3. Cached release binary at `%LOCALAPPDATA%\WinPercept\bin\1.1.1\winpercept.exe`
+3. Cached release binary at `%LOCALAPPDATA%\WinPercept\bin\2.0.0\winpercept.exe`
 
-On a cache miss, the launcher downloads `winpercept-v1.1.1-x86_64-pc-windows-msvc.zip` from GitHub Releases, verifies the archive `SHA-256` **before extraction** (fail-closed on mismatch), and extracts `winpercept.exe` and `config/*.toml` into `%LOCALAPPDATA%\WinPercept\bin\1.1.1\`.
+On a cache miss, the launcher downloads `winpercept-v2.0.0-x86_64-pc-windows-msvc.zip` from GitHub Releases, verifies the archive `SHA-256` **before extraction** (fail-closed on mismatch), and extracts `winpercept.exe` and `config/*.toml` into `%LOCALAPPDATA%\WinPercept\bin\2.0.0\`.
 
 ## SHA-256 Verification
 
-- Release zip (`winpercept-v1.1.1-x86_64-pc-windows-msvc.zip`):
-  `de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec`
+- Release zip (`winpercept-v2.0.0-x86_64-pc-windows-msvc.zip`):
+  `44fc487ed6327b89ec71734b3e7e818590784fe39204f05bf8acf3aa221c7f15`
 
 Run the offline launcher self-check:
 

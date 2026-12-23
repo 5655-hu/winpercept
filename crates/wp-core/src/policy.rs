@@ -203,8 +203,11 @@ impl PolicyEngine {
         match action {
             ActionKind::Click => "click",
             ActionKind::DoubleClick => "double_click",
+            ActionKind::RightClick => "right_click",
+            ActionKind::MiddleClick => "middle_click",
             ActionKind::Focus => "focus",
             ActionKind::Toggle => "toggle",
+            ActionKind::Scroll { .. } => "scroll",
             ActionKind::SetValue { .. } => "set_value",
             ActionKind::TypeText { .. } => "type_text",
             ActionKind::Hotkey { .. } => "hotkey",
@@ -324,6 +327,21 @@ impl PolicyEngine {
                     return PolicyDecision::Deny(WpError::new(
                         ErrorCode::InvalidRequest,
                         format!("drag requires 2..=256 points (got {})", points.len()),
+                    ));
+                }
+                false
+            }
+            ActionKind::Scroll { dx, dy } => {
+                if *dx == 0 && *dy == 0 {
+                    return PolicyDecision::Deny(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        "scroll requires non-zero dx or dy (120 units = 1 wheel notch)",
+                    ));
+                }
+                if dx.abs() > 2400 || dy.abs() > 2400 {
+                    return PolicyDecision::Deny(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("scroll delta out of bounds (-2400..=2400): dx={dx}, dy={dy}"),
                     ));
                 }
                 false

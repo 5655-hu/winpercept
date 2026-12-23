@@ -100,6 +100,96 @@ pub(crate) unsafe fn create_dacl_pipe(pipe_name: &str) -> Result<HANDLE, WpError
     Ok(handle)
 }
 
+fn dispatch_engine_request(
+    eng: &Mutex<DaemonEngine>,
+    sc: &Mutex<StatusSnapshot>,
+    sd: &AtomicBool,
+    consent_ui_lock: &Mutex<()>,
+    req: DaemonRequest,
+) -> (DaemonResponse, bool) {
+    let can_defer = !matches!(req, DaemonRequest::Batch(_));
+    let (resp, pending, wake) = {
+        let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
+        let resp = if can_defer {
+            guard.handle_with_consent_defer(req.clone())
+        } else {
+            guard.handle(req.clone())
+        };
+        let pending = guard.take_pending_native_consent();
+        if let Ok(mut cache) = sc.lock() {
+            *cache = guard.status_snapshot();
+        }
+        let wake = guard.should_shutdown();
+        if wake {
+            sd.store(true, Ordering::Release);
+        }
+        (resp, pending, wake)
+    };
+
+    let Some(pending) = pending else {
+        return (resp, wake);
+    };
+
+    // Prompt outside `eng.lock()` so read-only RPCs (`desktop_list`, `observe`, `query`, etc.)
+    // stay responsive while the native Win32 confirmation dialog waits for human input.
+    let choice_res = {
+        let _ui_guard = consent_ui_lock.lock().unwrap_or_else(|e| e.into_inner());
+        super::consent_ui::prompt_native_consent(pending.prompt, pending.takeover)
+    };
+
+    let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
+    match choice_res {
+        Ok(super::consent_ui::ConsentPromptDecision::ApproveOnce) => {
+            match super::consent_ui::generate_random_bytes_32() {
+                Ok(rand) => guard.grant_native_consent_once(&pending.expected_scope, rand),
+                Err(e) => guard.set_native_consent_denied(pending.expected_scope, e),
+            }
+        }
+        Ok(super::consent_ui::ConsentPromptDecision::ApproveSessionRule) => {
+            if let Some(ref prefix) = pending.allow_session_rule {
+                guard.grant_native_consent_session_rule(prefix);
+            } else {
+                match super::consent_ui::generate_random_bytes_32() {
+                    Ok(rand) => guard.grant_native_consent_once(&pending.expected_scope, rand),
+                    Err(e) => guard.set_native_consent_denied(pending.expected_scope, e),
+                }
+            }
+        }
+        Ok(super::consent_ui::ConsentPromptDecision::RejectedInjectedClick) => {
+            guard.set_native_consent_denied(
+                pending.expected_scope,
+                WpError::new(
+                    ErrorCode::PolicyDenied,
+                    "consent approval rejected: no recent physical hardware input (synthetic click blocked)",
+                ),
+            );
+        }
+        Ok(
+            super::consent_ui::ConsentPromptDecision::Deny
+            | super::consent_ui::ConsentPromptDecision::Timeout,
+        ) => {
+            guard.set_native_consent_denied(
+                pending.expected_scope,
+                WpError::new(
+                    ErrorCode::ConsentRequired,
+                    "action denied by user or native consent dialog timed out",
+                ),
+            );
+        }
+        Err(e) => guard.set_native_consent_denied(pending.expected_scope, e),
+    }
+    // Retry once with the recorded native consent outcome so response wrapping matches the op.
+    let final_resp = guard.handle(req);
+    if let Ok(mut cache) = sc.lock() {
+        *cache = guard.status_snapshot();
+    }
+    let wake = guard.should_shutdown();
+    if wake {
+        sd.store(true, Ordering::Release);
+    }
+    (final_resp, wake)
+}
+
 fn wake_accept_loop(pipe_name: &str) {
     let _ = OpenOptions::new().read(true).write(true).open(pipe_name);
 }
@@ -314,6 +404,7 @@ pub fn run_daemon_server_with_options(
     let start = Instant::now();
     let last_active_ms = Arc::new(AtomicU64::new(0));
     let idle_limit_ms = idle_secs.max(10).saturating_mul(1000);
+    let consent_ui_lock = Arc::new(Mutex::new(()));
 
     // Optional HMAC-authenticated Host <-> Windows Sandbox/VM file-channel bridge.
     if let Some(bdir) = bridge_dir {
@@ -322,6 +413,7 @@ pub fn run_daemon_server_with_options(
         let eng = Arc::clone(&engine);
         let sc = Arc::clone(&status_cache);
         let la = Arc::clone(&last_active_ms);
+        let cu = Arc::clone(&consent_ui_lock);
         let pname = pipe_name.to_string();
         std::thread::Builder::new()
             .name("wp-sandbox-bridge".into())
@@ -334,13 +426,8 @@ pub fn run_daemon_server_with_options(
                         &mut replay,
                         |req| {
                             la.store(start.elapsed().as_millis() as u64, Ordering::Release);
-                            let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
-                            let resp = guard.handle(req);
-                            if let Ok(mut cache) = sc.lock() {
-                                *cache = guard.status_snapshot();
-                            }
-                            if guard.should_shutdown() {
-                                sd.store(true, Ordering::Release);
+                            let (resp, wake) = dispatch_engine_request(&eng, &sc, &sd, &cu, req);
+                            if wake {
                                 wake_accept_loop(&pname);
                             }
                             resp
@@ -405,6 +492,7 @@ pub fn run_daemon_server_with_options(
         let ip = Arc::clone(&invalidate_pending);
         let sc = Arc::clone(&status_cache);
         let la = Arc::clone(&last_active_ms);
+        let cu = Arc::clone(&consent_ui_lock);
         let hn = hud_notifier.clone();
         let pname = pipe_name.to_string();
 
@@ -430,13 +518,8 @@ pub fn run_daemon_server_with_options(
                     Ok(req) => {
                         let _op_guard = super::hud::hud_op_tag(&req)
                             .and_then(|tag| hn.as_ref().map(|n| n.begin_op(tag)));
-                        let mut guard = eng.lock().unwrap_or_else(|e| e.into_inner());
-                        let resp = guard.handle(req);
-                        if let Ok(mut cache) = sc.lock() {
-                            *cache = guard.status_snapshot();
-                        }
-                        if guard.should_shutdown() {
-                            sd.store(true, Ordering::Release);
+                        let (resp, wake) = dispatch_engine_request(&eng, &sc, &sd, &cu, req);
+                        if wake {
                             wake_on_shutdown = true;
                         }
                         resp

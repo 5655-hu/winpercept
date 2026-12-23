@@ -1861,3 +1861,151 @@ fn daemon_status_snapshot_reports_active_session_rules() {
     eng.consent_broker.revoke_all_rules();
     assert_eq!(eng.status_snapshot().active_session_rules, 0);
 }
+
+#[test]
+fn daemon_deferred_native_consent_approves_and_denies_cleanly() {
+    let st = sample_state();
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+    eng.config.safety.consent_mode = wp_core::consent::ConsentMode::NativePopup;
+
+    let clip_req = DaemonRequest::ChannelOp(ChannelOpRequest::new(ChannelRequest::Sys(
+        SysOp::SetClipboardText {
+            text: "approved-text".into(),
+        },
+    )));
+    // First pass defers the Win32 popup instead of blocking inside DaemonEngine.
+    let _ = eng.handle_with_consent_defer(clip_req.clone());
+    let pending = eng
+        .take_pending_native_consent()
+        .expect("expected deferred native consent for mutating channel_op");
+    assert!(pending
+        .expected_scope
+        .starts_with("channel:sys:set_clipboard_text:"));
+
+    // Denied outcome preserves DaemonResponse::Error(ConsentRequired).
+    eng.set_native_consent_denied(
+        pending.expected_scope.clone(),
+        WpError::new(ErrorCode::ConsentRequired, "denied"),
+    );
+    let DaemonResponse::Error(den_err) = eng.handle(clip_req.clone()) else {
+        panic!("expected Error(ConsentRequired) on denied channel_op");
+    };
+    assert_eq!(den_err.code, ErrorCode::ConsentRequired);
+
+    // Approved once mints & consumes a CSPRNG nonce and executes on retry.
+    eng.grant_native_consent_once(&pending.expected_scope, [7u8; 32]);
+    let DaemonResponse::ChannelOp(ok_ch) = eng.handle(clip_req) else {
+        panic!("expected ChannelOp success after native approval");
+    };
+    assert!(ok_ch.ok);
+
+    // Destructive UI act also defers and wraps denied outcome as ActionStatus::Refused.
+    let _ = eng.handle(DaemonRequest::Observe {
+        target: WindowTarget::Hwnd(0x100),
+        max_bytes: None,
+        max_nodes: None,
+        mode: ObserveMode::Full,
+    });
+    let DaemonResponse::Query(q_del) = eng.handle(DaemonRequest::Query {
+        snapshot_id: None,
+        filter: QueryFilter {
+            automation_id: Some("btnDel".into()),
+            ..Default::default()
+        },
+    }) else {
+        panic!("expected Query response for btnDel");
+    };
+    let del_ref = q_del.ref_ids[0].clone();
+    let act_req = DaemonRequest::Act(ActRequest {
+        ref_id: del_ref,
+        action: ActionKind::Click,
+        idempotency_key: None,
+        allow_pointer_fallback: false,
+        expect: None,
+        settle_ms: None,
+        consent_token: None,
+        force_pointer: false,
+    });
+    let _ = eng.handle_with_consent_defer(act_req.clone());
+    let act_pending = eng
+        .take_pending_native_consent()
+        .expect("expected deferred native consent for destructive act");
+    eng.set_native_consent_denied(
+        act_pending.expected_scope,
+        WpError::new(ErrorCode::ConsentRequired, "denied"),
+    );
+    let DaemonResponse::Act(refused) = eng.handle(act_req) else {
+        panic!("expected Act(Refused) on denied destructive UI act");
+    };
+    assert_eq!(refused.status, ActionStatus::Refused);
+    assert_eq!(
+        refused.error.as_ref().map(|e| e.code),
+        Some(ErrorCode::ConsentRequired)
+    );
+}
+
+#[test]
+fn daemon_right_middle_click_and_scroll_bounds() {
+    let st = sample_state();
+    let (mut eng, _) = make_engine(Arc::clone(&st), PolicyProfile::Standard);
+    let _ = eng.handle(DaemonRequest::Observe {
+        target: WindowTarget::Hwnd(0x100),
+        max_bytes: None,
+        max_nodes: None,
+        mode: ObserveMode::Full,
+    });
+    let DaemonResponse::Query(q_save) = eng.handle(DaemonRequest::Query {
+        snapshot_id: None,
+        filter: QueryFilter {
+            automation_id: Some("btnSave".into()),
+            ..Default::default()
+        },
+    }) else {
+        panic!("expected Query response for btnSave");
+    };
+    let save_ref = q_save.ref_ids[0].clone();
+
+    for bad_scroll in [
+        ActionKind::Scroll { dx: 0, dy: 0 },
+        ActionKind::Scroll { dx: 0, dy: 2401 },
+        ActionKind::Scroll { dx: -2401, dy: 0 },
+    ] {
+        let DaemonResponse::Act(refused) = eng.handle(DaemonRequest::Act(ActRequest {
+            ref_id: save_ref.clone(),
+            action: bad_scroll,
+            idempotency_key: None,
+            allow_pointer_fallback: true,
+            expect: None,
+            settle_ms: None,
+            consent_token: None,
+            force_pointer: false,
+        })) else {
+            panic!("expected Act refusal for invalid scroll");
+        };
+        assert_eq!(refused.status, ActionStatus::Refused);
+        assert_eq!(
+            refused.error.as_ref().map(|e| e.code),
+            Some(ErrorCode::InvalidRequest)
+        );
+    }
+
+    for ok_action in [
+        ActionKind::RightClick,
+        ActionKind::MiddleClick,
+        ActionKind::Scroll { dx: 0, dy: -120 },
+    ] {
+        let DaemonResponse::Act(ok) = eng.handle(DaemonRequest::Act(ActRequest {
+            ref_id: save_ref.clone(),
+            action: ok_action,
+            idempotency_key: None,
+            allow_pointer_fallback: true,
+            expect: None,
+            settle_ms: None,
+            consent_token: None,
+            force_pointer: false,
+        })) else {
+            panic!("expected Act success for valid pointer verb");
+        };
+        assert_eq!(ok.status, ActionStatus::Verified);
+    }
+}

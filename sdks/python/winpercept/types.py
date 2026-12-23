@@ -535,6 +535,9 @@ def normalize_rect(
 def normalize_action(
     action: str | Mapping[str, Any],
     text: str | None = None,
+    *,
+    dx: int | None = None,
+    dy: int | None = None,
 ) -> dict[str, Any]:
     if isinstance(action, Mapping):
         out = dict(action)
@@ -545,14 +548,20 @@ def normalize_action(
         return out
     if isinstance(action, str):
         norm = action.strip().lower()
-        if norm in ("click", "double_click", "focus", "toggle"):
+        if norm in ("click", "double_click", "right_click", "middle_click", "focus", "toggle"):
             return {"type": norm}
+        if norm == "scroll":
+            out_dx = 0 if dx is None else int(dx)
+            out_dy = 0 if dy is None else int(dy)
+            if out_dx == 0 and out_dy == 0:
+                raise ValueError("action='scroll' requires non-zero dx or dy")
+            return {"type": "scroll", "dx": out_dx, "dy": out_dy}
         if norm == "set_value":
             if text is None:
                 raise ValueError("action='set_value' requires 'text'")
             return {"type": "set_value", "text": text}
         raise ValueError(
-            f"unknown action {action!r} (expected click|double_click|focus|toggle|set_value)"
+            f"unknown action {action!r} (expected click|double_click|right_click|middle_click|focus|toggle|scroll|set_value)"
         )
     raise TypeError(f"unsupported action type: {type(action).__name__}")
 

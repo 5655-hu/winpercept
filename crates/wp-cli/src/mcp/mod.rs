@@ -77,7 +77,9 @@ pub fn tool_definitions() -> Value {
                     "rel_x": { "type": "number" },
                     "rel_y": { "type": "number" },
                     "patch_px": { "type": "integer" },
-                    "action": { "type": "string", "enum": ["click", "double_click", "focus", "toggle", "set_value", "type_text", "hotkey", "drag", "window_close", "close_tab"] },
+                    "action": { "type": "string", "enum": ["click", "double_click", "right_click", "middle_click", "focus", "toggle", "scroll", "set_value", "type_text", "hotkey", "drag", "window_close", "close_tab"] },
+                    "dx": { "type": "integer" },
+                    "dy": { "type": "integer" },
                     "text": { "type": "string" },
                     "clear_first": { "type": "boolean" },
                     "hotkey": { "type": "string" },
@@ -237,8 +239,33 @@ fn parse_action_and_expect(
         match action_str {
             "click" => ActionKind::Click,
             "double_click" => ActionKind::DoubleClick,
+            "right_click" => ActionKind::RightClick,
+            "middle_click" => ActionKind::MiddleClick,
             "focus" => ActionKind::Focus,
             "toggle" => ActionKind::Toggle,
+            "scroll" => {
+                let dx = args.get("dx").and_then(|v| v.as_i64()).unwrap_or(0);
+                let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(0);
+                let dx_i = i32::try_from(dx).map_err(|_| {
+                    WpError::new(ErrorCode::InvalidRequest, "scroll 'dx' out of i32 range")
+                })?;
+                let dy_i = i32::try_from(dy).map_err(|_| {
+                    WpError::new(ErrorCode::InvalidRequest, "scroll 'dy' out of i32 range")
+                })?;
+                if dx_i == 0 && dy_i == 0 {
+                    return Err(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        "scroll requires non-zero 'dx' or 'dy' (120 units = 1 wheel notch)",
+                    ));
+                }
+                if dx_i.abs() > 2400 || dy_i.abs() > 2400 {
+                    return Err(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("scroll delta out of bounds (-2400..=2400): dx={dx_i}, dy={dy_i}"),
+                    ));
+                }
+                ActionKind::Scroll { dx: dx_i, dy: dy_i }
+            }
             "set_value" => {
                 let text = args
                     .get("text")
@@ -1725,5 +1752,50 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn mcp_parse_right_middle_click_scroll_and_schema_cap() {
+        let rc =
+            parse_tool_call("act", &json!({ "ref_id": "e1", "action": "right_click" })).unwrap();
+        assert!(matches!(
+            rc,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::RightClick,
+                ..
+            })
+        ));
+        let mc =
+            parse_tool_call("act", &json!({ "ref_id": "e1", "action": "middle_click" })).unwrap();
+        assert!(matches!(
+            mc,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::MiddleClick,
+                ..
+            })
+        ));
+        let sc = parse_tool_call(
+            "act",
+            &json!({ "ref_id": "e1", "action": "scroll", "dx": 120, "dy": -240 }),
+        )
+        .unwrap();
+        assert!(matches!(
+            sc,
+            DaemonRequest::Act(ActRequest {
+                action: ActionKind::Scroll { dx: 120, dy: -240 },
+                ..
+            })
+        ));
+        assert!(parse_tool_call("act", &json!({ "ref_id": "e1", "action": "scroll" })).is_err());
+        assert!(parse_tool_call(
+            "act",
+            &json!({ "ref_id": "e1", "action": "scroll", "dy": 2401 })
+        )
+        .is_err());
+        let schema_bytes = serde_json::to_string(&tool_definitions()).unwrap().len();
+        assert!(
+            schema_bytes < 5200,
+            "MCP tool schema exceeded 5200B cap: {schema_bytes}B"
+        );
     }
 }

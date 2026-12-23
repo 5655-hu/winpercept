@@ -85,6 +85,18 @@ pub(crate) struct StatusSnapshot {
     pub active_session_rules: usize,
 }
 
+pub(crate) struct PendingNativeConsent {
+    pub prompt: consent_ui::ConsentPromptRequest,
+    pub expected_scope: String,
+    pub allow_session_rule: Option<String>,
+    pub takeover: Arc<TakeoverController>,
+}
+
+enum NativeConsentOutcome {
+    Approved(String),
+    Denied { scope: String, error: WpError },
+}
+
 /// Core stateful engine owned by `wp-daemon` (also usable directly for in-process testing).
 pub struct DaemonEngine {
     worker: Box<dyn WorkerClient>,
@@ -106,6 +118,9 @@ pub struct DaemonEngine {
     hud_enabled: bool,
     hud_notifier: Option<hud::HudNotifier>,
     consent_broker: wp_core::consent::ConsentBroker,
+    defer_native_consent: bool,
+    pending_native_consent: Option<PendingNativeConsent>,
+    native_consent_outcome: Option<NativeConsentOutcome>,
     #[cfg(test)]
     cdp_context_override: Option<wp_core::protocol::CdpPageGuard>,
 }
@@ -174,6 +189,9 @@ impl DaemonEngine {
             hud_enabled: false,
             hud_notifier: None,
             consent_broker: wp_core::consent::ConsentBroker::default(),
+            defer_native_consent: false,
+            pending_native_consent: None,
+            native_consent_outcome: None,
             #[cfg(test)]
             cdp_context_override: None,
         })
@@ -222,6 +240,9 @@ impl DaemonEngine {
             hud_enabled: false,
             hud_notifier: None,
             consent_broker: wp_core::consent::ConsentBroker::default(),
+            defer_native_consent: false,
+            pending_native_consent: None,
+            native_consent_outcome: None,
             #[cfg(test)]
             cdp_context_override: None,
         }
@@ -465,7 +486,45 @@ impl DaemonEngine {
         }
     }
 
+    pub(crate) fn handle_with_consent_defer(&mut self, req: DaemonRequest) -> DaemonResponse {
+        // Keep Batch inline so earlier succeeded steps are never re-executed on retry.
+        self.defer_native_consent = !matches!(req, DaemonRequest::Batch(_));
+        self.pending_native_consent = None;
+        let resp = self.handle(req);
+        self.defer_native_consent = false;
+        self.native_consent_outcome = None;
+        resp
+    }
+
+    pub(crate) fn take_pending_native_consent(&mut self) -> Option<PendingNativeConsent> {
+        self.pending_native_consent.take()
+    }
+
+    pub(crate) fn grant_native_consent_once(&mut self, scope: &str, rand: [u8; 32]) {
+        let now = now_ms();
+        let tok = self.consent_broker.mint_nonce_grant(
+            scope,
+            rand,
+            now,
+            self.config.safety.consent_challenge_ttl_ms,
+        );
+        let _ = self.consent_broker.consume_valid_nonce(&tok, scope, now);
+        self.native_consent_outcome = Some(NativeConsentOutcome::Approved(scope.to_string()));
+    }
+
+    pub(crate) fn grant_native_consent_session_rule(&mut self, prefix: &str) {
+        let _ = self
+            .consent_broker
+            .grant_session_rule(prefix, now_ms(), 600_000, None);
+        self.native_consent_outcome = None;
+    }
+
+    pub(crate) fn set_native_consent_denied(&mut self, scope: String, error: WpError) {
+        self.native_consent_outcome = Some(NativeConsentOutcome::Denied { scope, error });
+    }
+
     pub fn handle(&mut self, req: DaemonRequest) -> DaemonResponse {
+        self.pending_native_consent = None;
         match req {
             DaemonRequest::DesktopList => match self.list_raw_windows() {
                 Ok(mut windows) => {
@@ -494,8 +553,10 @@ impl DaemonEngine {
             } => self.handle_query(snapshot_id, filter),
             DaemonRequest::Act(act_req) => {
                 let resp = self.handle_act(act_req);
-                self.record_daemon_outcome("act", &resp);
-                self.notify_hud();
+                if self.pending_native_consent.is_none() {
+                    self.record_daemon_outcome("act", &resp);
+                    self.notify_hud();
+                }
                 resp
             }
             DaemonRequest::Batch(batch_req) => {
@@ -519,7 +580,9 @@ impl DaemonEngine {
             }
             DaemonRequest::ChannelOp(ch_req) => {
                 let resp = self.handle_channel_op(ch_req);
-                self.record_daemon_outcome("channel_op", &resp);
+                if self.pending_native_consent.is_none() {
+                    self.record_daemon_outcome("channel_op", &resp);
+                }
                 resp
             }
             DaemonRequest::InspectVisual(vis_req) => {
@@ -530,14 +593,18 @@ impl DaemonEngine {
             }
             DaemonRequest::VisualAct(va_req) => {
                 let resp = self.handle_visual_act(va_req);
-                self.record_daemon_outcome("visual_act", &resp);
-                self.notify_hud();
+                if self.pending_native_consent.is_none() {
+                    self.record_daemon_outcome("visual_act", &resp);
+                    self.notify_hud();
+                }
                 resp
             }
             DaemonRequest::WindowAction(win_req) => {
                 let resp = self.handle_window_action(win_req);
-                self.record_daemon_outcome("window_action", &resp);
-                self.notify_hud();
+                if self.pending_native_consent.is_none() {
+                    self.record_daemon_outcome("window_action", &resp);
+                    self.notify_hud();
+                }
                 resp
             }
             DaemonRequest::FlightRecord { action, out_path } => {
@@ -733,6 +800,19 @@ impl DaemonEngine {
                     return Err(WpError::new(ErrorCode::ConsentRequired, reason)
                         .with_details(format!("expected_consent_token={expected_scope}")));
                 }
+                if let Some(outcome) = self.native_consent_outcome.take() {
+                    match outcome {
+                        NativeConsentOutcome::Approved(scope) if scope == expected_scope => {
+                            return Ok(());
+                        }
+                        NativeConsentOutcome::Denied { scope, error }
+                            if scope == expected_scope =>
+                        {
+                            return Err(error);
+                        }
+                        _ => {}
+                    }
+                }
                 let now = now_ms();
                 if self.config.safety.allow_session_consent_rules
                     && self.consent_broker.matches_active_session_rule(
@@ -757,16 +837,26 @@ impl DaemonEngine {
                 } else {
                     None
                 };
-                let choice = consent_ui::prompt_native_consent(
-                    consent_ui::ConsentPromptRequest {
-                        op_label: op_label.to_string(),
-                        target: target.to_string(),
-                        summary: reason,
-                        allow_session_rule: allow_session_rule.is_some(),
-                        timeout_ms: self.config.safety.consent_challenge_ttl_ms,
-                    },
-                    Arc::clone(&self.takeover),
-                )?;
+                let prompt = consent_ui::ConsentPromptRequest {
+                    op_label: op_label.to_string(),
+                    target: target.to_string(),
+                    summary: reason,
+                    allow_session_rule: allow_session_rule.is_some(),
+                    timeout_ms: self.config.safety.consent_challenge_ttl_ms,
+                };
+                if self.defer_native_consent {
+                    self.pending_native_consent = Some(PendingNativeConsent {
+                        prompt,
+                        expected_scope,
+                        allow_session_rule,
+                        takeover: Arc::clone(&self.takeover),
+                    });
+                    return Err(WpError::new(
+                        ErrorCode::ConsentRequired,
+                        "native consent prompt deferred",
+                    ));
+                }
+                let choice = consent_ui::prompt_native_consent(prompt, Arc::clone(&self.takeover))?;
                 match choice {
                     consent_ui::ConsentPromptDecision::ApproveOnce => {
                         let rand = consent_ui::generate_random_bytes_32()?;
@@ -1869,6 +1959,21 @@ impl DaemonEngine {
                     return make_refused(WpError::new(
                         ErrorCode::InvalidRequest,
                         format!("drag requires 2..=256 points (got {})", points.len()),
+                    ));
+                }
+                false
+            }
+            wp_core::protocol::ActionKind::Scroll { dx, dy } => {
+                if *dx == 0 && *dy == 0 {
+                    return make_refused(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        "scroll requires non-zero dx or dy (120 units = 1 wheel notch)",
+                    ));
+                }
+                if dx.abs() > 2400 || dy.abs() > 2400 {
+                    return make_refused(WpError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("scroll delta out of bounds (-2400..=2400): dx={dx}, dy={dy}"),
                     ));
                 }
                 false

@@ -5,6 +5,14 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 
 ## [Unreleased]
 
+### Added & Changed
+- **Packaging Updated to `v2.0.0` (`packaging/npm/`, `packaging/winget/`, `packaging/release/SHA256SUMS.v2.0.0.txt`)**:
+  - Updated `packaging/npm/` (`package.json`, `bin/winpercept.js`, `validate_npm.mjs`, `README.md`), `packaging/winget/` (`WinPercept.WinPercept*.yaml`, `validate_winget.py`), and `SHA256SUMS.v2.0.0.txt` to published GitHub Release `v2.0.0` (`44fc487ed6327b89ec71734b3e7e818590784fe39204f05bf8acf3aa221c7f15`). Both `validate_npm.mjs` and `validate_winget.py` PASS.
+- **Non-Blocking `native_popup` Consent Prompting (`crates/wp-cli/src/daemon/mod.rs`, `ipc.rs`)**:
+  - Decoupled `consent_ui::prompt_native_consent` from `eng.lock()` using deferred consent state plus a dedicated `consent_ui_lock` so read-only RPCs stay responsive while the dialog waits (`desktop-list` `46.66ms`, `session-control status` `38.12ms` in live probe `8/8` PASS; `Batch` stays inline to avoid re-running succeeded steps).
+- **Standalone Pointer & Wheel Verbs (`wp-core`, `wp-cli`, `sdks/python/`)**:
+  - Added `ActionKind::RightClick`, `ActionKind::MiddleClick`, and `ActionKind::Scroll { dx, dy }` (bounded `-2400..=2400` Win32 wheel units, `120` = 1 notch, requiring non-zero delta and `allow_pointer_fallback` / `force_pointer`) across `protocol.rs`, `policy.rs`, `win/mod.rs`, `win/visual.rs`, `hud.rs`, `mcp/mod.rs` (schema `< 5200 B` verified), `main.rs` (`--dx`/`--dy`), and `sdks/python/winpercept/{types,client}.py` (`161/161` Rust tests, `12/12` SDK tests, live probe `4/4` PASS receiving `right_click`, `middle_click`, `scroll:-120`).
+
 ## [2.0.0] - 2026-12-23
 
 ### Security & Fixes (since `2.0.0-beta.1`)

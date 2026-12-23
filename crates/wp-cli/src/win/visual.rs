@@ -414,6 +414,30 @@ pub(crate) fn execute_visual_action(
             super::send_physical_click(cx, cy, true, takeover_flag)?;
             "visual_send_input_double_click".to_string()
         }
+        ActionKind::RightClick => {
+            super::send_physical_mouse_button_click(
+                cx,
+                cy,
+                wp_core::protocol::MouseButton::Right,
+                false,
+                takeover_flag,
+            )?;
+            "visual_send_input_right_click".to_string()
+        }
+        ActionKind::MiddleClick => {
+            super::send_physical_mouse_button_click(
+                cx,
+                cy,
+                wp_core::protocol::MouseButton::Middle,
+                false,
+                takeover_flag,
+            )?;
+            "visual_send_input_middle_click".to_string()
+        }
+        ActionKind::Scroll { dx, dy } => {
+            super::send_physical_scroll(cx, cy, *dx, *dy, takeover_flag)?;
+            "visual_send_input_scroll".to_string()
+        }
         ActionKind::SetValue { text } => {
             super::send_physical_click(cx, cy, false, takeover_flag)?;
             super::send_ctrl_a_and_unicode(text, takeover_flag, modifier_tracker)?;

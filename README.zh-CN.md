@@ -66,7 +66,7 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 | `desktop_list` | 枚举桌面顶层可见窗口（`HWND`、`PID`、DPI 感知、标题） | 自动屏蔽 `[pii_deny_apps]` 敏感标题并脱敏密钥 |
 | `observe` | 通过 `UIA3 CacheRequest` 采集窗口全量紧凑快照或语义 `diff` | 硬预算 `<= 4 KB` / `40` 节点（Diff `<= 1.2 KB`）；`quality < 0.25` 时标记 `escalate_ocr` |
 | `query` | 在当前快照中按 `role`、`name_contains`、`automation_id`、`interactive_only` 过滤 | 只读查询已提交的 `RefRegistry` 快照 |
-| `act` | 对 `ref_id`/视觉标记/`rel_x`/`rel_y`/`patch_px`/窗口执行 `click`、`double_click`、`focus`、`toggle`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、`16x16` 分块 `dHash` 防漂移、RAII 按键/鼠标释放、`type_text` 归一化回读与纯乱序 `SetValue` 自愈、`EffectWitness` 后验、`idempotency_key` |
+| `act` | 对 `ref_id`/视觉标记/`rel_x`/`rel_y`/`patch_px`/窗口执行 `click`、`double_click`、`right_click`、`middle_click`、`focus`、`toggle`、`scroll`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、`16x16` 分块 `dHash` 防漂移、RAII 按键/鼠标释放、`type_text` 归一化回读与纯乱序 `SetValue` 自愈、`EffectWitness` 后验、`idempotency_key` |
 | `batch` | 顺序执行 `act` / `wait_for` 步骤（默认遇错即停） | `Raw Input` 接管时立即中断并生成有界 `delta_compact` |
 | `wait_for` | 事件驱动等待（窗口开关、控件出现/消失、启用、值变化、`ui_idle`） | 基于 `WinEventHook` + `Condvar`（无死循环轮询），`< 1 ms` 接管唤醒 |
 | `session_control` | 控制 `wp-daemon` 会话（`status`、`pause`、`resume`、`shutdown`） | `resume` 时立即作废全部历史 `ref_id`，防止人工接管后误用旧句柄 |
@@ -164,7 +164,7 @@ Get-FileHash .\winpercept-v2.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
 
 # 2. 在源码仓库内运行本地 npm 启动器（packaging/npm/ 尚未发布至 npmjs.com 官方源；
-#    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\1.1.1）
+#    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\2.0.0）
 node .\packaging\npm\bin\winpercept.js mcp
 # 或：npx --yes .\packaging\npm mcp
 
@@ -256,7 +256,7 @@ winpercept/
 ├── extensions/
 │   └── winpercept-bridge/     # 按需开启的 MV3 浏览器扩展原生消息桥接（Edge/Chrome）
 ├── packaging/
-│   ├── npm/                   # 仓库内 npm 启动器（对应稳定版 v1.1.1）
+│   ├── npm/                   # 仓库内 npm 启动器（对应 v2.0.0）
 │   ├── release/               # 构建脚本、校验和与 V3 许可证审计
 │   ├── sandbox/               # Windows Sandbox 模板与启动脚本
 │   └── winget/                # 仓库内 winget 清单定义

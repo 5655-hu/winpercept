@@ -424,13 +424,15 @@ class WinPerceptClient:
         settle_ms: int | None = None,
         consent_token: str | None = None,
         force_pointer: bool = False,
+        dx: int | None = None,
+        dy: int | None = None,
     ) -> ActionReceipt:
         idem = idempotency_key if idempotency_key is not None else key
         req = {
             "method": "act",
             "params": {
                 "ref_id": str(ref_id),
-                "action": normalize_action(action, text=text),
+                "action": normalize_action(action, text=text, dx=dx, dy=dy),
                 "idempotency_key": idem,
                 "allow_pointer_fallback": bool(allow_pointer_fallback),
                 "expect": normalize_expect(expect),
@@ -456,6 +458,8 @@ class WinPerceptClient:
         settle_ms: int | None = None,
         consent_token: str | None = None,
         rel_point: RelativePoint | Mapping[str, Any] | Sequence[float] | None = None,
+        dx: int | None = None,
+        dy: int | None = None,
     ) -> ActionReceipt:
         norm_rel = normalize_relative_point(rel_point)
         if (mark_id is None) == (norm_rel is None):
@@ -463,7 +467,7 @@ class WinPerceptClient:
         idem = idempotency_key if idempotency_key is not None else key
         params: dict[str, Any] = {
             "capture_id": str(capture_id),
-            "action": normalize_action(action, text=text),
+            "action": normalize_action(action, text=text, dx=dx, dy=dy),
             "idempotency_key": idem,
             "settle_ms": settle_ms,
             "expect": normalize_expect(expect),

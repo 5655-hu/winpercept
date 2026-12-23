@@ -53,8 +53,10 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, VIRTUAL_KEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
@@ -66,8 +68,8 @@ use wp_core::error::{ErrorCode, WpError};
 use wp_core::evidence::Evidence;
 use wp_core::identity::{is_destructive_label, ElementFingerprint};
 use wp_core::protocol::{
-    ActionKind, EffectWitness, ExpectCondition, RawNode, Rect, WindowSummary, WindowTarget,
-    WitnessConfidence,
+    ActionKind, EffectWitness, ExpectCondition, MouseButton, RawNode, Rect, WindowSummary,
+    WindowTarget, WitnessConfidence,
 };
 use wp_core::takeover::{ModifierTracker, MOD_LCTRL, VK_LCONTROL};
 
@@ -749,12 +751,27 @@ pub(crate) fn send_physical_click(
     double: bool,
     takeover_flag: &AtomicBool,
 ) -> Result<(), WpError> {
+    send_physical_mouse_button_click(x, y, MouseButton::Left, double, takeover_flag)
+}
+
+pub(crate) fn send_physical_mouse_button_click(
+    x: i32,
+    y: i32,
+    button: MouseButton,
+    double: bool,
+    takeover_flag: &AtomicBool,
+) -> Result<(), WpError> {
     if takeover_flag.load(Ordering::SeqCst) {
         return Err(WpError::new(
             ErrorCode::UserTakeoverActive,
             "aborted before SendInput click: user takeover active",
         ));
     }
+    let (down_flag, up_flag) = match button {
+        MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    };
     unsafe {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -780,15 +797,15 @@ pub(crate) fn send_physical_click(
 
         let mut inputs = vec![
             make_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
-            make_mouse(MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
-            make_mouse(MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
+            make_mouse(down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
+            make_mouse(up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
         ];
         if double {
             inputs.push(make_mouse(
-                MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             ));
             inputs.push(make_mouse(
-                MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             ));
         }
 
@@ -798,6 +815,77 @@ pub(crate) fn send_physical_click(
                 ErrorCode::UipiAccessDenied,
                 format!(
                     "SendInput injected {sent}/{} events (possible UIPI block)",
+                    inputs.len()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn send_physical_scroll(
+    x: i32,
+    y: i32,
+    dx: i32,
+    dy: i32,
+    takeover_flag: &AtomicBool,
+) -> Result<(), WpError> {
+    if dx == 0 && dy == 0 {
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            "scroll requires non-zero dx or dy (120 units = 1 wheel notch)",
+        ));
+    }
+    if dx.abs() > 2400 || dy.abs() > 2400 {
+        return Err(WpError::new(
+            ErrorCode::InvalidRequest,
+            format!("scroll delta out of bounds (-2400..=2400): dx={dx}, dy={dy}"),
+        ));
+    }
+    if takeover_flag.load(Ordering::SeqCst) {
+        return Err(WpError::new(
+            ErrorCode::UserTakeoverActive,
+            "aborted before SendInput scroll: user takeover active",
+        ));
+    }
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+        let norm_x = (((x - vx) as f64 * 65535.0) / (vw - 1).max(1) as f64).round() as i32;
+        let norm_y = (((y - vy) as f64 * 65535.0) / (vh - 1).max(1) as f64).round() as i32;
+
+        let make_mouse = |flags, mouse_data: i32| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: norm_x,
+                    dy: norm_y,
+                    mouseData: mouse_data as u32,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+
+        let mut inputs = vec![make_mouse(
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            0,
+        )];
+        if dy != 0 {
+            inputs.push(make_mouse(MOUSEEVENTF_WHEEL, dy));
+        }
+        if dx != 0 {
+            inputs.push(make_mouse(MOUSEEVENTF_HWHEEL, dx));
+        }
+        let sent = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        if sent != inputs.len() as u32 {
+            return Err(WpError::new(
+                ErrorCode::UipiAccessDenied,
+                format!(
+                    "SendInput scroll injected {sent}/{} events (possible UIPI block)",
                     inputs.len()
                 ),
             ));
@@ -1219,6 +1307,45 @@ pub fn execute_action(
             }
             true
         }
+        ActionKind::RightClick => {
+            if !allow_pointer_fallback && !force_pointer {
+                return Err(WpError::new(
+                    ErrorCode::ActionUnsupported,
+                    "right_click requires allow_pointer_fallback=true or force_pointer=true",
+                ));
+            }
+            true
+        }
+        ActionKind::MiddleClick => {
+            if !allow_pointer_fallback && !force_pointer {
+                return Err(WpError::new(
+                    ErrorCode::ActionUnsupported,
+                    "middle_click requires allow_pointer_fallback=true or force_pointer=true",
+                ));
+            }
+            true
+        }
+        ActionKind::Scroll { dx, dy } => {
+            if *dx == 0 && *dy == 0 {
+                return Err(WpError::new(
+                    ErrorCode::InvalidRequest,
+                    "scroll requires non-zero dx or dy (120 units = 1 wheel notch)",
+                ));
+            }
+            if dx.abs() > 2400 || dy.abs() > 2400 {
+                return Err(WpError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("scroll delta out of bounds (-2400..=2400): dx={dx}, dy={dy}"),
+                ));
+            }
+            if !allow_pointer_fallback && !force_pointer {
+                return Err(WpError::new(
+                    ErrorCode::ActionUnsupported,
+                    "scroll requires allow_pointer_fallback=true or force_pointer=true",
+                ));
+            }
+            true
+        }
         ActionKind::Toggle => {
             if force_pointer {
                 true
@@ -1341,6 +1468,33 @@ pub fn execute_action(
             (
                 "send_input_double_click".to_string(),
                 format!("pointer double_click sent at ({cx},{cy}) after G5/G6 verification"),
+            )
+        }
+        ActionKind::RightClick => {
+            let stable_rect = run_pointer_gates()?;
+            let (cx, cy) = stable_rect.center();
+            send_physical_mouse_button_click(cx, cy, MouseButton::Right, false, takeover_flag)?;
+            (
+                "send_input_right_click".to_string(),
+                format!("pointer right_click sent at ({cx},{cy}) after G5/G6 verification"),
+            )
+        }
+        ActionKind::MiddleClick => {
+            let stable_rect = run_pointer_gates()?;
+            let (cx, cy) = stable_rect.center();
+            send_physical_mouse_button_click(cx, cy, MouseButton::Middle, false, takeover_flag)?;
+            (
+                "send_input_middle_click".to_string(),
+                format!("pointer middle_click sent at ({cx},{cy}) after G5/G6 verification"),
+            )
+        }
+        ActionKind::Scroll { dx, dy } => {
+            let stable_rect = run_pointer_gates()?;
+            let (cx, cy) = stable_rect.center();
+            send_physical_scroll(cx, cy, *dx, *dy, takeover_flag)?;
+            (
+                "send_input_scroll".to_string(),
+                format!("pointer scroll ({dx},{dy}) sent at ({cx},{cy}) after G5/G6 verification"),
             )
         }
         ActionKind::Toggle => {

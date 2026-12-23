@@ -66,7 +66,7 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 | `desktop_list` | Enumerate visible top-level windows (`HWND`, `PID`, DPI, awareness, title) | Masks `[pii_deny_apps]` titles and scrubs secrets |
 | `observe` | Capture `UIA3 CacheRequest` tree as `full` snapshot or semantic `diff` | `<= 4 KB` / `40` nodes (`<= 1.2 KB` diff); flags `escalate_ocr` when `quality < 0.25` |
 | `query` | Filter active snapshot by `role`, `name_contains`, `automation_id`, `interactive_only` | Read-only against committed `RefRegistry` snapshot |
-| `act` | Execute `click`, `double_click`, `focus`, `toggle`, `set_value`, `type_text`, `hotkey`, `drag`, `window_close`, or `close_tab` (by `ref_id`, `capture_id`+`mark_id`, or `rel_x`/`rel_y`/`patch_px`) | 7-gate pre-check, Tier 2 `consent_token` (incl. `:hotkey:` & `window:0x<hwnd>:`), `16x16` tile `dHash` guard, RAII key/button cleanup, `type_text` normalized readback + pure-reordering `SetValue` recovery, `EffectWitness`, `idempotency_key` |
+| `act` | Execute `click`, `double_click`, `right_click`, `middle_click`, `focus`, `toggle`, `scroll`, `set_value`, `type_text`, `hotkey`, `drag`, `window_close`, or `close_tab` (by `ref_id`, `capture_id`+`mark_id`, or `rel_x`/`rel_y`/`patch_px`) | 7-gate pre-check, Tier 2 `consent_token` (incl. `:hotkey:` & `window:0x<hwnd>:`), `16x16` tile `dHash` guard, RAII key/button cleanup, `type_text` normalized readback + pure-reordering `SetValue` recovery, `EffectWitness`, `idempotency_key` |
 | `batch` | Run sequential `act` / `wait_for` steps (`stop_on_error` default) | Aborts mid-flight on `Raw Input` takeover and emits bounded `delta_compact` |
 | `wait_for` | Event-driven wait (`window_open/closed`, `control_appear/disappear`, `control_enabled`, `value_changed`, `ui_idle`) | Backed by `WinEventHook` + `Condvar` (zero tight polling); `< 1 ms` takeover wakeup |
 | `session_control` | `status`, `pause`, `resume`, `shutdown` on `wp-daemon` | `resume` invalidates all prior `ref_id`s to prevent stale post-human actions |
@@ -164,7 +164,7 @@ Get-FileHash .\winpercept-v2.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
 
 # 2. Local npm launcher inside a checkout (packaging/npm/ is NOT yet published to npmjs.com;
-#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\1.1.1)
+#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\2.0.0)
 node .\packaging\npm\bin\winpercept.js mcp
 # Or: npx --yes .\packaging\npm mcp
 
@@ -257,7 +257,7 @@ winpercept/
 ├── extensions/
 │   └── winpercept-bridge/     # Opt-in MV3 WebExtension Native Messaging bridge (Edge/Chrome)
 ├── packaging/
-│   ├── npm/                   # In-repo npm launcher wrapper (targets stable v1.1.1)
+│   ├── npm/                   # In-repo npm launcher wrapper (targets v2.0.0)
 │   ├── release/               # Build, checksums & V3 license audit scripts
 │   ├── sandbox/               # Windows Sandbox template & launcher script
 │   └── winget/                # In-repo winget manifest definitions

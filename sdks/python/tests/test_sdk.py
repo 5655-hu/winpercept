@@ -813,6 +813,38 @@ class SdkUnitTests(IsolatedAsyncioTestCase):
                     action="click",
                 )
                 self.assertEqual(vact.channel, "visual")
+                vrc = await wp.visual_act(
+                    "cap_1",
+                    rel_point=RelativePoint(0.25, 0.75),
+                    action="right_click",
+                )
+                self.assertEqual(vrc.channel, "visual")
+                self.assertEqual(sent[-1]["params"]["action"], {"type": "right_click"})
+                vmc = await wp.visual_act(
+                    "cap_1",
+                    rel_point=RelativePoint(0.25, 0.75),
+                    action="middle_click",
+                )
+                self.assertEqual(vmc.channel, "visual")
+                self.assertEqual(sent[-1]["params"]["action"], {"type": "middle_click"})
+                vsc = await wp.visual_act(
+                    "cap_1",
+                    rel_point=RelativePoint(0.25, 0.75),
+                    action="scroll",
+                    dx=120,
+                    dy=-240,
+                )
+                self.assertEqual(vsc.channel, "visual")
+                self.assertEqual(
+                    sent[-1]["params"]["action"],
+                    {"type": "scroll", "dx": 120, "dy": -240},
+                )
+                with self.assertRaises(ValueError):
+                    await wp.visual_act(
+                        "cap_1",
+                        rel_point=RelativePoint(0.25, 0.75),
+                        action="scroll",
+                    )
                 await wp.channel_office(
                     "replace_text",
                     app="word",
@@ -843,17 +875,18 @@ class SdkUnitTests(IsolatedAsyncioTestCase):
                 self.assertTrue(st.hud_enabled)
                 self.assertEqual(st.takeover_episode_count, 1)
 
+        sent_ch = [s for s in sent if s["method"] == "channel_op"]
         self.assertNotIn("mark_id", sent[0]["params"])
         self.assertEqual(
             sent[0]["params"]["rel_point"],
             {"x_norm": 0.25, "y_norm": 0.75, "patch_px": 48},
         )
-        self.assertEqual(sent[1]["params"]["channel"], "office")
-        self.assertEqual(sent[1]["params"]["consent_token"], "tok_rep")
-        self.assertEqual(sent[2]["params"]["channel"], "browser_ext")
-        self.assertEqual(sent[2]["params"]["op"]["frame_id"], 2)
-        self.assertEqual(sent[2]["params"]["consent_token"], "tok_ext")
-        self.assertEqual(sent[3]["params"]["op"]["input_mode"], "trusted_input")
+        self.assertEqual(sent_ch[0]["params"]["channel"], "office")
+        self.assertEqual(sent_ch[0]["params"]["consent_token"], "tok_rep")
+        self.assertEqual(sent_ch[1]["params"]["channel"], "browser_ext")
+        self.assertEqual(sent_ch[1]["params"]["op"]["frame_id"], 2)
+        self.assertEqual(sent_ch[1]["params"]["consent_token"], "tok_ext")
+        self.assertEqual(sent_ch[2]["params"]["op"]["input_mode"], "trusted_input")
 
 
 class SdkLiveDaemonIntegrationTests(IsolatedAsyncioTestCase):
