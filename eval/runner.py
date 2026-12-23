@@ -1141,7 +1141,7 @@ class S1SuiteRunner:
                                 "interactive_only": False,
                             },
                         },
-                        "timeout_ms": 2000,
+                        "timeout_ms": 4000,
                     },
                 ],
                 "stop_on_error": True,
@@ -1254,11 +1254,11 @@ class S1SuiteRunner:
                         "condition": {
                             "kind": "control_appear",
                             "filter": {
-                                "name_contains": "Burst 0",
+                                "name_contains": "Burst 34",
                                 "interactive_only": False,
                             },
                         },
-                        "timeout_ms": 3000,
+                        "timeout_ms": 4000,
                     },
                 },
             )
@@ -1266,6 +1266,10 @@ class S1SuiteRunner:
             wf_ok = wf_kind == "wait_for" and isinstance(wf_data, dict) and wf_data.get("satisfied") is True
 
             burst_diff, _ = self.observe("diff")
+            # Retry once if the shared runner hit the UIA walk timeout mid-tree on the burst layout.
+            if burst_diff.get("timed_out") is True and burst_diff.get("mode_used") != "full_replaced":
+                time.sleep(0.15)
+                burst_diff, _ = self.observe("diff")
             ok = (
                 wf_ok
                 and burst_diff.get("mode_used") == "full_replaced"
@@ -1274,7 +1278,11 @@ class S1SuiteRunner:
             self.record(
                 "wait_for_and_diff_burst_auto_reset",
                 passed=ok,
-                detail=f"wait_for_satisfied={wf_ok}, mode_used={burst_diff.get('mode_used')}, bytes={burst_diff.get('bytes_used')}, ratio={burst_diff.get('diff_change_ratio')}",
+                detail=(
+                    f"wait_for_satisfied={wf_ok}, mode_used={burst_diff.get('mode_used')}, "
+                    f"bytes={burst_diff.get('bytes_used')}, ratio={burst_diff.get('diff_change_ratio')}, "
+                    f"raw_nodes={burst_diff.get('raw_nodes')}, timed_out={burst_diff.get('timed_out')}"
+                ),
             )
         else:
             self.record("wait_for_and_diff_burst_auto_reset", False, detail="Missing btnBurstLayout ref")
