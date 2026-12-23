@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#快速开始)
-[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) [![Pre-release: v2.0.0-beta.1](https://img.shields.io/badge/Pre--release-v2.0.0--beta.1-f59e0b.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-beta.1)
+[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0)
 
 [English](./README.md) | **简体中文**
 
@@ -74,19 +74,22 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 ---
 
-## 实测数据（`v2.0.0-beta.1` 与 `v1.0.0` 基线）
+## 实测数据（`v2.0.0` 与 `v1.0.0` 基线）
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（当前 `main`：**156/156 通过**，`89` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` 单元测试 + `55` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
-- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（当前 `main`：**7/7 通过**，`0.741s`，零外部依赖）。
+- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（`v2.0.0`：**158/158 通过**，`91` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` 单元测试 + `55` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（`v2.0.0`：**12/12 通过**，`0.767s`，零外部依赖，含 `winpercept.planner`）。
 - **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**：
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
   - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
   - **硬件接管与防卡键**：实测冻结延迟 `0.0002 ms`（`hotkey_ctrl_alt_pause`），`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入事件（`hDevice == 0`）。
-- **MCP 工具契约**：`8` 个工具，`v2.0.0-beta.1` Schema 总计 `4,526 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
+- **MCP 工具契约**：`8` 个工具，`v2.0.0` Schema 总计 `4,526 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
 - **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：`v2.0.0-beta.1` 实测 **`22/23` 通过**（`S2 8/8`、`S3 5/6` 含 `1` 项可选 Edge `:9222` 跳过、`S4 9/9`），**`0` 失败**，**`0` 隐私泄露**。
-- **`v2.0` 实机联调探针（`v2.0.0-beta.1`）**：Stage 3 Edge CDP **`10/10` 通过**（`list_frames`、同源 iframe 隔离世界、`trusted_input`）、Stage 4–5 **`12/12` 通过**（`ch-sys` 受控写、本地 `ONNX` sidecar 脱敏与回退、`Word`/`PowerPoint` 实机）、`edge://extensions` 影子 DOM G1 实机 **`G1_EDGE_PASS`**（全部 3 个重名 `"详细信息"` 按钮，`0` `REF_NOT_FOUND`）、Edge MV3 `browser_ext` **`10/10` 通过**（于 `15205fa` 实测）。
+- **`v2.0.0` 实机 P0/P1 联调探针**：
+  - **P0**：`WP-049` 与跨域 `OOPIF`（`12/12` 通过）、`ConsentBroker` 原生弹窗（`7/7` 通过，`native_popup`，弹窗打开期间 `eng.lock()` 阻塞并发 RPC）、Sandbox 桥接（`9/9` 通过；本地未安装 `WindowsSandbox.exe`）、相对视觉点击（`6/6` 通过）、MV3 `browser_ext` 复检（`6/6` + `10/10` 通过）、`edge://extensions` 影子 DOM G1（`G1_EDGE_PASS`）。
+  - **P1**：`Office COM` 异常与隐藏 PowerPoint（`8/8` 通过；本地未安装 `WPS` `KWPS`/`KWPP`）、Edge 原生界面（`6/6` 通过）、中文输入法与复杂键鼠（`8/8` 通过，`hkl=0x8040804`）、`MSAA`/`ONNX` 降级链（`8/8` 通过，连续第 4 次视觉调用触发 `VISUAL_CIRCUIT_OPEN`）。
+- **`v2.0.0` P2 真实多应用自主闭环评测（`eval/real_world_bench.py`）**：**`REAL_WORLD_P2_PASS` `5/5`**（`deterministic_autonomous_loop_no_llm_api`，零编造 LLM 分数）：`9,607 B`（约 `2,402` Tokens）对比预估 `17,720 B` 朴素 UIA / `626,236 B` 纯截图，`5` 次自主恢复，`0` PII 泄露，`0` 误点。
 - **`Layer A` 确定性微基准（`eval/layer_a_bench.py --iterations 20 --strict`）**：**PASS**（`target/release/winpercept.exe` 全部 `6/6` 基准组通过）：
   - `observe --mode full`（`N=20`）：P50 `134.315 ms`（P95 `193.393 ms`），峰值 `2,335 B` / `30` 节点（`100.0%` 符合 `4,096 B` / `40` 节点上限）。
   - `observe --mode diff`（`N=10`）：P50 `137.821 ms`（P95 `208.573 ms`），峰值 `374 B`（`100.0%` 语义 Diff 模式）。
@@ -111,11 +114,12 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
   - 全部 5 项写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector`）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。其中携带写入内容的操作会把完整 64 位十六进制 `SHA-256` 载荷哈希纳入 token 范围。当前 `main` 中，Excel 写入在 `Standard` 下强制要求经规范化哈希的绝对盘符/UNC `workbook` 路径（拒绝纯文件名、相对路径及 `ReadOnly=true` 工作簿，并在 Worker 侧复验 `excel_guard`；`WP-045`）；CDP 变更操作拒绝 `first`/`active` 别名，在 `loaderId` 缺失或为 `"none"` 时 fail-closed，将 token 绑定到 `:origin=<sha256>:nav=<loaderId>:url=<sha256>:dom=<sha256>` 并在同 WebSocket 执行前经 `Page.getFrameTree` 与原子 JS URL/DOM 校验复验（`WP-047`），同时将合成 DOM 点击显式标为 `is_trusted: false`（`OBS-018`）。
   - Worker 侧执行 `ch-sys` 读取（`FileStat`、`ReadFileTail`）时，会在读取元数据或字节前对**已打开的文件句柄**调用 `GetFinalPathNameByHandleW` 再次校验 `allowed_read_roots` 与敏感路径黑名单，消除检查与打开之间的 TOCTOU 竞态。
   - **`consent_token` 审批边界说明**：UI Tier 2 破坏性动作与写操作通道的 `consent_token` 均为按操作生成的确定性字符串，缺失时 `CONSENT_REQUIRED`（`disposition: need_user_approval`）会返回 `expected_consent_token=<scope>`。因此它能约束单次操作范围并要求多一步确认调用，但**单靠该机制不等于真人审批**；真正的人工审批取决于 MCP 客户端/宿主是否拦截 `CONSENT_REQUIRED` 并交由用户确认（详见 [`SECURITY.md`](./SECURITY.md)）。
-- **v2.0 通道与视觉控制（`v2.0.0-beta.1`）**：
+- **v2.0 通道与视觉控制（`v2.0.0`）**：
   - `ch-sys` 写操作（`WriteFileText`、`CopyFile`、`MoveFile`）默认 `allowed_write_roots = []`（通过 `--allow-write-root <DIR>` 显式放行），在 `Standard` 下要求精确 `consent_token`，检查 `FILE_FLAG_OPEN_REPARSE_POINT`，并在截断或拷贝前用 `GetFinalPathNameByHandleW` 复验最终句柄（写上限 `1 MiB` / 拷贝上限 `16 MiB`）。
-  - `Office COM`（`Word`/`PowerPoint`/`WPS`）写入在 `Standard` 下强制要求显式绝对盘符/UNC `document` 路径，拒绝 `ReadOnly=true` 文档，并在 Worker STA 线程复验 `office_guard`。
-  - `Edge CDP` 默认使用 `trusted_input`（`Input.dispatchMouseEvent` / `Input.insertText`，`is_trusted: true`；`synthetic_dom` 需显式指定且标为 `is_trusted: false`），支持同源 `frame_id` 隔离世界（跨域 `OOPIF` 默认拒绝），并将 `:frame=<id|top>` 与 `:origin=`、`:nav=`、`:url=`、`:dom=` 一并绑定进授权 token。
-  - `browser_ext`（MV3 浏览器扩展原生消息桥接）**默认关闭**（`[channels.browser_ext].enabled = false`），开启后对用户手动附加的标签页同样强制来源/URL/DOM 授权绑定。
+  - `Office COM`（`Word`/`PowerPoint`/`WPS`）写入在 `Standard` 下强制要求显式绝对盘符/UNC `document` 路径，拒绝 `ReadOnly=true` 文档，并在 Worker STA 线程复验 `office_guard`；隐藏 PowerPoint 状态查询支持 `Item(1)` 回退。
+  - `Edge CDP` 默认使用 `trusted_input`（`Input.dispatchMouseEvent` / `Input.insertText`，`is_trusted: true`；`synthetic_dom` 需显式指定且标为 `is_trusted: false`），支持同源 `frame_id` 隔离世界（跨域 `OOPIF` 在 `trusted_input` 下 fail-closed），将 `:frame=<id|top>` 与 `:origin=`、`:nav=`、`:url=`、`:dom=` 一并绑定进授权 token，并启用 `WP-049` v2 `__wpTargetMeta`（排序属性跳过密码 `value`、`attrCount`、`disabled`/`readOnly`/`hidden`、内联 `on*` 处理器、最多 6 层祖先摘要与 `subHash`）。
+  - `browser_ext`（MV3 浏览器扩展原生消息桥接）**默认关闭**（`[channels.browser_ext].enabled = false`），开启后对用户手动附加的标签页同样强制来源/URL/DOM 授权绑定与匹配的 `WP-049` v2 `wpTargetMeta`。
+  - Windows Sandbox 文件桥接（`daemon/bridge.rs`）校验 `[A-Za-z0-9_-]{1,64}` 帧 ID、限制单帧 `4 MiB`、拒绝符号链接，并提供有界防重放过滤（`1024` ID）。
   - 可选本地 `ONNX` sidecar 管道客户端（`win/onnx.rs`）仅接受本机 `\\.\pipe\<name>` 管道，仅发送密码区域打码后的帧，返回标签会再次脱敏并丢弃与密码框重叠的检测框，出错或超时时自动平滑回退。
 - **验证证据边界校准**：`S1`–`S4`、`Layer A` 与 `Layer B`（4 任务 `offline_harness_verified` 消融）用于验证受控 WinForms/Canvas/模拟 CDP 夹具及本地靶标上的确定性安全不变量，不能替代长期真实应用兼容性测试或独立第三方安全审计。
 
@@ -146,20 +150,18 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 ### 安装与校验（GitHub Releases 与仓库内分发包定义）
 
-推荐直接从 [GitHub Releases（`v1.1.1`）](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) 下载预编译产物，或在本地克隆后使用仓库内已校验的打包启动器：
+推荐直接从 [GitHub Releases（`v2.0.0`）](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0) 下载预编译产物并对照页面附带的 `SHA256SUMS.txt` 校验，或在本地克隆后使用仓库内已校验的打包启动器：
 
 ```powershell
-# 1. 当前推荐方式：从 GitHub Releases v1.1.1 下载并校验 SHA-256
-#    https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
+# 1. 推荐方式：从 GitHub Releases v2.0.0 下载并对照 SHA256SUMS.txt 校验
+#    https://github.com/5655-hu/winpercept/releases/tag/v2.0.0
 Get-FileHash .\winpercept.exe -Algorithm SHA256
-# 73d71346d8b1db11c22430bb6529bc977d8a5c6836c59a8c5f54b6d19d865b4b  winpercept.exe
-Get-FileHash .\winpercept-v1.1.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-# de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec  winpercept-v1.1.1-x86_64-pc-windows-msvc.zip
+Get-FileHash .\winpercept-v2.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
-# 或试用 v2.0.0-beta.1 预发布版（CI 构建 SHA-256）：
-# https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-beta.1
-# winpercept-v2.0.0-beta.1-x86_64-pc-windows-msvc.zip : 03b0728589a69da2be583ff490f33cbefdfde4de8e756d24ffa1de945f9d9b6b
-# winpercept.exe                                      : 02effe17201059b63aec9db7260b6a313872789d18ee5a93b90463e31aba8429
+# 上一个稳定版（v1.1.1）：
+# https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
+# winpercept.exe                                : 73d71346d8b1db11c22430bb6529bc977d8a5c6836c59a8c5f54b6d19d865b4b
+# winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
 
 # 2. 在源码仓库内运行本地 npm 启动器（packaging/npm/ 尚未发布至 npmjs.com 官方源；
 #    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\1.1.1）
@@ -250,7 +252,7 @@ winpercept/
 │   ├── wp-core/               # 纯 Rust 核心逻辑与 55 个确定性契约测试
 │   └── wp-cli/                # 单二进制：守护进程、--worker-mode、多通道、WGC/OCR/SoM、MCP 与 CLI
 ├── sdks/
-│   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK（2.0.0b1）
+│   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK + planner（2.0.0）
 ├── extensions/
 │   └── winpercept-bridge/     # 按需开启的 MV3 浏览器扩展原生消息桥接（Edge/Chrome）
 ├── packaging/
@@ -281,7 +283,7 @@ winpercept/
 - [x] **`v1.1.1` 后加固（`main`）**：默认开启 HUD 边框与 `TakeoverMouseTelemetry`、Excel 强制显式 `workbook` 与只读拒绝（`WP-045`）、CDP HTTP/1.1 keep-alive 读取器（`WP-046`）、CDP `origin+loaderId` token 绑定与 `is_trusted: false`（`WP-047`/`OBS-018`）、`type_text` 精确回读守卫与纯乱序 `ValuePattern::SetValue` 自愈（`WP-048`/`OBS-019`）、CI 升至 Node 24（`@v6`）以及 `.github/workflows/release.yml` `SignPath.io` 签名模板（`WP-009`）
 - [x] **`v2.0.0-alpha.1`（已发布 Pre-release，`4950ff4`）**：`ConsentBroker` 与原生确认弹窗、Windows Sandbox 桥接、相对坐标点击（`16x16` 分块 `dHash`）、CDP `list_frames`/`frame_id`/`trusted_input`、MV3 `browser_ext`（`native-host`）、`MSAA` 回退、可选本地 `ONNX` sidecar 管道、扩展 `ch-sys` 写操作（`GetFinalPathNameByHandleW` 与重解析点守卫）、`Office COM`（`Word`/`PowerPoint`/`WPS`）STA 及 `PowerPoint` 序列化修复、Python SDK `2.0.0a1`（`main` Rust `156/156`、SDK `7/7`、Stage 4–5 实机 `12/12`、CDP `10/10`、MV3 `10/10`、`edge://extensions` 影子 DOM G1 修复实机验证通过、`S1 15/15`、`S2 8/8`、`S3 5/6`、`S4 8/9`、`Layer A 6/6`）
 - [x] **`v2.0.0-beta.1`（已发布 Pre-release，`2753136`）**：G1 影子 DOM 预算对齐与 O(1) `RuntimeId` 快路径（`edge://extensions` `e84` 实机验证 `G1_EDGE_PASS`）、`build_release.ps1` 动态版本号、工作区 `2.0.0-beta.1`、Python SDK `2.0.0b1`，`Windows CI` `51040866586` 与 `release.yml` `51042908767` 全绿通过
-- [ ] **`v2.0.0` 正式版（GA）**：启用 `SignPath.io` 代码签名（`WP-009`）、在安装 `WPS` 的环境完成 `KWPS`/`KWPP` 实机验证并发布正式标签
+- [x] **`v2.0.0` 正式版（GA）**：修复 `WP-049`（`cdp.rs` 与 `content_helpers.js` `v: 2` DOM 指纹）、加固 Sandbox 桥接（`bridge.rs`）、修复隐藏 PowerPoint `Item(1)` 回退（`office.rs`）、新增模型无关 `sdks/python/winpercept/planner.py` 与 `eval/real_world_bench.py`（`5/5` 通过）、工作区与 Python SDK 升至 `2.0.0`，并同步 `SECURITY.md` / `CHANGELOG.md`（Rust `158/158`、SDK `12/12`、P0/P1 实机探针全过；`SignPath.io` `WP-009` 延后，本机未安装 `WindowsSandbox.exe` 与 `WPS` `KWPS`/`KWPP`）
 
 ---
 

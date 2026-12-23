@@ -10,7 +10,7 @@ Structured-first UIA3/Win32 observation with zero screenshots by default, hard b
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#quick-start)
-[![Release: v1.1.1](https://img.shields.io/badge/Release-v1.1.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1) [![Pre-release: v2.0.0-beta.1](https://img.shields.io/badge/Pre--release-v2.0.0--beta.1-f59e0b.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-beta.1)
+[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -74,19 +74,22 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 ---
 
-## Verified Results (`v2.0.0-beta.1` & `v1.0.0` Baseline)
+## Verified Results (`v2.0.0` & `v1.0.0` Baseline)
 
 All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
-- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (latest `main`: **156/156 passed** — `89` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` unit + `55` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
-- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (latest `main`: **7/7 passed** in `0.741s`, `0` external dependencies).
+- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (`v2.0.0`: **158/158 passed** — `91` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` unit + `55` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
+- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (`v2.0.0`: **12/12 passed** in `0.767s`, `0` external dependencies, incl. `winpercept.planner`).
 - **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed**:
   - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
   - **Human Takeover**: `0.0002 ms` measured freeze latency (`hotkey_ctrl_alt_pause`), `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
-- **MCP Contract**: `8` tools, `4,526 B` total schema in `v2.0.0-beta.1` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
+- **MCP Contract**: `8` tools, `4,526 B` total schema in `v2.0.0` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
 - **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **`22/23` passed** in `v2.0.0-beta.1` (`S2 8/8`, `S3 5/6` w/ `1` optional Edge `:9222` `skipped_unavailable`, `S4 9/9`), **`0` failed**, **`0` PII leaks**.
-- **`v2.0` Live Integration Probes (`v2.0.0-beta.1`)**: Edge CDP Stage 3 **`10/10` passed** (`list_frames`, isolated-world iframe, `trusted_input`), Stage 4–5 **`12/12` passed** (`ch-sys` writes, local `ONNX` sidecar scrub + fallback, live `Word`/`PowerPoint`), live `edge://extensions` shadow-DOM G1 check **`G1_EDGE_PASS`** (`3` duplicate `"详细信息"` buttons, `0` `REF_NOT_FOUND`), and live Edge MV3 `browser_ext` **`10/10` passed** (on `15205fa`).
+- **`v2.0.0` Live P0/P1 Integration Probes**:
+  - **P0**: `WP-049` & cross-site `OOPIF` (`12/12` PASS), `ConsentBroker` native dialog (`7/7` PASS, `native_popup`, `eng.lock()` blocks concurrent RPCs while open), sandbox bridge (`9/9` PASS; `WindowsSandbox.exe` absent locally), relative visual click (`6/6` PASS), MV3 `browser_ext` recheck (`6/6` + `10/10` PASS), `edge://extensions` shadow-DOM G1 (`G1_EDGE_PASS`).
+  - **P1**: `Office COM` exceptions + hidden PowerPoint (`8/8` PASS; `WPS` `KWPS`/`KWPP` not installed locally), Edge native UI (`6/6` PASS), Chinese IME + complex input (`8/8` PASS, `hkl=0x8040804`), `MSAA`/`ONNX` fallback chain (`8/8` PASS, `VISUAL_CIRCUIT_OPEN` on 4th consecutive visual call).
+- **`v2.0.0` P2 Real-World Multi-App Autonomous Loop (`eval/real_world_bench.py`)**: **`REAL_WORLD_P2_PASS` `5/5`** (`deterministic_autonomous_loop_no_llm_api`, zero fabricated LLM scores): `9,607 B` (`~2,402` est. tokens) vs est. `17,720 B` naive UIA / `626,236 B` screenshot, `5` autonomous recoveries, `0` PII leaks, `0` misclicks.
 - **`Layer A` Deterministic Micro-Benchmarks (`eval/layer_a_bench.py --iterations 20 --strict`)**: **PASS** (`6/6` benchmark groups against `target/release/winpercept.exe`):
   - `observe --mode full` (`N=20`): `134.315 ms` P50 (`193.393 ms` P95), max `2,335 B` / `30` nodes (`100.0%` within `4,096 B` / `40` nodes).
   - `observe --mode diff` (`N=10`): `137.821 ms` P50 (`208.573 ms` P95), max `374 B` (`100.0%` diff mode).
@@ -111,11 +114,12 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHA
   - All 5 mutating channel ops (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`) require an exact per-operation `consent_token` under `Standard` (`CONSENT_REQUIRED` otherwise) and are denied under `Readonly`. Value-carrying ops bind the **full 64-hex `SHA-256` payload hash** into the token scope. On `main`, Excel writes require an explicit absolute drive/UNC `workbook` path canonicalized before hashing (rejecting basenames, relative paths, and `ReadOnly=true` workbooks, with worker-side `excel_guard` TOCTOU re-check; `WP-045`), while mutating CDP ops reject `first`/`active` aliases, fail closed when `loaderId` is missing/`"none"`, bind tokens to `:origin=<sha256>:nav=<loaderId>:url=<sha256>:dom=<sha256>` with same-WebSocket `Page.getFrameTree` + atomic JS URL/DOM re-verification (`WP-047`), and label synthetic DOM clicks `is_trusted: false` (`OBS-018`).
   - Worker-side `ch-sys` reads (`FileStat`, `ReadFileTail`) re-verify the already-opened kernel `File` handle via `GetFinalPathNameByHandleW` against `allowed_read_roots` and the sensitive-path denylist before reading metadata or bytes, closing path check-vs-open (TOCTOU) swap races.
   - **`consent_token` Trust Boundary**: Because `consent_token` (for both UI Tier 2 destructive ops and mutating channel ops) is a deterministic per-operation string returned as `expected_consent_token=<scope>` on `CONSENT_REQUIRED` (`disposition: need_user_approval`), it enforces exact operation scoping and a two-step call barrier—not standalone proof of human approval. True human confirmation depends on the MCP client/host intercepting `CONSENT_REQUIRED` and prompting the user before retrying (see [`SECURITY.md`](./SECURITY.md)).
-- **v2.0 Channel & Visual Controls (`v2.0.0-beta.1`)**:
+- **v2.0 Channel & Visual Controls (`v2.0.0`)**:
   - `ch-sys` writes (`WriteFileText`, `CopyFile`, `MoveFile`) default to `allowed_write_roots = []` (`--allow-write-root <DIR>` to opt in), require exact per-operation `consent_token` under `Standard`, check `FILE_FLAG_OPEN_REPARSE_POINT`, and verify final handles via `GetFinalPathNameByHandleW` before truncating or copying (`1 MiB` write / `16 MiB` copy caps).
-  - `Office COM` (`Word`/`PowerPoint`/`WPS`) writes require an explicit absolute drive/UNC `document` path under `Standard`, refuse `ReadOnly=true` documents, and re-verify `office_guard` on the worker STA thread.
-  - `Edge CDP` defaults to `trusted_input` (`Input.dispatchMouseEvent` / `Input.insertText`, `is_trusted: true`; `synthetic_dom` stays explicit with `is_trusted: false`), supports same-origin `frame_id` isolated worlds (OOPIF fail-closed), and binds `:frame=<id|top>` into the consent token alongside `:origin=`, `:nav=`, `:url=`, and `:dom=`.
-  - `browser_ext` (MV3 WebExtension Native Messaging bridge) is **disabled by default** (`[channels.browser_ext].enabled = false`) and enforces origin/URL/DOM consent binding on approved tabs.
+  - `Office COM` (`Word`/`PowerPoint`/`WPS`) writes require an explicit absolute drive/UNC `document` path under `Standard`, refuse `ReadOnly=true` documents, and re-verify `office_guard` on the worker STA thread; hidden PowerPoint status falls back to `Item(1)`.
+  - `Edge CDP` defaults to `trusted_input` (`Input.dispatchMouseEvent` / `Input.insertText`, `is_trusted: true`; `synthetic_dom` stays explicit with `is_trusted: false`), supports same-origin `frame_id` isolated worlds (cross-site `OOPIF` fails closed on `trusted_input`), binds `:frame=<id|top>` alongside `:origin=`, `:nav=`, `:url=`, and `:dom=`, and uses `WP-049` v2 `__wpTargetMeta` (sorted attrs excluding password `value`, `attrCount`, `disabled`/`readOnly`/`hidden`, inline `on*` handlers, up to 6 ancestor summaries, and `subHash`).
+  - `browser_ext` (MV3 WebExtension Native Messaging bridge) is **disabled by default** (`[channels.browser_ext].enabled = false`) and enforces origin/URL/DOM consent binding with matching `WP-049` v2 `wpTargetMeta` on approved tabs.
+  - Windows Sandbox file bridge (`daemon/bridge.rs`) validates `[A-Za-z0-9_-]{1,64}` frame IDs, caps frames at `4 MiB`, rejects symlinks, and enforces bounded replay filtering (`1024` IDs).
   - Optional `ONNX` sidecar pipe client (`win/onnx.rs`) accepts strictly local `\\.\pipe\<name>` pipes only, sends post-password-redaction frames, scrubs returned labels, drops password-overlapping boxes, and gracefully degrades on error/timeout.
 - **Calibrated Evidence Scope**: `S1`–`S4`, `Layer A`, and `Layer B` (`4`-task `offline_harness_verified`) verify deterministic invariants against controlled WinForms/Canvas/mock-CDP fixtures and local Windows targets. They do not replace extended real-world application testing or an independent third-party security audit.
 
@@ -146,20 +150,18 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHA
 
 ### Install & Verify (GitHub Releases & In-Repo Packaging)
 
-Download `winpercept-v1.1.1-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v1.1.1`)](https://github.com/5655-hu/winpercept/releases/tag/v1.1.1), or run the in-repo launcher from a local checkout:
+Download `winpercept-v2.0.0-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v2.0.0`)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.0) and verify against `SHA256SUMS.txt` on the release page, or run the in-repo launcher from a local checkout:
 
 ```powershell
-# 1. Recommended today: Download from GitHub Releases v1.1.1 and verify SHA-256
-#    https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
+# 1. Recommended: Download v2.0.0 from GitHub Releases and verify SHA-256 against SHA256SUMS.txt
+#    https://github.com/5655-hu/winpercept/releases/tag/v2.0.0
 Get-FileHash .\winpercept.exe -Algorithm SHA256
-# 73d71346d8b1db11c22430bb6529bc977d8a5c6836c59a8c5f54b6d19d865b4b  winpercept.exe
-Get-FileHash .\winpercept-v1.1.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-# de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec  winpercept-v1.1.1-x86_64-pc-windows-msvc.zip
+Get-FileHash .\winpercept-v2.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
-# Or try the v2.0.0-beta.1 Pre-release (CI-built SHA-256):
-# https://github.com/5655-hu/winpercept/releases/tag/v2.0.0-beta.1
-# winpercept-v2.0.0-beta.1-x86_64-pc-windows-msvc.zip : 03b0728589a69da2be583ff490f33cbefdfde4de8e756d24ffa1de945f9d9b6b
-# winpercept.exe                                      : 02effe17201059b63aec9db7260b6a313872789d18ee5a93b90463e31aba8429
+# Previous stable release (v1.1.1):
+# https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
+# winpercept.exe                                : 73d71346d8b1db11c22430bb6529bc977d8a5c6836c59a8c5f54b6d19d865b4b
+# winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
 
 # 2. Local npm launcher inside a checkout (packaging/npm/ is NOT yet published to npmjs.com;
 #    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\1.1.1)
@@ -251,7 +253,7 @@ winpercept/
 │   ├── wp-core/               # Pure-Rust core logic & 55 deterministic contract tests
 │   └── wp-cli/                # Single binary: daemon, --worker-mode, channels, WGC/OCR/SoM, MCP & CLI
 ├── sdks/
-│   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK (2.0.0b1)
+│   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK + planner (2.0.0)
 ├── extensions/
 │   └── winpercept-bridge/     # Opt-in MV3 WebExtension Native Messaging bridge (Edge/Chrome)
 ├── packaging/
@@ -282,7 +284,7 @@ winpercept/
 - [x] **Post-`v1.1.1` Hardening (`main`)**: Default-on HUD border + `TakeoverMouseTelemetry`, mandatory Excel `workbook` + read-only refusal (`WP-045`), CDP HTTP/1.1 keep-alive reader (`WP-046`), CDP `origin+loaderId` consent binding + `is_trusted: false` (`WP-047`/`OBS-018`), `type_text` exact readback guard + pure-reordering `ValuePattern::SetValue` self-healing (`WP-048`/`OBS-019`), Node 24 (`@v6`) CI actions, and `.github/workflows/release.yml` `SignPath.io` template (`WP-009`)
 - [x] **`v2.0.0-alpha.1` (published Pre-release on `4950ff4`)**: `ConsentBroker` + native consent dialog + Windows Sandbox bridge, capture-bound relative clicking (`16x16` tile `dHash`), CDP `list_frames`/`frame_id`/`trusted_input`, MV3 `browser_ext` (`native-host`), `MSAA` fallback, optional local `ONNX` sidecar pipe, extended `ch-sys` write ops (`GetFinalPathNameByHandleW` + reparse guard), `Office COM` (`Word`/`PowerPoint`/`WPS`) STA + `PowerPoint` serde fix, and Python SDK `2.0.0a1` (`156/156` Rust on `main`, `7/7` SDK, `12/12` Stage 4–5 live, `10/10` CDP, `10/10` MV3, live `edge://extensions` shadow-DOM G1 fix verified, `S1 15/15`, `S2 8/8`, `S3 5/6`, `S4 8/9`, `Layer A 6/6`)
 - [x] **`v2.0.0-beta.1` (published Pre-release on `2753136`)**: G1 shadow-DOM limits + O(1) `RuntimeId` fast-path (live-verified `G1_EDGE_PASS` on `edge://extensions` `e84`), dynamic `build_release.ps1` version, workspace `2.0.0-beta.1`, Python SDK `2.0.0b1`, `Windows CI` `51040866586` & `release.yml` `51042908767` PASS
-- [ ] **`v2.0.0` GA**: Activate `SignPath.io` Authenticode signing (`WP-009`), live-verify `WPS` COM (`KWPS`/`KWPP`) where installed, and cut final GA release tag
+- [x] **`v2.0.0` GA**: Closed `WP-049` (`v: 2` DOM fingerprint in `cdp.rs` + `content_helpers.js`), hardened sandbox bridge (`bridge.rs`), fixed hidden PowerPoint `Item(1)` fallback (`office.rs`), added model-agnostic `sdks/python/winpercept/planner.py` + `eval/real_world_bench.py` (`5/5` PASS), bumped workspace & Python SDK to `2.0.0`, and refreshed `SECURITY.md` / `CHANGELOG.md` (`158/158` Rust, `12/12` SDK, P0/P1 live probes PASS; `SignPath.io` `WP-009` deferred, `WindowsSandbox.exe` & `WPS` `KWPS`/`KWPP` absent on verification host)
 
 ---
 

@@ -5,6 +5,32 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-23
+
+### Security & Fixes (since `2.0.0-beta.1`)
+- **CDP & MV3 DOM Fingerprint Hardening (`WP-049`, `crates/wp-cli/src/channels/cdp.rs`, `extensions/winpercept-bridge/content_helpers.js`, `d88bf7f`)**:
+  - Upgraded `__wpTargetMeta` / `wpTargetMeta` to `v: 2` with dual-32-bit FNV-1a (`__wpHashStr` / `wpHashStr`), hashing sorted `el.attributes` (skipping password `value`), `attrCount`, `disabled`/`readOnly`/`hidden`, inline `on*` JS handler properties via `Function.prototype.toString`, up to 6 ancestor summaries (structural/form/link/`on*` attributes), and subtree HTML (`subHash`, skipping raw `innerHTML` if `hasPwdChild`).
+  - Verified live via `WP-049` & cross-site `OOPIF` probe (`12/12` PASS: cross-site `127.0.0.1` vs `localhost` `OOPIF` fails closed on `trusted_input` and succeeds on explicit `synthetic_dom` with `is_trusted: false`) and MV3 recheck (`6/6` + `10/10` PASS).
+- **Windows Sandbox Bridge Hardening (`crates/wp-cli/src/daemon/bridge.rs`, `ipc.rs`, `d88bf7f`)**:
+  - Enforced `is_valid_bridge_id` (`[A-Za-z0-9_-]{1,64}`), `MAX_BRIDGE_FRAME_BYTES` (`4 MiB`), `symlink_metadata().is_file()` checks, and bounded `BridgeReplayFilter` (`MAX_REPLAY_IDS = 1024`) via `poll_bridge_once_with_replay` (`9/9` live bridge probe PASS).
+- **Hidden PowerPoint `office status` Fallback (`crates/wp-cli/src/channels/office.rs`, `d88bf7f`)**:
+  - Fell back to `coll.Item(1)` when `ActivePresentation`/`ActiveDocument` fails and `Count >= 1` (`8/8` Office exception live probe PASS, including `ReadOnly` refusal and basename/closed-doc rejection).
+
+### Added (since `2.0.0-beta.1`)
+- **Model-Agnostic Autonomous Planner & Real-World Benchmark (`sdks/python/winpercept/planner.py`, `eval/real_world_bench.py`, `d88bf7f`)**:
+  - Added zero-dependency `AutonomousRunner`, `RecoveryPolicy`, `ConsentChallenge`, `StepContext`, `StepOutcome`, `StepTelemetry`, `LoopRunReport`, and `extract_expected_consent_token` outside `wp-core` (preserving vendor/model neutrality).
+  - Added 5 unit tests in `sdks/python/tests/test_planner.py` (`12/12` Python SDK tests PASS) and 5-task live benchmark `eval/real_world_bench.py` (`REAL_WORLD_P2_PASS` `5/5`, `deterministic_autonomous_loop_no_llm_api`, `9,607 B` / `~2,402` est. tokens, `5` recoveries, `0` PII leaks, `0` misclicks).
+
+### Changed
+- **General Availability Release Bump (`2.0.0`)**:
+  - Bumped workspace (`wp-core`, `wp-cli`) from `2.0.0-beta.1` to `2.0.0` and Python SDK from `2.0.0b1` to `2.0.0` (`Development Status :: 5 - Production/Stable`).
+  - Refreshed `SECURITY.md` with `:frame=<id|top>`, `WP-049` v2 DOM fingerprint scope, `ch-sys` write / `Office COM` / `browser_ext` consent rows, sandbox bridge hardening, and `native_popup` concurrency notes.
+- **Known Boundaries**:
+  - Release binaries remain unsigned pending `SignPath.io` activation (`WP-009`, deferred).
+  - `WindowsSandbox.exe` and `WPS` (`KWPS.Application` / `KWPP.Application`) were not installed on the verification host and remain unverified live on that host.
+  - While `ConsentBroker`'s `native_popup` dialog is open, `eng.lock()` blocks concurrent RPCs (`Ctrl+Alt+Pause` remains responsive on its own thread).
+  - Standalone `right_click`, `middle_click`, and `scroll` (wheel) are not separate `ActionKind` verbs yet.
+
 ## [2.0.0-beta.1] - 2026-12-22
 
 ### Fixed & Changed

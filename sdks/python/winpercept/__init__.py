@@ -30,7 +30,7 @@ from .types import (
     WpErrorData,
 )
 
-__version__ = "2.0.0b1"
+__version__ = "2.0.0"
 
 __all__ = [
     "__version__",
