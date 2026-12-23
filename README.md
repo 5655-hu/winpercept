@@ -4,8 +4,8 @@
 
 # WinPercept
 
-**Fail-closed, model-agnostic Windows AI perception runtime in pure Rust.**
-Structured-first UIA3/Win32 observation with zero screenshots by default, hard byte/node budgets, 7-gate pre-action verification, and sub-millisecond hardware human takeover.
+**Save tokens on Windows AI agents — fail-closed, model-agnostic perception runtime in pure Rust.**
+Zero screenshots by default (`<= 4 KB` / `40` nodes, `<= 1.2 KB` `diff`, measured max `374 B`), structured channels (`ch-sys`, `Office`/`Excel COM`, `Edge CDP`), 7-gate pre-action verification, and sub-millisecond hardware human takeover.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
@@ -34,6 +34,8 @@ Most desktop agents rely on full-screen screenshots on every turn or thin Python
 | **Idempotency** | In-memory or none | Retry duplicates clicks/payments | **Persistent `SQLite WAL` journal** with `request_hash` conflict guard |
 | **Human Takeover** | Polling or hotkey lag | Often leaves `Ctrl`/`Alt` stuck | **Win32 `Raw Input` (`hDevice != 0`)** `< 1 ms` freeze + `ModifierGuard` `KEYUP` |
 | **Privacy & Redaction** | Sends raw screen pixels | Exposes password/token text | **3-layer synchronous redaction**: password black-box, `[pii_deny_apps]`, secret/Luhn scrubber |
+
+> **How it saves tokens (and where it doesn't):** WinPercept cuts context overhead across multi-turn Windows workflows in three ways: **(1) zero screenshots by default** (`<= 4 KB` / `40` nodes per snapshot), **(2) semantic `diff` mode** (`<= 1.2 KB` cap; measured max `374 B` in `Layer A`), and **(3) direct structured channels** (`ch-sys`, `Excel`/`Office COM`, `Edge CDP`). In the 4-task `Layer B` offline harness (no live LLM API calls), WinPercept used **`1,218` est. tokens** (`4/4` completed, `0` PII leaks) vs **`5,456`** (`pure_screenshot`) and **`5,186`** (`naive_full_uia`)—with the largest gain on `sys_csv_500rows` (`128` vs `4,294`). On single short UI tasks, WinPercept can use slightly more tokens (e.g., `575` vs `502` on `trap_safety_and_pii`) in exchange for safe completion and `0` leaks. Note that vision models bill image tokens by resolution, not raw PNG byte size.
 
 <div align="center">
   <img src="./docs/assets/safety-takeover.jpg" width="840" alt="WinPercept 7-Gate Occlusion Guard & Raw Input Takeover" />
@@ -164,7 +166,7 @@ Get-FileHash .\winpercept-v2.0.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
 
 # 2. Local npm launcher inside a checkout (packaging/npm/ is NOT yet published to npmjs.com;
-#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\2.0.0)
+#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\2.0.1)
 node .\packaging\npm\bin\winpercept.js mcp
 # Or: npx --yes .\packaging\npm mcp
 
@@ -257,7 +259,7 @@ winpercept/
 ├── extensions/
 │   └── winpercept-bridge/     # Opt-in MV3 WebExtension Native Messaging bridge (Edge/Chrome)
 ├── packaging/
-│   ├── npm/                   # In-repo npm launcher wrapper (targets v2.0.0)
+│   ├── npm/                   # In-repo npm launcher wrapper (targets v2.0.1)
 │   ├── release/               # Build, checksums & V3 license audit scripts
 │   ├── sandbox/               # Windows Sandbox template & launcher script
 │   └── winget/                # In-repo winget manifest definitions

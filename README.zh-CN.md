@@ -4,8 +4,8 @@
 
 # WinPercept
 
-**纯 Rust 打造的防误点（Fail-Closed）、模型无关 Windows AI 感知运行时。**
-默认零截图、结构化通道优先、本地强制字节/节点硬预算、7 重动作前校验，以及亚毫秒级硬件输入接管。
+**更省 Token 的纯 Rust 防误点（Fail-Closed）、模型无关 Windows AI 感知运行时。**
+默认零截图（`<= 4 KB` / `40` 节点，`diff` 上限 `<= 1.2 KB`、实测最大 `374 B`）、结构化通道优先（`ch-sys`、`Office`/`Excel COM`、`Edge CDP`）、7 重动作前校验，以及亚毫秒级硬件输入接管。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
@@ -34,6 +34,8 @@
 | **幂等防重放** | 纯内存或缺失 | 断线重试重复点击/付款 | **持久化 `SQLite WAL` 幂等日志** + `request_hash` 冲突拦截 |
 | **人工即时接管** | 轮询或热键延迟 | 强停易遗留卡键 | **Win32 `Raw Input`（`hDevice != 0`）** `< 1 ms` 冻结 + `ModifierGuard` 释放 `KEYUP` |
 | **隐私与敏感信息** | 整屏原图直出 | 暴露密码框或密钥文本 | **三层出站前同步脱敏**：密码黑盒、`[pii_deny_apps]`、正则/Luhn 银行卡脱敏 |
+
+> **如何省 Token（以及边界说明）：** WinPercept 主要靠三点在多轮 Windows 操作中省上下文：**（1）默认 0 截图**（单次快照硬顶 `<= 4 KB` / `40` 节点）；**（2）语义 `diff` 增量模式**（硬顶 `<= 1.2 KB`，`Layer A` 实测最大 `374 B`）；**（3）直接走结构化通道**（`ch-sys`、`Excel`/`Office COM`、`Edge CDP`）。在 `Layer B` 4 任务离线框架测试中（未调用真实大模型 API），WinPercept 合计 **`1,218` 预估 Token**（`4/4` 完成、`0` 泄露），对比 **`5,456`**（`pure_screenshot`）和 **`5,186`**（`naive_full_uia`）；其中最大收益来自 `sys_csv_500rows`（`128` 对比 `4,294`）。在个别短 UI 任务上 Token 可能略多（如 `trap_safety_and_pii` 为 `575` 对比 `502`），换取的是安全完成与 `0` 隐私泄露。另注：视觉模型按分辨率计费，不按 PNG 文件字节数线性计费。
 
 <div align="center">
   <img src="./docs/assets/safety-takeover.jpg" width="840" alt="WinPercept 7重遮挡校验与亚毫秒级硬件接管" />
@@ -164,7 +166,7 @@ Get-FileHash .\winpercept-v2.0.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
 
 # 2. 在源码仓库内运行本地 npm 启动器（packaging/npm/ 尚未发布至 npmjs.com 官方源；
-#    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\2.0.0）
+#    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\2.0.1）
 node .\packaging\npm\bin\winpercept.js mcp
 # 或：npx --yes .\packaging\npm mcp
 
@@ -256,7 +258,7 @@ winpercept/
 ├── extensions/
 │   └── winpercept-bridge/     # 按需开启的 MV3 浏览器扩展原生消息桥接（Edge/Chrome）
 ├── packaging/
-│   ├── npm/                   # 仓库内 npm 启动器（对应 v2.0.0）
+│   ├── npm/                   # 仓库内 npm 启动器（对应 v2.0.1）
 │   ├── release/               # 构建脚本、校验和与 V3 许可证审计
 │   ├── sandbox/               # Windows Sandbox 模板与启动脚本
 │   └── winget/                # 仓库内 winget 清单定义

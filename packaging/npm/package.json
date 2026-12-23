@@ -1,7 +1,7 @@
 {
   "name": "winpercept",
-  "version": "2.0.0",
-  "description": "Fail-closed Windows AI perception runtime (zero screenshots by default) with 8-tool MCP server and CLI.",
+  "version": "2.0.1",
+  "description": "Token-saving, fail-closed Windows AI perception runtime (0 screenshots by default, <= 4 KB / <= 1.2 KB diff) with 8-tool MCP server and CLI.",
   "license": "Apache-2.0",
   "author": "WinPercept Contributors",
   "homepage": "https://github.com/5655-hu/winpercept",
