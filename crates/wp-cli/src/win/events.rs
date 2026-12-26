@@ -62,6 +62,9 @@ struct WatchInner {
     dirty_hwnds: HashMap<u64, bool>,
     win_epoch: u64,
     last_event_ms: Option<u64>,
+    last_event_ms_by_hwnd: HashMap<u64, u64>,
+    last_non_location_event_ms_by_hwnd: HashMap<u64, u64>,
+    last_global_transition_ms: Option<u64>,
     last_coalesce_ms: HashMap<(u64, &'static str, String), u64>,
     last_location_change_by_hwnd: HashMap<u64, u64>,
     last_location_change_global: Option<u64>,
@@ -79,6 +82,9 @@ impl WatchInner {
             dirty_hwnds: HashMap::new(),
             win_epoch: 0,
             last_event_ms: None,
+            last_event_ms_by_hwnd: HashMap::new(),
+            last_non_location_event_ms_by_hwnd: HashMap::new(),
+            last_global_transition_ms: None,
             last_coalesce_ms: HashMap::new(),
             last_location_change_by_hwnd: HashMap::new(),
             last_location_change_global: None,
@@ -122,6 +128,10 @@ impl WatchShared {
             guard.dirty_all = true;
             if hwnd != 0 {
                 guard.dirty_hwnds.insert(hwnd, true);
+                guard.last_event_ms_by_hwnd.insert(hwnd, now);
+                if !is_location_change {
+                    guard.last_non_location_event_ms_by_hwnd.insert(hwnd, now);
+                }
             }
 
             if is_location_change {
@@ -129,6 +139,10 @@ impl WatchShared {
                     guard.last_location_change_by_hwnd.insert(hwnd, now);
                 }
                 guard.last_location_change_global = Some(now);
+            }
+
+            if bump_epoch || kind == "foreground" {
+                guard.last_global_transition_ms = Some(now);
             }
 
             if bump_epoch {
@@ -141,6 +155,8 @@ impl WatchShared {
                     guard.dead_hwnds.push(hwnd);
                 }
                 guard.last_location_change_by_hwnd.remove(&hwnd);
+                guard.last_event_ms_by_hwnd.remove(&hwnd);
+                guard.last_non_location_event_ms_by_hwnd.remove(&hwnd);
                 guard.last_refresh_ms.remove(&hwnd);
                 guard.dirty_hwnds.remove(&hwnd);
                 guard.last_coalesce_ms.retain(|k, _| k.0 != hwnd);
@@ -204,6 +220,45 @@ impl WatchShared {
             Some(&ts) => now.saturating_sub(ts) <= 200,
             None => false,
         }
+    }
+
+    fn is_clean_within(&self, hwnd: u64, max_age_ms: u64) -> bool {
+        let now = self.now_ms();
+        let Ok(g) = self.inner.lock() else {
+            return false;
+        };
+        if !g.watched_hwnds.contains(&hwnd) {
+            return false;
+        }
+        if g.dirty_hwnds.get(&hwnd) != Some(&false) {
+            return false;
+        }
+        match g.last_refresh_ms.get(&hwnd) {
+            Some(&ts) => now.saturating_sub(ts) <= max_age_ms,
+            None => false,
+        }
+    }
+
+    fn last_relevant_event_ms(&self, hwnd: u64) -> Option<u64> {
+        let g = self.inner.lock().ok()?;
+        let per_hwnd = g.last_non_location_event_ms_by_hwnd.get(&hwnd).copied();
+        let global_tr = g.last_global_transition_ms;
+        match (per_hwnd, global_tr) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    fn relevant_event_stamp(&self, hwnd: u64) -> (Option<u64>, Option<u64>) {
+        let Ok(g) = self.inner.lock() else {
+            return (None, None);
+        };
+        (
+            g.last_event_ms_by_hwnd.get(&hwnd).copied(),
+            g.last_global_transition_ms,
+        )
     }
 }
 
@@ -858,6 +913,50 @@ impl WatchCache {
         }
     }
 
+    /// Capture the pre-walk event stamp for `hwnd` so `mark_refreshed_if_clean` only clears
+    /// dirty state when zero events hit `hwnd` (or global transitions) during the walk.
+    pub fn event_stamp(&self, hwnd: u64) -> (Option<u64>, Option<u64>) {
+        self.shared.relevant_event_stamp(hwnd)
+    }
+
+    /// Mark `hwnd` clean only if no event hit `hwnd` (or global transitions) since `stamp`.
+    pub fn mark_refreshed_if_clean(&self, hwnd: u64, stamp: (Option<u64>, Option<u64>)) {
+        let now = self.shared.now_ms();
+        if let Ok(mut g) = self.shared.inner.lock() {
+            let cur_hwnd = g.last_event_ms_by_hwnd.get(&hwnd).copied();
+            let cur_global = g.last_global_transition_ms;
+            if cur_hwnd == stamp.0 && cur_global == stamp.1 {
+                g.dirty_hwnds.insert(hwnd, false);
+                g.dirty_all = false;
+                g.last_refresh_ms.insert(hwnd, now);
+            }
+        }
+    }
+
+    /// Returns `true` iff `hwnd` is actively watched, has zero dirty events since last refresh,
+    /// and its last refresh age is `<= max_age_ms`.
+    pub fn is_clean_within(&self, hwnd: u64, max_age_ms: u64) -> bool {
+        self.shared.is_clean_within(hwnd, max_age_ms)
+    }
+
+    /// Collect events since `since_seq` with zero sleep (used when direct readback already
+    /// verified the action outcome).
+    pub fn snapshot_since(
+        &mut self,
+        hwnd: u64,
+        since_seq: u64,
+        takeover_flag: &AtomicBool,
+    ) -> SettleOutcome {
+        self.sweep_dead_hwnds();
+        let aborted = takeover_flag.load(Ordering::SeqCst);
+        let snap = self.snapshot_events(hwnd, since_seq, aborted);
+        SettleOutcome {
+            events: snap.events,
+            aborted_by_takeover: aborted,
+            settle_elapsed_ms: 0,
+        }
+    }
+
     /// Returns `true` if G6 2-sample geometry stability check is required:
     /// either `hwnd` is unwatched OR it saw `EVENT_OBJECT_LOCATIONCHANGE` / `BoundingRectangle` within the last `200ms`.
     pub fn needs_stability_check(&self, hwnd: u64) -> bool {
@@ -1006,7 +1105,9 @@ impl WatchCache {
 
             let quiet_remaining = if now >= min_deadline {
                 let now_shared = self.shared.now_ms();
-                let last_ev = self.shared.inner.lock().ok().and_then(|g| g.last_event_ms);
+                // Ignore continuous location_change noise on sibling animated widgets;
+                // debounce only on target non-location UI events and global modal/focus transitions.
+                let last_ev = self.shared.last_relevant_event_ms(hwnd);
                 match last_ev {
                     Some(ts) => {
                         let since_last = now_shared.saturating_sub(ts);
@@ -1093,5 +1194,59 @@ mod tests {
             false,
         );
         assert!(shared.needs_stability_check(watched_hwnd));
+    }
+
+    #[test]
+    fn watch_shared_clean_within_and_non_location_settle_debounce() {
+        let shared = WatchShared::new();
+        let wake = Arc::new((Mutex::new(0u64), Condvar::new()));
+        let hwnd = 0x2222_u64;
+        assert!(!shared.is_clean_within(hwnd, 1500));
+
+        {
+            let mut g = shared.inner.lock().unwrap();
+            g.watched_hwnds.push(hwnd);
+            g.dirty_hwnds.insert(hwnd, false);
+            g.last_refresh_ms.insert(hwnd, shared.now_ms());
+        }
+        assert!(shared.is_clean_within(hwnd, 1500));
+
+        // location_change marks dirty (so clean-diff falls back to walk) but must NOT
+        // advance last_relevant_event_ms (so settle debounce is not starved by animation).
+        shared.record_event(
+            &wake,
+            hwnd,
+            "location_change",
+            "child_moved".into(),
+            true,
+            false,
+            false,
+        );
+        assert!(!shared.is_clean_within(hwnd, 1500));
+        assert_eq!(shared.last_relevant_event_ms(hwnd), None);
+
+        // Non-location property_changed event advances last_relevant_event_ms.
+        shared.record_event(
+            &wake,
+            hwnd,
+            "property_changed",
+            "Value".into(),
+            false,
+            false,
+            false,
+        );
+        assert!(shared.last_relevant_event_ms(hwnd).is_some());
+
+        // Destroy clears per-HWND tracking maps.
+        shared.record_event(
+            &wake,
+            hwnd,
+            "object_destroy",
+            "window_destroyed".into(),
+            false,
+            true,
+            true,
+        );
+        assert!(!shared.is_clean_within(hwnd, 1500));
     }
 }

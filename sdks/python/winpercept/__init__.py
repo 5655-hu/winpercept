@@ -11,6 +11,13 @@ from .planner import (
     StepTelemetry,
     extract_expected_consent_token,
 )
+from .playbook import (
+    ControlSelector,
+    Playbook,
+    PlaybookReport,
+    PlaybookRunner,
+    PlaybookStep,
+)
 from .types import (
     ActionReceipt,
     BatchReceipt,
@@ -30,7 +37,7 @@ from .types import (
     WpErrorData,
 )
 
-__version__ = "2.0.1"
+__version__ = "2.1.0"
 
 __all__ = [
     "__version__",
@@ -38,6 +45,11 @@ __all__ = [
     "WinPerceptConnectionError",
     "WinPerceptError",
     "default_pipe_name",
+    "ControlSelector",
+    "Playbook",
+    "PlaybookStep",
+    "PlaybookRunner",
+    "PlaybookReport",
     "Rect",
     "RelativePoint",
     "WindowSummary",

@@ -19,6 +19,21 @@ fn default_true() -> bool {
     true
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// Optional fail-closed metadata allowing `WalkWindow` to skip UIA traversal when a watched
+/// window is clean, recent, and unchanged in title/rect/DPI/foreground state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanWindowCheck {
+    pub max_age_ms: u64,
+    pub expected_title: String,
+    pub expected_rect: Rect,
+    pub expected_dpi: u32,
+    pub expected_foreground: bool,
+}
+
 fn default_quiet_ms() -> u64 {
     200
 }
@@ -740,6 +755,8 @@ pub enum WorkerRequest {
         timeout_ms: u64,
         #[serde(default = "default_true")]
         enable_msaa_fallback: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clean_check: Option<CleanWindowCheck>,
     },
     HitTest5Pt {
         hwnd: u64,
@@ -813,6 +830,10 @@ pub enum WorkerResponse {
         elapsed_ms: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         a11y_backend: Option<String>,
+    },
+    WindowTreeUnchanged {
+        window: WindowSummary,
+        elapsed_ms: f64,
     },
     HitTestResult {
         hwnd_matches: usize,
@@ -1009,6 +1030,8 @@ pub struct BatchRequest {
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub max_steps: Option<usize>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_delta: bool,
 }
 
 /// Per-step result inside `BatchReceipt`.

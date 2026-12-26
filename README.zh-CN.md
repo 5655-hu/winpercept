@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#快速开始)
-[![Release: v2.0.1](https://img.shields.io/badge/Release-v2.0.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.1)
+[![Release: v2.1.0](https://img.shields.io/badge/Release-v2.1.0-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.1.0)
 
 [English](./README.md) | **简体中文**
 
@@ -185,13 +185,13 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 ### 安装与校验（GitHub Releases 与仓库内分发包定义）
 
-推荐直接从 [GitHub Releases（`v2.0.1`）](https://github.com/5655-hu/winpercept/releases/tag/v2.0.1) 下载预编译产物并对照页面附带的 `SHA256SUMS.txt` 校验，或在本地克隆后使用仓库内已校验的打包启动器：
+推荐直接从 [GitHub Releases（`v2.1.0`）](https://github.com/5655-hu/winpercept/releases/tag/v2.1.0) 下载预编译产物并对照页面附带的 `SHA256SUMS.txt` 校验，或在本地克隆后使用仓库内已校验的打包启动器：
 
 ```powershell
-# 1. 推荐方式：从 GitHub Releases v2.0.1 下载并对照 SHA256SUMS.txt 校验
-#    https://github.com/5655-hu/winpercept/releases/tag/v2.0.1
+# 1. 推荐方式：从 GitHub Releases v2.1.0 下载并对照 SHA256SUMS.txt 校验
+#    https://github.com/5655-hu/winpercept/releases/tag/v2.1.0
 Get-FileHash .\winpercept.exe -Algorithm SHA256
-Get-FileHash .\winpercept-v2.0.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-FileHash .\winpercept-v2.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
 # 上一个稳定版（v1.1.1）：
 # https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
@@ -287,7 +287,7 @@ winpercept/
 │   ├── wp-core/               # 纯 Rust 核心逻辑与 55 个确定性契约测试
 │   └── wp-cli/                # 单二进制：守护进程、--worker-mode、多通道、WGC/OCR/SoM、MCP 与 CLI
 ├── sdks/
-│   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK + planner（2.0.1）
+│   └── python/                # 零外部依赖的异步 ctypes 命名管道 Python SDK + planner + playbook（2.1.0）
 ├── extensions/
 │   └── winpercept-bridge/     # 按需开启的 MV3 浏览器扩展原生消息桥接（Edge/Chrome）
 ├── packaging/

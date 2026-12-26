@@ -246,11 +246,13 @@ fn collect_live_candidates(
         },
         is_password,
     });
-    let children = crate::win::fetch_children(
+    let c_role = unsafe { elem.CachedControlType().unwrap_or(UIA_CustomControlTypeId) };
+    let children = crate::win::fetch_children_for_type(
         automation,
         elem,
         ctrl_cond,
         cache_req,
+        c_role,
         depth,
         G1_TIMEOUT_MS,
         start,
@@ -279,7 +281,8 @@ pub(crate) fn find_live_element_g1(
     target_fp: &ElementFingerprint,
 ) -> Result<LiveTarget, WpError> {
     let hwnd = HWND(hwnd_raw as usize as *mut _);
-    let (cache_req, ctrl_cond) = crate::win::build_cache_request(automation)?;
+    let session = crate::win::get_uia_session()?;
+    let (cache_req, ctrl_cond) = (session.walk_cache_req, session.ctrl_cond);
     let root_elem = unsafe {
         automation
             .ElementFromHandleBuildCache(hwnd, &cache_req)
@@ -580,20 +583,21 @@ fn rect_within_tol(a: RECT, b: Rect, tol: i32) -> bool {
         && (a.bottom - b.bottom).abs() <= tol
 }
 
-unsafe fn elem_matches_fingerprint(
+unsafe fn elem_matches_fingerprint_cached(
     automation: &IUIAutomation,
     el: &IUIAutomationElement,
+    cache_req: &windows::Win32::UI::Accessibility::IUIAutomationCacheRequest,
     target_fp: &ElementFingerprint,
     live_rect: Rect,
 ) -> bool {
     if let Some(target_rid) = target_fp.runtime_id.as_known() {
         if !target_rid.is_empty() {
-            // Walk up to 4 parent levels via ControlViewWalker::GetParentElement
+            // Walk up to 4 parent levels via ControlViewWalker::GetParentElementBuildCache
             // so child labels/icons inside composite controls match the parent target.
             let walker = automation.ControlViewWalker().ok();
             let mut cur = el.clone();
             for level in 0..=4 {
-                if let Evidence::Known(hit_rid) = crate::win::read_runtime_id(&cur) {
+                if let Evidence::Known(hit_rid) = crate::win::read_cached_runtime_id(&cur) {
                     if hit_rid == *target_rid {
                         return true;
                     }
@@ -604,7 +608,7 @@ unsafe fn elem_matches_fingerprint(
                 let Some(ref w) = walker else {
                     break;
                 };
-                match w.GetParentElement(&cur) {
+                match w.GetParentElementBuildCache(&cur, cache_req) {
                     Ok(parent) => cur = parent,
                     Err(_) => break,
                 }
@@ -615,26 +619,26 @@ unsafe fn elem_matches_fingerprint(
 
     // Fallback when RuntimeId is absent: require matching role, matching name/automation_id,
     // AND rect within ±4px of live_rect (never accept a smaller same-window occluding overlay).
-    let hit_ct = el.CurrentControlType().unwrap_or(UIA_CustomControlTypeId);
+    let hit_ct = el.CachedControlType().unwrap_or(UIA_CustomControlTypeId);
     let hit_role = crate::win::control_type_name(hit_ct);
     if hit_role != target_fp.role {
         return false;
     }
 
-    let hit_rect = el.CurrentBoundingRectangle().unwrap_or_default();
+    let hit_rect = el.CachedBoundingRectangle().unwrap_or_default();
     if !rect_within_tol(hit_rect, live_rect, 4) {
         return false;
     }
 
     if let Some(expected_name) = target_fp.name.as_known() {
-        let hit_name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+        let hit_name = el.CachedName().map(|b| b.to_string()).unwrap_or_default();
         if hit_name != *expected_name {
             return false;
         }
     }
     if let Some(expected_aid) = target_fp.automation_id.as_known() {
         let hit_aid = el
-            .CurrentAutomationId()
+            .CachedAutomationId()
             .map(|b| b.to_string())
             .unwrap_or_default();
         if hit_aid != *expected_aid {
@@ -657,11 +661,15 @@ pub(crate) unsafe fn is_hud_overlay_hwnd(hwnd: HWND) -> bool {
     cls == "WinPerceptHudOverlay"
 }
 
-unsafe fn is_hud_overlay_element(automation: &IUIAutomation, el: &IUIAutomationElement) -> bool {
+unsafe fn is_hud_overlay_element_cached(
+    automation: &IUIAutomation,
+    el: &IUIAutomationElement,
+    cache_req: &windows::Win32::UI::Accessibility::IUIAutomationCacheRequest,
+) -> bool {
     let walker = automation.ControlViewWalker().ok();
     let mut cur = el.clone();
     for level in 0..=4 {
-        if let Ok(cls) = cur.CurrentClassName() {
+        if let Ok(cls) = cur.CachedClassName() {
             if cls.to_string() == "WinPerceptHudOverlay" {
                 return true;
             }
@@ -672,7 +680,7 @@ unsafe fn is_hud_overlay_element(automation: &IUIAutomation, el: &IUIAutomationE
         let Some(ref w) = walker else {
             break;
         };
-        match w.GetParentElement(&cur) {
+        match w.GetParentElementBuildCache(&cur, cache_req) {
             Ok(parent) => cur = parent,
             Err(_) => break,
         }
@@ -713,6 +721,7 @@ pub(crate) fn check_gate_g5(
         },
     ];
 
+    let g5_cache_req = crate::win::get_uia_session()?.g5_cache_req;
     let mut hwnd_matches = 0usize;
     let mut uia_matches = 0usize;
     let mut center_hwnd_ok = false;
@@ -741,17 +750,23 @@ pub(crate) fn check_gate_g5(
             }
 
             let mut uia_ok = false;
-            if let Ok(el) = automation.ElementFromPoint(pt) {
-                if is_hud_overlay_element(automation, &el)
-                    || elem_matches_fingerprint(automation, &el, target_fp, live_rect)
+            if let Ok(el) = automation.ElementFromPointBuildCache(pt, &g5_cache_req) {
+                if is_hud_overlay_element_cached(automation, &el, &g5_cache_req)
+                    || elem_matches_fingerprint_cached(
+                        automation,
+                        &el,
+                        &g5_cache_req,
+                        target_fp,
+                        live_rect,
+                    )
                 {
                     uia_ok = true;
                 } else if occluder_desc.is_none() {
-                    let hit_ct = el.CurrentControlType().unwrap_or(UIA_CustomControlTypeId);
+                    let hit_ct = el.CachedControlType().unwrap_or(UIA_CustomControlTypeId);
                     let hit_role = crate::win::control_type_name(hit_ct);
-                    let hit_name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                    let hit_name = el.CachedName().map(|b| b.to_string()).unwrap_or_default();
                     let hit_aid = el
-                        .CurrentAutomationId()
+                        .CachedAutomationId()
                         .map(|b| b.to_string())
                         .unwrap_or_default();
                     occluder_desc = Some(format!(
@@ -786,7 +801,9 @@ pub fn hit_test_5pt(
     expected_name: Option<&str>,
 ) -> Result<(usize, usize, Option<String>, i32, i32), WpError> {
     let target_hwnd = HWND(target_hwnd_raw as usize as *mut _);
-    let automation = crate::win::create_automation()?;
+    let session = crate::win::get_uia_session()?;
+    let automation = session.automation;
+    let g5_cache_req = session.g5_cache_req;
     let w = r.width().max(1);
     let h = r.height().max(1);
     let pts = [
@@ -835,12 +852,12 @@ pub fn hit_test_5pt(
                 }
             }
 
-            if let Ok(el) = automation.ElementFromPoint(pt) {
-                if is_hud_overlay_element(&automation, &el) {
+            if let Ok(el) = automation.ElementFromPointBuildCache(pt, &g5_cache_req) {
+                if is_hud_overlay_element_cached(&automation, &el, &g5_cache_req) {
                     uia_matches += 1;
                 } else {
-                    let hit_rect = el.CurrentBoundingRectangle().unwrap_or_default();
-                    let hit_name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+                    let hit_rect = el.CachedBoundingRectangle().unwrap_or_default();
+                    let hit_name = el.CachedName().map(|b| b.to_string()).unwrap_or_default();
                     let same_bounds = rect_within_tol(hit_rect, r, 4);
                     let name_ok = expected_name
                         .map(|en| !en.is_empty() && hit_name == en)

@@ -489,15 +489,19 @@ class WinPerceptClient:
         stop_on_error: bool = True,
         idempotency_key: str | None = None,
         max_steps: int | None = None,
+        skip_delta: bool = False,
     ) -> BatchReceipt:
+        params: dict[str, Any] = {
+            "steps": [normalize_batch_step(s) for s in steps],
+            "stop_on_error": bool(stop_on_error),
+            "idempotency_key": idempotency_key,
+            "max_steps": max_steps,
+        }
+        if skip_delta:
+            params["skip_delta"] = True
         req = {
             "method": "batch",
-            "params": {
-                "steps": [normalize_batch_step(s) for s in steps],
-                "stop_on_error": bool(stop_on_error),
-                "idempotency_key": idempotency_key,
-                "max_steps": max_steps,
-            },
+            "params": params,
         }
         kind, data = await self.request(req)
         if kind != "batch" or not isinstance(data, Mapping):

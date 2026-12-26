@@ -110,6 +110,7 @@ pub struct DaemonEngine {
     shutdown_requested: Arc<AtomicBool>,
     invalidate_pending: Arc<AtomicBool>,
     window_meta: HashMap<u64, (String, String)>,
+    last_window_summary: HashMap<u64, WindowSummary>,
     watched_hwnds: Vec<u64>,
     visual_store: VisualCaptureStore,
     capture_win_rects: HashMap<String, Rect>,
@@ -181,6 +182,7 @@ impl DaemonEngine {
             shutdown_requested: Arc::new(AtomicBool::new(false)),
             invalidate_pending: Arc::new(AtomicBool::new(false)),
             window_meta: HashMap::new(),
+            last_window_summary: HashMap::new(),
             watched_hwnds: Vec::new(),
             visual_store,
             capture_win_rects: HashMap::new(),
@@ -232,6 +234,7 @@ impl DaemonEngine {
             shutdown_requested: Arc::new(AtomicBool::new(false)),
             invalidate_pending: Arc::new(AtomicBool::new(false)),
             window_meta: HashMap::new(),
+            last_window_summary: HashMap::new(),
             watched_hwnds: Vec::new(),
             visual_store,
             capture_win_rects: HashMap::new(),
@@ -305,6 +308,7 @@ impl DaemonEngine {
     pub(crate) fn apply_pending_invalidation(&mut self) {
         if self.invalidate_pending.swap(false, Ordering::AcqRel) {
             self.registry.invalidate_all();
+            self.last_window_summary.clear();
             self.visual_store.invalidate_all();
             self.capture_win_rects.clear();
             self.visual_breaker.reset_all();
@@ -457,6 +461,7 @@ impl DaemonEngine {
             max_depth: self.config.observe.max_depth,
             timeout_ms: self.config.observe.timeout_ms,
             enable_msaa_fallback: self.config.enable_msaa_fallback,
+            clean_check: None,
         };
         match self.worker.execute(
             walk_req,
@@ -1223,17 +1228,97 @@ impl DaemonEngine {
             cfg.max_nodes = mn.clamp(1, 200);
         }
 
+        let clean_check = if mode == ObserveMode::Diff {
+            if self.registry.baseline_nodes(hwnd).is_some() {
+                self.last_window_summary
+                    .get(&hwnd)
+                    .map(|ws| wp_core::protocol::CleanWindowCheck {
+                        max_age_ms: 1500,
+                        expected_title: ws.title.clone(),
+                        expected_rect: ws.rect,
+                        expected_dpi: ws.dpi,
+                        expected_foreground: ws.is_foreground,
+                    })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let walk_req = WorkerRequest::WalkWindow {
             target: WindowTarget::Hwnd(hwnd),
             max_visited: cfg.max_visited,
             max_depth: cfg.max_depth,
             timeout_ms: cfg.timeout_ms,
             enable_msaa_fallback: self.config.enable_msaa_fallback,
+            clean_check,
         };
         let (mut window, mut root, timed_out, elapsed_ms, a11y_backend) = match self
             .worker
             .execute(walk_req, Duration::from_millis(cfg.timeout_ms + 1000))
         {
+            WorkerResponse::WindowTreeUnchanged {
+                mut window,
+                elapsed_ms,
+            } => {
+                if let Err(e) = self
+                    .policy
+                    .evaluate_read(&window.process_name, &window.title)
+                    .into_result()
+                {
+                    return DaemonResponse::Error(scrub_wp_error(e));
+                }
+                self.window_meta.insert(
+                    window.hwnd,
+                    (window.process_name.clone(), window.title.clone()),
+                );
+                self.last_window_summary.insert(window.hwnd, window.clone());
+                redact_window_summary(&mut window, false);
+                let baseline_nodes = self
+                    .registry
+                    .baseline_nodes(window.hwnd)
+                    .map(|s| s.to_vec())
+                    .unwrap_or_default();
+                let folded_nodes = baseline_nodes.len();
+                let quality_score = compute_uia_quality_score(window.rect, &baseline_nodes, false);
+                let escalate_ocr = quality_score < cfg.quality_threshold;
+                let epoch = self.registry.current_epoch();
+                let snapshot_id = self
+                    .registry
+                    .current_snapshot_id()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("snap_{epoch}_{:x}", window.hwnd));
+                let diff_cfg = &self.config.diff;
+                let max_b = max_bytes
+                    .map(|mb| diff_cfg.max_bytes.min(mb.clamp(256, 32_768)))
+                    .unwrap_or(diff_cfg.max_bytes);
+                let header = format!(
+                    "snap={} win=\"{}\" [hwnd=0x{:X} dpi={}({}) mode=diff unchanged=true]\nno_changes",
+                    snapshot_id, window.title, window.hwnd, window.dpi, window.awareness
+                );
+                let compact_text = wp_core::pack::truncate_utf8(&header, max_b).to_string();
+                let bytes_used = compact_text.len();
+                return DaemonResponse::Observe(ObserveReceipt {
+                    snapshot_id,
+                    epoch,
+                    window,
+                    raw_nodes: folded_nodes,
+                    folded_nodes,
+                    nodes_emitted: 0,
+                    nodes_truncated: 0,
+                    bytes_used,
+                    max_bytes: max_b,
+                    quality_score,
+                    escalate_ocr,
+                    timed_out: false,
+                    elapsed_ms,
+                    mode_used: "diff".to_string(),
+                    diff_change_ratio: Some(0.0),
+                    a11y_backend: Some("event_cache".to_string()),
+                    compact_text,
+                });
+            }
             WorkerResponse::WindowTree {
                 window,
                 root,
@@ -1263,6 +1348,7 @@ impl DaemonEngine {
             window.hwnd,
             (window.process_name.clone(), window.title.clone()),
         );
+        self.last_window_summary.insert(window.hwnd, window.clone());
         self.ensure_watched(window.hwnd);
 
         // Synchronous 3-layer PII redaction BEFORE commit, pack, or diff.

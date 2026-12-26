@@ -114,6 +114,7 @@ pub fn tool_definitions() -> Value {
                     },
                     "stop_on_error": { "type": "boolean" },
                     "max_steps": { "type": "integer" },
+                    "skip_delta": { "type": "boolean" },
                     "idempotency_key": { "type": "string" }
                 },
                 "additionalProperties": false
@@ -651,6 +652,15 @@ pub fn parse_batch_request(args: &Value) -> Result<BatchRequest, WpError> {
         })?,
     };
     let max_steps = parse_optional_usize(args, "max_steps")?;
+    let skip_delta = match args.get("skip_delta") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or_else(|| {
+            WpError::new(
+                ErrorCode::InvalidRequest,
+                "batch 'skip_delta' must be a boolean",
+            )
+        })?,
+    };
     let idempotency_key = args
         .get("idempotency_key")
         .and_then(|v| v.as_str())
@@ -661,6 +671,7 @@ pub fn parse_batch_request(args: &Value) -> Result<BatchRequest, WpError> {
         stop_on_error,
         idempotency_key,
         max_steps,
+        skip_delta,
     })
 }
 
@@ -1797,5 +1808,22 @@ mod tests {
             schema_bytes < 5200,
             "MCP tool schema exceeded 5200B cap: {schema_bytes}B"
         );
+
+        let b_default = parse_batch_request(&json!({
+            "steps": [{ "type": "act", "ref_id": "e1", "action": "click" }]
+        }))
+        .unwrap();
+        assert!(!b_default.skip_delta);
+        let b_skip = parse_batch_request(&json!({
+            "steps": [{ "type": "act", "ref_id": "e1", "action": "click" }],
+            "skip_delta": true
+        }))
+        .unwrap();
+        assert!(b_skip.skip_delta);
+        assert!(parse_batch_request(&json!({
+            "steps": [{ "type": "act", "ref_id": "e1", "action": "click" }],
+            "skip_delta": "yes"
+        }))
+        .is_err());
     }
 }

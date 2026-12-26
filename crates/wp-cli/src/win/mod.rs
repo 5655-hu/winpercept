@@ -10,6 +10,7 @@ pub mod onnx;
 pub(crate) mod som;
 pub mod visual;
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use windows::core::{IUnknown, Interface, BSTR, VARIANT};
@@ -31,12 +32,13 @@ use windows::Win32::UI::Accessibility::{
     UIA_CheckBoxControlTypeId, UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId,
     UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
     UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_GroupControlTypeId, UIA_HeaderControlTypeId, UIA_HeaderItemControlTypeId,
-    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_InvokePatternId,
-    UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
-    UIA_IsPasswordPropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
-    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
-    UIA_PaneControlTypeId, UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HeaderControlTypeId,
+    UIA_HeaderItemControlTypeId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
+    UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_ListControlTypeId,
+    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_RuntimeIdPropertyId,
     UIA_ScrollBarControlTypeId, UIA_SemanticZoomControlTypeId, UIA_SeparatorControlTypeId,
     UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_SplitButtonControlTypeId,
     UIA_StatusBarControlTypeId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
@@ -79,6 +81,8 @@ pub struct ComGuard;
 
 impl Drop for ComGuard {
     fn drop(&mut self) {
+        clear_thread_caches();
+        capture::clear_thread_caches();
         unsafe { CoUninitialize() };
     }
 }
@@ -261,15 +265,139 @@ pub fn resolve_window_target(target: &WindowTarget) -> Result<WindowSummary, WpE
     }
 }
 
-pub(crate) fn create_automation() -> Result<IUIAutomation, WpError> {
+pub(crate) struct UiaSession {
+    pub(crate) automation: IUIAutomation,
+    pub(crate) walk_cache_req: IUIAutomationCacheRequest,
+    pub(crate) ctrl_cond: IUIAutomationCondition,
+    pub(crate) state_cache_req: IUIAutomationCacheRequest,
+    pub(crate) g5_cache_req: IUIAutomationCacheRequest,
+}
+
+thread_local! {
+    static CACHED_UIA_SESSION: RefCell<Option<UiaSession>> = const { RefCell::new(None) };
+}
+
+/// Release all thread-local UIA COM references strictly before `CoUninitialize()`.
+pub(crate) fn clear_thread_caches() {
+    let _ = CACHED_UIA_SESSION.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+}
+
+fn build_state_cache_request(
+    automation: &IUIAutomation,
+) -> Result<IUIAutomationCacheRequest, WpError> {
     unsafe {
-        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(|e| {
+        let req = automation.CreateCacheRequest().map_err(|e| {
             WpError::new(
                 ErrorCode::InternalError,
-                format!("CoCreateInstance(CUIAutomation) failed: {e:?}"),
+                format!("CreateCacheRequest(state) failed: {e:?}"),
             )
-        })
+        })?;
+        for prop in [
+            UIA_ValueValuePropertyId,
+            UIA_ToggleToggleStatePropertyId,
+            UIA_NamePropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_HasKeyboardFocusPropertyId,
+            UIA_ControlTypePropertyId,
+        ] {
+            req.AddProperty(prop).map_err(|e| {
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("AddProperty(state) failed: {e:?}"),
+                )
+            })?;
+        }
+        req.SetTreeScope(TreeScope_Element).map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("SetTreeScope(state) failed: {e:?}"),
+            )
+        })?;
+        Ok(req)
     }
+}
+
+fn build_g5_cache_request(
+    automation: &IUIAutomation,
+) -> Result<IUIAutomationCacheRequest, WpError> {
+    unsafe {
+        let req = automation.CreateCacheRequest().map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("CreateCacheRequest(g5) failed: {e:?}"),
+            )
+        })?;
+        for prop in [
+            UIA_RuntimeIdPropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_NamePropertyId,
+            UIA_AutomationIdPropertyId,
+            UIA_ClassNamePropertyId,
+            UIA_BoundingRectanglePropertyId,
+        ] {
+            req.AddProperty(prop).map_err(|e| {
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("AddProperty(g5) failed: {e:?}"),
+                )
+            })?;
+        }
+        req.SetTreeScope(TreeScope_Element).map_err(|e| {
+            WpError::new(
+                ErrorCode::InternalError,
+                format!("SetTreeScope(g5) failed: {e:?}"),
+            )
+        })?;
+        Ok(req)
+    }
+}
+
+pub(crate) fn get_uia_session() -> Result<UiaSession, WpError> {
+    CACHED_UIA_SESSION.with(|cell| {
+        if let Some(s) = cell.borrow().as_ref() {
+            return Ok(UiaSession {
+                automation: s.automation.clone(),
+                walk_cache_req: s.walk_cache_req.clone(),
+                ctrl_cond: s.ctrl_cond.clone(),
+                state_cache_req: s.state_cache_req.clone(),
+                g5_cache_req: s.g5_cache_req.clone(),
+            });
+        }
+        let automation = unsafe {
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(|e| {
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("CoCreateInstance(CUIAutomation) failed: {e:?}"),
+                )
+            })?
+        };
+        let (walk_cache_req, ctrl_cond) = build_cache_request(&automation)?;
+        let state_cache_req = build_state_cache_request(&automation)?;
+        let g5_cache_req = build_g5_cache_request(&automation)?;
+        let session = UiaSession {
+            automation: automation.clone(),
+            walk_cache_req: walk_cache_req.clone(),
+            ctrl_cond: ctrl_cond.clone(),
+            state_cache_req: state_cache_req.clone(),
+            g5_cache_req: g5_cache_req.clone(),
+        };
+        *cell.borrow_mut() = Some(UiaSession {
+            automation,
+            walk_cache_req,
+            ctrl_cond,
+            state_cache_req,
+            g5_cache_req,
+        });
+        Ok(session)
+    })
+}
+
+pub(crate) fn create_automation() -> Result<IUIAutomation, WpError> {
+    get_uia_session().map(|s| s.automation)
 }
 
 pub(crate) fn build_cache_request(
@@ -289,6 +417,7 @@ pub(crate) fn build_cache_request(
             )
         })?;
         for prop in [
+            UIA_RuntimeIdPropertyId,
             UIA_ControlTypePropertyId,
             UIA_NamePropertyId,
             UIA_AutomationIdPropertyId,
@@ -382,11 +511,11 @@ pub fn walk_window_with_cancel_and_backend(
     let window = resolve_window_target(target)?;
     let hwnd = HWND(window.hwnd as usize as *mut _);
     let uia_res = (|| -> Result<(RawNode, usize, bool), WpError> {
-        let automation = create_automation()?;
-        let (cache_req, ctrl_cond) = build_cache_request(&automation)?;
+        let session = get_uia_session()?;
         let root_elem = unsafe {
-            automation
-                .ElementFromHandleBuildCache(hwnd, &cache_req)
+            session
+                .automation
+                .ElementFromHandleBuildCache(hwnd, &session.walk_cache_req)
                 .map_err(|e| {
                     WpError::new(
                         ErrorCode::WindowNotFound,
@@ -397,10 +526,10 @@ pub fn walk_window_with_cancel_and_backend(
         let mut visited = 0usize;
         let mut timed_out = false;
         let root = build_subtree(
-            &automation,
+            &session.automation,
             &root_elem,
-            &ctrl_cond,
-            &cache_req,
+            &session.ctrl_cond,
+            &session.walk_cache_req,
             0,
             max_visited,
             max_depth,
@@ -501,8 +630,9 @@ fn build_subtree(
         return Ok(node);
     }
 
-    let children = fetch_children(
-        automation, elem, ctrl_cond, cache_req, depth, timeout_ms, start,
+    let parent_ct = unsafe { elem.CachedControlType().unwrap_or(UIA_CustomControlTypeId) };
+    let children = fetch_children_for_type(
+        automation, elem, ctrl_cond, cache_req, parent_ct, depth, timeout_ms, start,
     );
     for child in children {
         if takeover_flag.load(Ordering::Acquire) {
@@ -536,6 +666,27 @@ fn build_subtree(
     Ok(node)
 }
 
+#[allow(non_upper_case_globals)]
+fn is_atomic_leaf_control_type(ct: UIA_CONTROLTYPE_ID) -> bool {
+    matches!(
+        ct,
+        UIA_ButtonControlTypeId
+            | UIA_TextControlTypeId
+            | UIA_EditControlTypeId
+            | UIA_CheckBoxControlTypeId
+            | UIA_RadioButtonControlTypeId
+            | UIA_ImageControlTypeId
+            | UIA_SeparatorControlTypeId
+            | UIA_ProgressBarControlTypeId
+            | UIA_SliderControlTypeId
+            | UIA_ThumbControlTypeId
+            | UIA_ToolTipControlTypeId
+            | UIA_StatusBarControlTypeId
+            | UIA_HyperlinkControlTypeId
+    )
+}
+
+#[allow(dead_code)]
 pub(crate) fn fetch_children(
     automation: &IUIAutomation,
     elem: &IUIAutomationElement,
@@ -545,17 +696,46 @@ pub(crate) fn fetch_children(
     timeout_ms: u64,
     start: Instant,
 ) -> Vec<IUIAutomationElement> {
+    fetch_children_for_type(
+        automation,
+        elem,
+        ctrl_cond,
+        cache_req,
+        UIA_CustomControlTypeId,
+        depth,
+        timeout_ms,
+        start,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch_children_for_type(
+    automation: &IUIAutomation,
+    elem: &IUIAutomationElement,
+    ctrl_cond: &IUIAutomationCondition,
+    cache_req: &IUIAutomationCacheRequest,
+    parent_ct: UIA_CONTROLTYPE_ID,
+    depth: usize,
+    timeout_ms: u64,
+    start: Instant,
+) -> Vec<IUIAutomationElement> {
     let mut children = Vec::new();
-    if let Ok(arr) = unsafe { elem.FindAllBuildCache(TreeScope_Children, ctrl_cond, cache_req) } {
+    let find_ok = if let Ok(arr) =
+        unsafe { elem.FindAllBuildCache(TreeScope_Children, ctrl_cond, cache_req) }
+    {
         if let Ok(len) = unsafe { arr.Length() } {
+            children.reserve(len.max(0) as usize);
             for i in 0..len {
                 if let Ok(c) = unsafe { arr.GetElement(i) } {
                     children.push(c);
                 }
             }
         }
-    }
-    if children.is_empty() && depth <= 2 {
+        true
+    } else {
+        false
+    };
+    if children.is_empty() && depth <= 2 && !(find_ok && is_atomic_leaf_control_type(parent_ct)) {
         if let Ok(walker) = unsafe { automation.ControlViewWalker() } {
             if let Ok(mut cur) = unsafe { walker.GetFirstChildElementBuildCache(elem, cache_req) } {
                 loop {
@@ -572,6 +752,28 @@ pub(crate) fn fetch_children(
         }
     }
     children
+}
+
+pub(crate) fn read_cached_runtime_id(elem: &IUIAutomationElement) -> Evidence<Vec<i32>> {
+    unsafe {
+        if let Ok(var) = elem.GetCachedPropertyValueEx(UIA_RuntimeIdPropertyId, true) {
+            if !var.is_empty() && IUnknown::try_from(&var).is_err() {
+                let raw = var.as_raw();
+                // VT_ARRAY | VT_I4 (0x2003)
+                if raw.Anonymous.Anonymous.vt == (0x2000 | 0x0003) {
+                    let psa = raw.Anonymous.Anonymous.Anonymous.parray as *mut SAFEARRAY;
+                    if !psa.is_null() {
+                        if let Some(v) = read_i32_safearray(psa) {
+                            if !v.is_empty() {
+                                return Evidence::Known(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    read_runtime_id(elem)
 }
 
 pub(crate) fn read_runtime_id(elem: &IUIAutomationElement) -> Evidence<Vec<i32>> {
@@ -672,7 +874,7 @@ pub(crate) fn read_cached_node(elem: &IUIAutomationElement) -> RawNode {
             Err(e) => Evidence::unknown(format!("CachedIsPassword: {:?}", e.code())),
         };
         let r = elem.CachedBoundingRectangle().unwrap_or_default();
-        let runtime_id = read_runtime_id(elem);
+        let runtime_id = read_cached_runtime_id(elem);
 
         RawNode {
             runtime_id,
@@ -1078,76 +1280,114 @@ struct LiveElementState {
     accessible: bool,
 }
 
+#[allow(non_upper_case_globals)]
 fn read_live_state(elem: &IUIAutomationElement, hwnd_raw: u64) -> LiveElementState {
-    unsafe {
-        let mut accessible = false;
-
-        let value = if let Ok(unk) = elem.GetCurrentPattern(UIA_ValuePatternId) {
-            if let Ok(vp) = unk.cast::<IUIAutomationValuePattern>() {
-                if let Ok(b) = vp.CurrentValue() {
-                    accessible = true;
-                    Some(b.to_string())
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else if let Ok(v) = elem.GetCurrentPropertyValueEx(UIA_ValueValuePropertyId, true) {
-            match read_value_variant(&v) {
-                Evidence::Known(s) => {
-                    accessible = true;
-                    Some(s)
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-
-        let toggle_state = if let Ok(unk) = elem.GetCurrentPattern(UIA_TogglePatternId) {
-            if let Ok(tp) = unk.cast::<IUIAutomationTogglePattern>() {
-                if let Ok(st) = tp.CurrentToggleState() {
-                    accessible = true;
-                    match st {
-                        s if s == ToggleState_Off => Some("off".into()),
-                        s if s == ToggleState_On => Some("on".into()),
-                        s if s == ToggleState_Indeterminate => Some("indeterminate".into()),
-                        _ => None,
+    if let Ok(session) = get_uia_session() {
+        if let Ok(cached_elem) = unsafe { elem.BuildUpdatedCache(&session.state_cache_req) } {
+            unsafe {
+                let mut accessible = false;
+                let mut value =
+                    match cached_elem.GetCachedPropertyValueEx(UIA_ValueValuePropertyId, true) {
+                        Ok(v) => match read_value_variant(&v) {
+                            Evidence::Known(s) => {
+                                accessible = true;
+                                Some(s)
+                            }
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    };
+                let ct = cached_elem
+                    .CachedControlType()
+                    .unwrap_or(UIA_CustomControlTypeId);
+                if value.is_none()
+                    && matches!(ct, UIA_EditControlTypeId | UIA_DocumentControlTypeId)
+                {
+                    if let Ok(unk) = cached_elem.GetCurrentPattern(UIA_ValuePatternId) {
+                        if let Ok(vp) = unk.cast::<IUIAutomationValuePattern>() {
+                            if let Ok(b) = vp.CurrentValue() {
+                                accessible = true;
+                                value = Some(b.to_string());
+                            }
+                        }
                     }
-                } else {
-                    None
                 }
-            } else {
-                None
+                let toggle_state = match cached_elem
+                    .GetCachedPropertyValueEx(UIA_ToggleToggleStatePropertyId, true)
+                {
+                    Ok(v) => match read_toggle_variant(&v) {
+                        Evidence::Known(s) => {
+                            accessible = true;
+                            Some(s)
+                        }
+                        _ => None,
+                    },
+                    Err(_) => None,
+                };
+                let name = cached_elem.CachedName().ok().map(|b| {
+                    accessible = true;
+                    b.to_string()
+                });
+                let is_enabled = cached_elem.CachedIsEnabled().ok().map(|b| {
+                    accessible = true;
+                    b.as_bool()
+                });
+                let has_focus = cached_elem.CachedHasKeyboardFocus().ok().map(|b| {
+                    accessible = true;
+                    b.as_bool()
+                });
+                let window_title = read_window_title(hwnd_raw);
+                return LiveElementState {
+                    value,
+                    toggle_state,
+                    name,
+                    is_enabled,
+                    has_focus,
+                    window_title,
+                    accessible,
+                };
             }
-        } else {
-            None
-        };
-
-        let name = elem.CurrentName().ok().map(|b| {
-            accessible = true;
-            b.to_string()
-        });
-        let is_enabled = elem.CurrentIsEnabled().ok().map(|b| {
-            accessible = true;
-            b.as_bool()
-        });
-        let has_focus = elem.CurrentHasKeyboardFocus().ok().map(|b| {
-            accessible = true;
-            b.as_bool()
-        });
-        let window_title = read_window_title(hwnd_raw);
-
-        LiveElementState {
-            value,
-            toggle_state,
-            name,
-            is_enabled,
-            has_focus,
-            window_title,
-            accessible,
         }
+    }
+    LiveElementState {
+        value: None,
+        toggle_state: None,
+        name: None,
+        is_enabled: None,
+        has_focus: None,
+        window_title: read_window_title(hwnd_raw),
+        accessible: false,
+    }
+}
+
+fn expect_already_satisfied(
+    expect: Option<&ExpectCondition>,
+    pre: &LiveElementState,
+    post: &LiveElementState,
+    has_direct_signal: bool,
+) -> bool {
+    match expect {
+        None => true,
+        Some(ExpectCondition::ValueEquals { expected }) => {
+            post.value.as_deref() == Some(expected.as_str())
+        }
+        Some(ExpectCondition::ValueChanged) => post.value != pre.value && post.value.is_some(),
+        Some(ExpectCondition::ToggleState { expected }) => post
+            .toggle_state
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case(expected))
+            .unwrap_or(false),
+        Some(ExpectCondition::NameContains { substring }) => post
+            .name
+            .as_deref()
+            .map(|s| s.contains(substring.as_str()))
+            .unwrap_or(false),
+        Some(ExpectCondition::FocusGained) => post.has_focus == Some(true),
+        Some(ExpectCondition::ControlEnabled { expected }) => post.is_enabled == Some(*expected),
+        Some(ExpectCondition::WindowTitleContains { substring }) => {
+            post.window_title.contains(substring.as_str())
+        }
+        Some(ExpectCondition::AnyUiChange) => has_direct_signal,
     }
 }
 
@@ -1694,25 +1934,72 @@ pub fn execute_action(
         }
     };
 
-    // Post-action WatchCache Condvar settle (clamped 40..=2000ms, quiet_debounce=40ms)
-    let clamped_settle = settle_ms.unwrap_or(350).clamp(40, 2000);
-    let settle = watch_cache.wait_for_settle(
-        hwnd_raw,
-        events_cursor,
-        40,
-        clamped_settle,
-        40,
-        takeover_flag,
-    );
-    if settle.aborted_by_takeover {
-        return Err(WpError::new(
-            ErrorCode::UserTakeoverActive,
-            "post-action settle aborted by user takeover",
-        ));
-    }
+    // Immediate verified-readback early-exit for semantic SetValue/Toggle/Focus:
+    // skip post-action settle sleep ONLY when direct readback already proves the effect AND any `expect`.
+    let immediate_post = match (action, channel.as_str()) {
+        (ActionKind::SetValue { text }, "uia_value") => {
+            let post = read_live_state(&live.elem, hwnd_raw);
+            let matched = post
+                .value
+                .as_deref()
+                .is_some_and(|a| normalize_newlines(a) == normalize_newlines(text));
+            if matched && expect_already_satisfied(expect, &pre_state, &post, true) {
+                Some(post)
+            } else {
+                None
+            }
+        }
+        (ActionKind::Toggle, "uia_toggle") => {
+            let post = read_live_state(&live.elem, hwnd_raw);
+            let changed =
+                post.toggle_state != pre_state.toggle_state && post.toggle_state.is_some();
+            if changed && expect_already_satisfied(expect, &pre_state, &post, true) {
+                Some(post)
+            } else {
+                None
+            }
+        }
+        (ActionKind::Focus, "uia_focus") => {
+            let post = read_live_state(&live.elem, hwnd_raw);
+            let gained = post.has_focus == Some(true);
+            if gained && expect_already_satisfied(expect, &pre_state, &post, true) {
+                Some(post)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
 
-    // Post-action state readback
-    let mut post_state = read_live_state(&live.elem, hwnd_raw);
+    let (settle, mut post_state) = if let Some(post) = immediate_post {
+        let s = watch_cache.snapshot_since(hwnd_raw, events_cursor, takeover_flag);
+        if s.aborted_by_takeover {
+            return Err(WpError::new(
+                ErrorCode::UserTakeoverActive,
+                "post-action settle aborted by user takeover",
+            ));
+        }
+        (s, post)
+    } else {
+        // Keep full 40ms/40ms settle floor & debounce for 100% verified-event parity
+        // and WP-048 Notepad reordering checks; per-HWND non-location tracking prevents starvation.
+        let clamped_settle = settle_ms.unwrap_or(350).clamp(40, 2000);
+        let s = watch_cache.wait_for_settle(
+            hwnd_raw,
+            events_cursor,
+            40,
+            clamped_settle,
+            40,
+            takeover_flag,
+        );
+        if s.aborted_by_takeover {
+            return Err(WpError::new(
+                ErrorCode::UserTakeoverActive,
+                "post-action settle aborted by user takeover",
+            ));
+        }
+        (s, read_live_state(&live.elem, hwnd_raw))
+    };
 
     let mut signals: Vec<String> = Vec::new();
     let mut has_direct_readback_signal = false;

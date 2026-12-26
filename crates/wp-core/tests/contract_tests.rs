@@ -1556,8 +1556,15 @@ fn journal_batch_replay_and_act_vs_batch_collision() {
         stop_on_error: true,
         idempotency_key: Some("shared-key".into()),
         max_steps: Some(12),
+        skip_delta: false,
     };
     let batch_hash = IdempotencyJournal::compute_batch_hash(&batch_req);
+    let mut batch_skip = batch_req.clone();
+    batch_skip.skip_delta = true;
+    assert_ne!(
+        batch_hash,
+        IdempotencyJournal::compute_batch_hash(&batch_skip)
+    );
     assert_ne!(act_hash, batch_hash);
 
     // Record batch under "shared-key"
@@ -1811,6 +1818,7 @@ fn journal_request_hash_covers_phase2_fields_and_reverse_collision() {
         stop_on_error: true,
         idempotency_key: Some("k".into()),
         max_steps: None,
+        skip_delta: false,
     };
     let bhash = IdempotencyJournal::compute_batch_hash(&batch);
     let err = match journal.check_batch("k", &bhash) {

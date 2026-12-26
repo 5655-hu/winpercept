@@ -5,6 +5,26 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-26
+
+### Added & Changed (Full-Stack Lossless Speedup — Zero Accuracy/Safety Compromise)
+- **Per-HWND Non-Location Settle & Immediate Verified-Readback Early-Exit (`crates/wp-cli/src/win/events.rs`, `mod.rs`, `visual.rs`)**:
+  - Tracked `last_event_ms_by_hwnd`, `last_non_location_event_ms_by_hwnd`, and `last_global_transition_ms` in `WatchInner` so continuous `location_change` animations never starve `wait_for_settle` quiet debounce.
+  - Added immediate verified-readback early-exit (`snapshot_since`) for semantic `uia_value`, `uia_toggle`, and `uia_focus` once readback and any `expect` condition are already satisfied.
+  - Kept full `40ms` / `40ms` settle floor & debounce for `100%` verified-event parity and `WP-048` Win11 Notepad reordering protection while eliminating `location_change` starvation.
+- **Persistent Thread-Local `UiaSession`, Cached `RuntimeId`, Leaf Walker Pruning & Clean-Diff Fast-Path (`wp-core`, `wp-cli`)**:
+  - Cached `IUIAutomation`, `walk_cache_req`, `ctrl_cond`, `state_cache_req`, and `g5_cache_req` per worker thread and released all thread-local UIA/D3D11/OCR caches strictly before `CoUninitialize()` in `ComGuard::drop()`.
+  - Added `UIA_RuntimeIdPropertyId` to `build_cache_request` and read `read_cached_runtime_id` first, pruned redundant `ControlViewWalker` probes on atomic leaf control types, batched `read_live_state` via `BuildUpdatedCache`, and batched `G5` 5-point hit-testing via `ElementFromPointBuildCache` + `GetParentElementBuildCache`.
+  - Added fail-closed `CleanWindowCheck` / `WorkerResponse::WindowTreeUnchanged` on `WalkWindow` so stationary watched windows return `observe(mode: "diff")` directly from `WatchCache` when `dirty == false`, age `<= 1500 ms`, and title/rect/DPI/foreground match.
+- **Optional `batch` `skip_delta` Flag (`wp-core`, `wp-cli`, `sdks/python/`)**:
+  - Added backward-compatible `skip_delta: bool` on `BatchRequest` (`--skip-delta` CLI, `skip_delta` MCP tool arg, `WinPerceptClient.batch(..., skip_delta=...)`), preserving identical SHA-256 journal hashes when `skip_delta == false`.
+- **Cached `D3D11Device` / Staging Texture & `WinRT OcrEngine` (`crates/wp-cli/src/win/capture.rs`)**:
+  - Reused worker-thread `ID3D11Device`, `IDirect3DDevice`, matching-size staging texture (with automatic recreate-and-retry on device loss), and `OcrEngine` across captures/OCR calls.
+- **Verified JSON Playbook Replay (`sdks/python/winpercept/playbook.py`, `tests/test_playbook.py`)**:
+  - Added zero-dep `ControlSelector`, `PlaybookStep`, `Playbook`, `PlaybookRunner`, `PlaybookReport`, and CLI (`python -m winpercept.playbook validate|run`) with auto-batching, bounded `reobserve` recovery, and fail-closed `CONSENT_REQUIRED` / `USER_TAKEOVER_ACTIVE` guards.
+- **Minor Release Bump (`2.1.0`)**:
+  - Bumped workspace (`wp-core`, `wp-cli`) and Python SDK (`sdks/python/`) from `2.0.1` to `2.1.0`.
+
 ## [2.0.1] - 2026-12-23
 
 ### Added & Changed

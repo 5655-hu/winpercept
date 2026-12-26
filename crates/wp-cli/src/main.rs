@@ -46,7 +46,7 @@ USAGE:
   winpercept query [--role R] [--name S] [--id AID] [--interactive] [--snapshot-id ID] [--limit N] [--json]
   winpercept inspect-visual (--hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) [--stage <v1_ocr|v2_som|v4_raw>] [--roi L,T,R,B] [--vision] [--max-bytes N] [--json]
   winpercept act (--ref <eN> | --capture-id <CAP_ID> (--mark-id <MARK_ID> | --rel-x <0..1> --rel-y <0..1> [--patch-px N]) | --hwnd <HEX|DEC> | --title <SUBSTR> | --foreground) --action <click|double_click|right_click|middle_click|focus|toggle|scroll|set_value|type_text|hotkey|drag|window_close|close_tab> [--dx N] [--dy N] [--text T] [--clear-first] [--hotkey CHORD] [--points X1,Y1;X2,Y2 | --from X,Y --to X,Y] [--button <left|right|middle>] [--step-ms MS] [--hold-ms MS] [--focus-first] [--wait-closed-ms MS] [--key K] [--allow-pointer-fallback] [--force-pointer] [--settle-ms MS] [--consent-token TOKEN] [--expect-value VAL] [--expect-any-change] [--json]
-  winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--key K] [--json]
+  winpercept batch (--file <PATH> | --stdin) [--stop-on-error <true|false>] [--max-steps N] [--skip-delta] [--key K] [--json]
   winpercept wait-for (--condition <JSON> | --kind <window_open|window_closed|control_appear|control_disappear|control_enabled|value_changed|ui_idle>) [--hwnd <HEX|DEC>] [--title <STR>] [--foreground] [--ref-id <REF>] [--role R] [--name S] [--id AID] [--interactive] [--value <STR>] [--quiet-ms MS] [--timeout-ms MS] [--json]
   winpercept channel <sys|excel|office|cdp|browser-ext> <op> [--path P] [--src P] [--dst P] [--content T] [--create-if-missing] [--overwrite] [--max-entries N] [--text T] [--app <auto|word|powerpoint|wps_writer|wps_presentation>] [--document PATH] [--find S] [--replace S] [--match-case] [--slide N] [--shape N] [--workbook W] [--sheet S] [--range R] [--cell C] [--value V] [--values-json JSON] [--port N] [--target ID] [--tab-id N] [--frame-id ID] [--input-mode <trusted_input|synthetic_dom>] [--selector CSS] [--max-bytes N] [--consent-token TOKEN] [--json]
   winpercept native-host [--pipe NAME]
@@ -983,6 +983,9 @@ fn parse_batch_json_str(raw: &str, rest: &[String]) -> Result<DaemonRequest, Str
     if let Some(ms) = parse_usize_flag(rest, "--max-steps")? {
         batch_req.max_steps = Some(ms);
     }
+    if has_flag(rest, "--skip-delta") {
+        batch_req.skip_delta = true;
+    }
     if let Some(k) = flag_val(rest, "--key") {
         batch_req.idempotency_key = Some(k.to_string());
     }
@@ -1387,7 +1390,7 @@ fn parse_rpc_subcommand(sub: &str, rest: &[String]) -> Result<DaemonRequest, Str
                     "--max-steps",
                     "--key",
                 ],
-                &["--stdin", "--json"],
+                &["--stdin", "--skip-delta", "--json"],
                 0,
             )?;
             let raw = if let Some(path) = flag_val(rest, "--file") {

@@ -871,12 +871,15 @@ impl IdempotencyJournal {
 
     /// Compute a deterministic SHA-256 hex digest of a `BatchRequest` (excluding the key itself).
     pub fn compute_batch_hash(req: &BatchRequest) -> String {
-        let canonical = serde_json::json!({
+        let mut canonical = serde_json::json!({
             "kind": "batch",
             "steps": req.steps,
             "stop_on_error": req.stop_on_error,
             "max_steps": req.max_steps,
         });
+        if req.skip_delta {
+            canonical["skip_delta"] = serde_json::Value::Bool(true);
+        }
         Self::sha256_hex(canonical.to_string().as_bytes())
     }
 

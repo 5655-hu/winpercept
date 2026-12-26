@@ -1,6 +1,6 @@
 {
   "suite": "layer-a-bench",
-  "timestamp_utc": "2026-12-18T06:50:41.988484+00:00",
+  "timestamp_utc": "2026-12-26T06:18:53.483459+00:00",
   "binary": "<REPO>\\target\\release\\winpercept.exe",
   "iterations": 20,
   "half_iterations": 10,
@@ -9,10 +9,10 @@
     "observe_full_trap": {
       "latency": {
         "n": 20,
-        "p50_ms": 127.981,
-        "p95_ms": 152.527,
-        "min_ms": 120.081,
-        "max_ms": 167.83
+        "p50_ms": 155.767,
+        "p95_ms": 188.387,
+        "min_ms": 147.153,
+        "max_ms": 190.267
       },
       "bytes_max": 2337,
       "nodes_max": 30,
@@ -24,10 +24,10 @@
     "observe_diff_trap": {
       "latency": {
         "n": 10,
-        "p50_ms": 124.315,
-        "p95_ms": 133.647,
-        "min_ms": 118.059,
-        "max_ms": 136.25
+        "p50_ms": 163.713,
+        "p95_ms": 169.666,
+        "min_ms": 153.802,
+        "max_ms": 171.188
       },
       "bytes_max": 295,
       "bytes_within_cap_pct": 100.0,
@@ -39,24 +39,24 @@
       "n_each": 10,
       "latency": {
         "n": 20,
-        "p50_ms": 193.185,
-        "p95_ms": 201.155,
-        "min_ms": 163.341,
-        "max_ms": 203.647
+        "p50_ms": 163.171,
+        "p95_ms": 261.744,
+        "min_ms": 65.018,
+        "max_ms": 279.116
       },
       "occluded_latency": {
         "n": 10,
-        "p50_ms": 184.376,
-        "p95_ms": 193.193,
-        "min_ms": 163.341,
-        "max_ms": 193.262
+        "p50_ms": 252.995,
+        "p95_ms": 270.887,
+        "min_ms": 243.181,
+        "max_ms": 279.116
       },
       "unstable_latency": {
         "n": 10,
-        "p50_ms": 198.212,
-        "p95_ms": 202.467,
-        "min_ms": 192.922,
-        "max_ms": 203.647
+        "p50_ms": 76.536,
+        "p95_ms": 81.783,
+        "min_ms": 65.018,
+        "max_ms": 83.161
       },
       "occluded_refused": 10,
       "unstable_refused": 10,
@@ -74,21 +74,21 @@
     "flight_recorder_overhead": {
       "recorder_off": {
         "n": 10,
-        "p50_ms": 601.544,
-        "p95_ms": 632.177,
-        "min_ms": 365.561,
-        "max_ms": 636.794
+        "p50_ms": 248.502,
+        "p95_ms": 257.394,
+        "min_ms": 219.469,
+        "max_ms": 262.451
       },
       "recorder_on": {
         "n": 10,
-        "p50_ms": 625.741,
-        "p95_ms": 644.529,
-        "min_ms": 613.504,
-        "max_ms": 645.54
+        "p50_ms": 303.804,
+        "p95_ms": 341.21,
+        "min_ms": 268.176,
+        "max_ms": 342.779
       },
-      "overhead_p50_ms": 24.197,
-      "export_latency_ms": 20.904,
-      "zip_bytes": 76615,
+      "overhead_p50_ms": 55.302,
+      "export_latency_ms": 24.073,
+      "zip_bytes": 77062,
       "events_count": 20,
       "zip_entries": [
         "manifest.json",
@@ -103,17 +103,17 @@
     "canvas_observe_and_v1_ocr": {
       "observe_latency": {
         "n": 10,
-        "p50_ms": 21.721,
-        "p95_ms": 30.146,
-        "min_ms": 20.61,
-        "max_ms": 36.096
+        "p50_ms": 28.475,
+        "p95_ms": 33.538,
+        "min_ms": 22.992,
+        "max_ms": 35.188
       },
       "v1_ocr_latency": {
         "n": 10,
-        "p50_ms": 326.636,
-        "p95_ms": 373.651,
-        "min_ms": 313.332,
-        "max_ms": 399.455
+        "p50_ms": 105.373,
+        "p95_ms": 293.125,
+        "min_ms": 102.28,
+        "max_ms": 440.964
       },
       "max_quality_score": 0.1,
       "escalate_ocr_pct": 100.0,

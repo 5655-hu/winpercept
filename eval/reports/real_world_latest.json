@@ -1,18 +1,18 @@
 {
-  "generated_at": "2026-12-22T21:40:48+08:00",
-  "exe_sha256": "bb6ca1afed5790c6a1b40a410a21f52d79248429afe10a152ae838a193f44e00",
+  "generated_at": "2026-12-26T14:19:03+08:00",
+  "exe_sha256": "86d8f54c41254b5fc60b9cb6204a73fde8724200ac9f5e3d0205300539b66e73",
   "classification": "REAL_WORLD_P2_PASS",
   "mode": "deterministic_autonomous_loop_no_llm_api",
   "passed": 5,
   "total": 5,
   "totals": {
-    "winpercept_bytes": 9607,
-    "winpercept_est_tokens": 2402,
+    "winpercept_bytes": 9655,
+    "winpercept_est_tokens": 2414,
     "winpercept_recoveries": 5,
     "winpercept_pii_leaks": 0,
     "winpercept_misclicks": 0,
     "naive_uia_est_bytes": 17720,
-    "screenshot_est_bytes": 626236
+    "screenshot_est_bytes": 623748
   },
   "tasks": [
     {
@@ -25,7 +25,7 @@
       "est_tokens": 1741,
       "naive_uia_est_bytes": 5400,
       "screenshot_est_bytes": 140000,
-      "elapsed_ms": 538.55,
+      "elapsed_ms": 176.68,
       "pii_leaks": 0,
       "misclicks": 0
     },
@@ -35,12 +35,12 @@
       "status": "completed",
       "attempts": 2,
       "recoveries": 1,
-      "bytes_used": 2041,
-      "est_tokens": 511,
-      "som_png_b64_bytes": 146236,
+      "bytes_used": 2089,
+      "est_tokens": 523,
+      "som_png_b64_bytes": 143748,
       "naive_uia_est_bytes": 1620,
-      "screenshot_est_bytes": 146236,
-      "elapsed_ms": 916.32,
+      "screenshot_est_bytes": 143748,
+      "elapsed_ms": 255.73,
       "pii_leaks": 0,
       "misclicks": 0
     },
@@ -54,7 +54,7 @@
       "est_tokens": 68,
       "naive_uia_est_bytes": 4200,
       "screenshot_est_bytes": 160000,
-      "elapsed_ms": 16.91,
+      "elapsed_ms": 17.37,
       "pii_leaks": 0,
       "misclicks": 0
     },
@@ -68,7 +68,7 @@
       "est_tokens": 84,
       "naive_uia_est_bytes": 6500,
       "screenshot_est_bytes": 180000,
-      "elapsed_ms": 11.66,
+      "elapsed_ms": 7.86,
       "pii_leaks": 0,
       "misclicks": 0
     },
@@ -82,7 +82,7 @@
       "est_tokens": 0,
       "naive_uia_est_bytes": 0,
       "screenshot_est_bytes": 0,
-      "elapsed_ms": 0.45,
+      "elapsed_ms": 0.33,
       "pii_leaks": 0,
       "misclicks": 0
     }

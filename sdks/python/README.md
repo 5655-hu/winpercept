@@ -1,4 +1,4 @@
-# WinPercept Python SDK (`v2.0.1` / `2.0.1`)
+# WinPercept Python SDK (`v2.1.0` / `2.1.0`)
 
 Thin, zero-dependency async Python 3.12 client for the `WinPercept` Windows AI perception runtime (`wp-daemon`) over DACL-locked Win32 Named Pipes.
 
@@ -6,7 +6,9 @@ Thin, zero-dependency async Python 3.12 client for the `WinPercept` Windows AI p
 
 - **Zero external runtime dependencies**: Pure Python 3.12 standard library (`asyncio`, `ctypes`, `json`, `os`, `subprocess`, `dataclasses`).
 - **Apache-2.0 licensed**: Matches the `wp-core` and `wp-cli` workspace.
-- **Full `v2.0.1` Named-Pipe protocol compatibility**:
+- **Full `v2.1.0` Named-Pipe protocol compatibility**:
+  - Verified Playbook Replay (`winpercept.playbook`: `ControlSelector`, `PlaybookStep`, `Playbook`, `PlaybookRunner`, `PlaybookReport`, CLI `python -m winpercept.playbook`) with auto-batching and bounded `reobserve` recovery
+  - `batch(..., skip_delta=True)` to skip trailing UIA tree walks when `delta_compact` is unneeded
   - UIA observation & control (`desktop_list`, `observe` with `a11y_backend`, `query`, `act`, `batch`, `wait_for`, `session_control`)
   - Model-agnostic recovery planner (`winpercept.planner`: `AutonomousRunner`, `RecoveryPolicy`, `ConsentChallenge`, `StepContext`, `StepOutcome`, `StepTelemetry`, `LoopRunReport`)
   - Backward-compatible `SessionStatus` parsing (`consent_mode`, `active_session_rules`, `takeover_episode_count`, `worker_exhausted`, `flight_recorder_enabled`, `flight_events_count`, `hud_enabled`, `journal_path`)
@@ -58,7 +60,7 @@ if __name__ == "__main__":
 
 ## Running Tests
 
-Verified `12/12` tests passing (`0.763s`) against `winpercept.exe` (`v2.0.1`):
+Verified `16/16` tests passing (`winpercept.exe` `v2.1.0`):
 
 ```powershell
 uv run python -m unittest discover -s sdks/python/tests -v

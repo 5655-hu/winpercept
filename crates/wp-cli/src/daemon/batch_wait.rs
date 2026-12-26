@@ -571,14 +571,15 @@ pub(crate) fn handle_batch(engine: &mut DaemonEngine, req: BatchRequest) -> Daem
         }
     }
 
-    // Compute bounded delta_compact <= 1200B without mutating/tombstoning RefRegistry.
-    let delta_compact = if freeze_latency_ms.is_none() && !engine.is_frozen_or_paused() {
-        last_act_hwnd
-            .or_else(|| engine.registry().last_hwnd())
-            .and_then(|hwnd| build_readonly_delta_compact(engine, hwnd))
-    } else {
-        None
-    };
+    // Compute bounded delta_compact <= 1200B unless caller opted into skip_delta.
+    let delta_compact =
+        if !req.skip_delta && freeze_latency_ms.is_none() && !engine.is_frozen_or_paused() {
+            last_act_hwnd
+                .or_else(|| engine.registry().last_hwnd())
+                .and_then(|hwnd| build_readonly_delta_compact(engine, hwnd))
+        } else {
+            None
+        };
 
     let receipt = BatchReceipt {
         status: overall_status,

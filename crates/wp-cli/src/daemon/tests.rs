@@ -23,6 +23,7 @@ struct MockState {
     fail_with_secret_error: bool,
     expect_unmet: bool,
     fail_walk_opaque: bool,
+    return_unchanged_when_clean: bool,
     visual_expect_unmet: bool,
     last_capture_req: Option<VisualCaptureRequest>,
     last_visual_action_req: Option<VisualActionRequest>,
@@ -63,7 +64,11 @@ impl WorkerClient for MockWorker {
             WorkerRequest::UnwatchWindow { .. } => WorkerResponse::WatchUpdated {
                 watched_hwnds: vec![],
             },
-            WorkerRequest::WalkWindow { target, .. } => {
+            WorkerRequest::WalkWindow {
+                target,
+                clean_check,
+                ..
+            } => {
                 st.walk_calls.fetch_add(1, Ordering::SeqCst);
                 if st.fail_walk_opaque {
                     return WorkerResponse::Error(WpError::new(
@@ -83,14 +88,30 @@ impl WorkerClient for MockWorker {
                     }
                 };
                 match win {
-                    Some(window) => WorkerResponse::WindowTree {
-                        window,
-                        root: st.tree.clone(),
-                        visited: 5,
-                        timed_out: false,
-                        elapsed_ms: 2.0,
-                        a11y_backend: Some("uia3".into()),
-                    },
+                    Some(window) => {
+                        if st.return_unchanged_when_clean {
+                            if let Some(chk) = clean_check {
+                                if window.title == chk.expected_title
+                                    && window.rect == chk.expected_rect
+                                    && window.dpi == chk.expected_dpi
+                                    && window.is_foreground == chk.expected_foreground
+                                {
+                                    return WorkerResponse::WindowTreeUnchanged {
+                                        window,
+                                        elapsed_ms: 0.15,
+                                    };
+                                }
+                            }
+                        }
+                        WorkerResponse::WindowTree {
+                            window,
+                            root: st.tree.clone(),
+                            visited: 5,
+                            timed_out: false,
+                            elapsed_ms: 2.0,
+                            a11y_backend: Some("uia3".into()),
+                        }
+                    }
                     None => WorkerResponse::Error(WpError::new(
                         ErrorCode::WindowNotFound,
                         "mock window not found",
@@ -397,6 +418,7 @@ fn sample_state() -> Arc<Mutex<MockState>> {
         fail_with_secret_error: false,
         expect_unmet: false,
         fail_walk_opaque: false,
+        return_unchanged_when_clean: false,
         visual_expect_unmet: false,
         last_capture_req: None,
         last_visual_action_req: None,
@@ -571,6 +593,7 @@ fn daemon_batch_stop_on_error_wait_for_takeover_and_resume_invalidation() {
         stop_on_error: true,
         idempotency_key: Some("b-stop".into()),
         max_steps: None,
+        skip_delta: false,
     })) else {
         panic!();
     };
@@ -583,6 +606,32 @@ fn daemon_batch_stop_on_error_wait_for_takeover_and_resume_invalidation() {
         .as_ref()
         .map(|s| s.len() <= 1200)
         .unwrap_or(true));
+
+    // skip_delta=true must omit delta_compact and avoid an extra WalkWindow.
+    let walks_before = st.lock().unwrap().walk_calls.load(Ordering::SeqCst);
+    let DaemonResponse::Batch(b_skip) = eng.handle(DaemonRequest::Batch(BatchRequest {
+        steps: vec![BatchStep::Act(ActRequest {
+            ref_id: save_ref.clone(),
+            action: ActionKind::Click,
+            idempotency_key: None,
+            allow_pointer_fallback: false,
+            expect: None,
+            settle_ms: None,
+            consent_token: None,
+            force_pointer: false,
+        })],
+        stop_on_error: true,
+        idempotency_key: Some("b-skip-delta".into()),
+        max_steps: None,
+        skip_delta: true,
+    })) else {
+        panic!();
+    };
+    assert!(b_skip.delta_compact.is_none());
+    assert_eq!(
+        st.lock().unwrap().walk_calls.load(Ordering::SeqCst),
+        walks_before
+    );
 
     // Trigger takeover -> wait_for aborts immediately with freeze_latency_ms
     tk.trigger_kill_switch();
@@ -650,6 +699,30 @@ fn daemon_observe_diff_preserves_refs_and_auto_resets_above_60_percent() {
     };
     assert_eq!(obs2.mode_used, "diff");
     assert!(obs2.bytes_used <= 1200);
+
+    // Clean-diff cache fast-path returns zero changes and preserves active snapshot/refs.
+    {
+        let mut g = st.lock().unwrap();
+        g.return_unchanged_when_clean = true;
+    }
+    let DaemonResponse::Observe(obs_cached) = eng.handle(DaemonRequest::Observe {
+        target: WindowTarget::Hwnd(0x100),
+        max_bytes: None,
+        max_nodes: None,
+        mode: ObserveMode::Diff,
+    }) else {
+        panic!();
+    };
+    assert_eq!(obs_cached.mode_used, "diff");
+    assert_eq!(obs_cached.diff_change_ratio, Some(0.0));
+    assert_eq!(obs_cached.nodes_emitted, 0);
+    assert_eq!(obs_cached.a11y_backend.as_deref(), Some("event_cache"));
+    assert_eq!(obs_cached.epoch, obs2.epoch);
+    assert!(obs_cached.compact_text.contains("unchanged=true"));
+    {
+        let mut g = st.lock().unwrap();
+        g.return_unchanged_when_clean = false;
+    }
 
     // >60% change -> full_replaced
     {
@@ -1620,6 +1693,7 @@ fn daemon_window_action_consent_hotkey_and_freeze_latency_stays_fresh() {
         stop_on_error: true,
         idempotency_key: None,
         max_steps: None,
+        skip_delta: false,
     })) else {
         panic!("expected Batch receipt while frozen");
     };

@@ -1,6 +1,7 @@
 //! Window pixel capture (`Windows.Graphics.Capture` primary + `PrintWindow`/`BitBlt` GDI fallback)
 //! and CPU `WinRT OCR` line extraction (`zh-Hans-CN` preferred, user-profile fallback).
 
+use std::cell::RefCell;
 use std::sync::mpsc;
 use std::time::Duration;
 use windows::core::{factory, IInspectable, Interface, HSTRING};
@@ -123,7 +124,65 @@ fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext), String> 
     try_driver(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| try_driver(D3D_DRIVER_TYPE_WARP))
 }
 
+struct CachedWgcDevice {
+    d3d_dev: ID3D11Device,
+    d3d_ctx: ID3D11DeviceContext,
+    winrt_dev: IDirect3DDevice,
+    staging: Option<(u32, u32, u32, ID3D11Texture2D)>,
+}
+
+thread_local! {
+    static CACHED_WGC_DEVICE: RefCell<Option<CachedWgcDevice>> = const { RefCell::new(None) };
+    static CACHED_OCR_ENGINE: RefCell<Option<OcrEngine>> = const { RefCell::new(None) };
+}
+
+/// Release thread-local D3D11/WinRT capture and OCR caches strictly before `CoUninitialize()`.
+pub(crate) fn clear_thread_caches() {
+    let _ = CACHED_WGC_DEVICE.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+    let _ = CACHED_OCR_ENGINE.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+}
+
+fn create_wgc_device() -> Result<CachedWgcDevice, String> {
+    let (d3d_dev, d3d_ctx) = create_d3d11_device()?;
+    let dxgi_dev: IDXGIDevice = d3d_dev
+        .cast()
+        .map_err(|e| format!("cast IDXGIDevice failed: {e:?}"))?;
+    let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev) }
+        .map_err(|e| format!("CreateDirect3D11DeviceFromDXGIDevice failed: {e:?}"))?;
+    let winrt_dev: IDirect3DDevice = inspectable
+        .cast()
+        .map_err(|e| format!("cast IDirect3DDevice failed: {e:?}"))?;
+    Ok(CachedWgcDevice {
+        d3d_dev,
+        d3d_ctx,
+        winrt_dev,
+        staging: None,
+    })
+}
+
 fn try_capture_wgc(hwnd: HWND) -> Result<CapturedFrame, String> {
+    // Try once with the thread-local cached D3D11/WinRT device; on device failure
+    // (e.g. DXGI_ERROR_DEVICE_REMOVED / GPU reset), drop cache, recreate once, and retry.
+    match try_capture_wgc_with_cache(hwnd, false) {
+        Ok(frame) => Ok(frame),
+        Err(_first_err) => {
+            CACHED_WGC_DEVICE.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            try_capture_wgc_with_cache(hwnd, true)
+        }
+    }
+}
+
+fn try_capture_wgc_with_cache(hwnd: HWND, _is_retry: bool) -> Result<CapturedFrame, String> {
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
         .map_err(|e| format!("IGraphicsCaptureItemInterop factory failed: {e:?}"))?;
     let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }
@@ -135,118 +194,128 @@ fn try_capture_wgc(hwnd: HWND) -> Result<CapturedFrame, String> {
         return Err("WGC item has zero size".into());
     }
 
-    let (d3d_dev, d3d_ctx) = create_d3d11_device()?;
-    let dxgi_dev: IDXGIDevice = d3d_dev
-        .cast()
-        .map_err(|e| format!("cast IDXGIDevice failed: {e:?}"))?;
-    let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi_dev) }
-        .map_err(|e| format!("CreateDirect3D11DeviceFromDXGIDevice failed: {e:?}"))?;
-    let winrt_dev: IDirect3DDevice = inspectable
-        .cast()
-        .map_err(|e| format!("cast IDirect3DDevice failed: {e:?}"))?;
+    CACHED_WGC_DEVICE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(create_wgc_device()?);
+        }
+        let cached = slot.as_mut().expect("cached WGC device");
 
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &winrt_dev,
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        1,
-        size,
-    )
-    .map_err(|e| format!("CreateFreeThreaded failed: {e:?}"))?;
-    let session: GraphicsCaptureSession = pool
-        .CreateCaptureSession(&item)
-        .map_err(|e| format!("CreateCaptureSession failed: {e:?}"))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &cached.winrt_dev,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            1,
+            size,
+        )
+        .map_err(|e| format!("CreateFreeThreaded failed: {e:?}"))?;
+        let session: GraphicsCaptureSession = pool
+            .CreateCaptureSession(&item)
+            .map_err(|e| format!("CreateCaptureSession failed: {e:?}"))?;
 
-    let (tx, rx) = mpsc::sync_channel::<Direct3D11CaptureFrame>(1);
-    let handler =
-        TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |sender, _| {
-            if let Some(p) = sender.as_ref() {
-                if let Ok(frame) = p.TryGetNextFrame() {
-                    let _ = tx.try_send(frame);
+        let (tx, rx) = mpsc::sync_channel::<Direct3D11CaptureFrame>(1);
+        let handler =
+            TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |sender, _| {
+                if let Some(p) = sender.as_ref() {
+                    if let Ok(frame) = p.TryGetNextFrame() {
+                        let _ = tx.try_send(frame);
+                    }
                 }
+                Ok(())
+            });
+        let token = pool
+            .FrameArrived(&handler)
+            .map_err(|e| format!("FrameArrived subscribe failed: {e:?}"))?;
+        session
+            .StartCapture()
+            .map_err(|e| format!("StartCapture failed: {e:?}"))?;
+
+        let frame_res = rx.recv_timeout(Duration::from_millis(WGC_FRAME_TIMEOUT_MS));
+        let _ = pool.RemoveFrameArrived(token);
+        let _ = session.Close();
+        let _ = pool.Close();
+        let frame = frame_res.map_err(|e| format!("WGC frame timeout: {e:?}"))?;
+
+        let surface = frame
+            .Surface()
+            .map_err(|e| format!("frame.Surface failed: {e:?}"))?;
+        let access: IDirect3DDxgiInterfaceAccess = surface
+            .cast()
+            .map_err(|e| format!("cast IDirect3DDxgiInterfaceAccess failed: {e:?}"))?;
+        let tex: ID3D11Texture2D = unsafe { access.GetInterface() }
+            .map_err(|e| format!("GetInterface<ID3D11Texture2D> failed: {e:?}"))?;
+
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut desc) };
+        if desc.Width == 0 || desc.Height == 0 {
+            return Err("WGC texture has zero dimensions".into());
+        }
+
+        let fmt_u32 = desc.Format.0 as u32;
+        let reuse_ok = cached
+            .staging
+            .as_ref()
+            .is_some_and(|(w, h, f, _)| *w == desc.Width && *h == desc.Height && *f == fmt_u32);
+        if !reuse_ok {
+            let staging_desc = D3D11_TEXTURE2D_DESC {
+                Width: desc.Width,
+                Height: desc.Height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: desc.Format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut staging_new: Option<ID3D11Texture2D> = None;
+            unsafe {
+                cached
+                    .d3d_dev
+                    .CreateTexture2D(&staging_desc, None, Some(&mut staging_new))
+                    .map_err(|e| format!("CreateTexture2D staging failed: {e:?}"))?;
             }
-            Ok(())
-        });
-    let token = pool
-        .FrameArrived(&handler)
-        .map_err(|e| format!("FrameArrived subscribe failed: {e:?}"))?;
-    session
-        .StartCapture()
-        .map_err(|e| format!("StartCapture failed: {e:?}"))?;
-
-    let frame_res = rx.recv_timeout(Duration::from_millis(WGC_FRAME_TIMEOUT_MS));
-    let _ = pool.RemoveFrameArrived(token);
-    let _ = session.Close();
-    let _ = pool.Close();
-    let frame = frame_res.map_err(|e| format!("WGC frame timeout: {e:?}"))?;
-
-    let surface = frame
-        .Surface()
-        .map_err(|e| format!("frame.Surface failed: {e:?}"))?;
-    let access: IDirect3DDxgiInterfaceAccess = surface
-        .cast()
-        .map_err(|e| format!("cast IDirect3DDxgiInterfaceAccess failed: {e:?}"))?;
-    let tex: ID3D11Texture2D = unsafe { access.GetInterface() }
-        .map_err(|e| format!("GetInterface<ID3D11Texture2D> failed: {e:?}"))?;
-
-    let mut desc = D3D11_TEXTURE2D_DESC::default();
-    unsafe { tex.GetDesc(&mut desc) };
-    if desc.Width == 0 || desc.Height == 0 {
-        return Err("WGC texture has zero dimensions".into());
-    }
-
-    let staging_desc = D3D11_TEXTURE2D_DESC {
-        Width: desc.Width,
-        Height: desc.Height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: desc.Format,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
-    };
-    let mut staging: Option<ID3D11Texture2D> = None;
-    unsafe {
-        d3d_dev
-            .CreateTexture2D(&staging_desc, None, Some(&mut staging))
-            .map_err(|e| format!("CreateTexture2D staging failed: {e:?}"))?;
-    }
-    let staging = staging.ok_or_else(|| "staging texture was null".to_string())?;
-    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    let row_bytes = (desc.Width as usize) * 4;
-    let mut bgra = vec![0u8; row_bytes.saturating_mul(desc.Height as usize)];
-
-    unsafe {
-        d3d_ctx.CopyResource(&staging, &tex);
-        d3d_ctx
-            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-            .map_err(|e| format!("D3D11 Map failed: {e:?}"))?;
-        let pitch = mapped.RowPitch as usize;
-        let src_base = mapped.pData as *const u8;
-        if src_base.is_null() || pitch < row_bytes {
-            d3d_ctx.Unmap(&staging, 0);
-            return Err("D3D11 mapped staging surface invalid".into());
+            let st = staging_new.ok_or_else(|| "staging texture was null".to_string())?;
+            cached.staging = Some((desc.Width, desc.Height, fmt_u32, st));
         }
-        for y in 0..desc.Height as usize {
-            let src_row = std::slice::from_raw_parts(src_base.add(y * pitch), row_bytes);
-            let dst_off = y * row_bytes;
-            bgra[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
-        }
-        d3d_ctx.Unmap(&staging, 0);
-    }
+        let staging = &cached.staging.as_ref().expect("staging texture").3;
 
-    if bgra.is_empty() || !bgra.chunks_exact(4).any(|px| px[3] != 0) {
-        return Err("WGC readback produced empty or all-zero alpha buffer".into());
-    }
-    Ok(CapturedFrame {
-        width: desc.Width,
-        height: desc.Height,
-        bgra,
-        used_wgc: true,
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let row_bytes = (desc.Width as usize) * 4;
+        let mut bgra = vec![0u8; row_bytes.saturating_mul(desc.Height as usize)];
+
+        unsafe {
+            cached.d3d_ctx.CopyResource(staging, &tex);
+            cached
+                .d3d_ctx
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| format!("D3D11 Map failed: {e:?}"))?;
+            let pitch = mapped.RowPitch as usize;
+            let src_base = mapped.pData as *const u8;
+            if src_base.is_null() || pitch < row_bytes {
+                cached.d3d_ctx.Unmap(staging, 0);
+                return Err("D3D11 mapped staging surface invalid".into());
+            }
+            for y in 0..desc.Height as usize {
+                let src_row = std::slice::from_raw_parts(src_base.add(y * pitch), row_bytes);
+                let dst_off = y * row_bytes;
+                bgra[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
+            }
+            cached.d3d_ctx.Unmap(staging, 0);
+        }
+
+        if bgra.is_empty() || !bgra.chunks_exact(4).any(|px| px[3] != 0) {
+            return Err("WGC readback produced empty or all-zero alpha buffer".into());
+        }
+        Ok(CapturedFrame {
+            width: desc.Width,
+            height: desc.Height,
+            bgra,
+            used_wgc: true,
+        })
     })
 }
 
@@ -356,16 +425,29 @@ fn capture_window_gdi(hwnd: HWND) -> Result<CapturedFrame, WpError> {
 }
 
 fn create_ocr_engine() -> Result<OcrEngine, WpError> {
-    if let Ok(lang) = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN")) {
-        if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&lang) {
-            return Ok(engine);
+    CACHED_OCR_ENGINE.with(|cell| {
+        if let Some(eng) = cell.borrow().as_ref() {
+            return Ok(eng.clone());
         }
-    }
-    OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
-        WpError::new(
-            ErrorCode::InternalError,
-            format!("WinRT OcrEngine initialization failed: {e:?}"),
-        )
+        let eng = if let Ok(lang) = Language::CreateLanguage(&HSTRING::from("zh-Hans-CN")) {
+            OcrEngine::TryCreateFromLanguage(&lang).or_else(|_| {
+                OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
+                    WpError::new(
+                        ErrorCode::InternalError,
+                        format!("WinRT OcrEngine initialization failed: {e:?}"),
+                    )
+                })
+            })
+        } else {
+            OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
+                WpError::new(
+                    ErrorCode::InternalError,
+                    format!("WinRT OcrEngine initialization failed: {e:?}"),
+                )
+            })
+        }?;
+        *cell.borrow_mut() = Some(eng.clone());
+        Ok(eng)
     })
 }
 

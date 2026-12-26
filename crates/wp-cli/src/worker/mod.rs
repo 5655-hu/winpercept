@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
 use wp_core::error::{ErrorCode, WpError};
-use wp_core::protocol::{WorkerFrame, WorkerRequest, WorkerResponse};
+use wp_core::protocol::{WindowTarget, WorkerFrame, WorkerRequest, WorkerResponse};
 use wp_core::takeover::ModifierTracker;
 
 pub trait WorkerClient: Send + Sync {
@@ -193,27 +193,61 @@ pub(crate) fn dispatch_on_mta(
             max_depth,
             timeout_ms,
             enable_msaa_fallback,
-        } => match win::walk_window_with_cancel_and_backend(
-            &target,
-            max_visited,
-            max_depth,
-            timeout_ms,
-            takeover_flag,
-            enable_msaa_fallback,
-        ) {
-            Ok((window, root, visited, timed_out, elapsed_ms, backend)) => {
-                watch_cache.mark_refreshed(window.hwnd);
-                WorkerResponse::WindowTree {
-                    window,
-                    root,
-                    visited,
-                    timed_out,
-                    elapsed_ms,
-                    a11y_backend: Some(backend.to_string()),
+            clean_check,
+        } => {
+            if let (WindowTarget::Hwnd(hwnd), Some(chk)) = (&target, clean_check.as_ref()) {
+                if watch_cache.is_clean_within(*hwnd, chk.max_age_ms) {
+                    let t0 = std::time::Instant::now();
+                    if let Ok(window) = win::inspect_hwnd(windows::Win32::Foundation::HWND(
+                        *hwnd as usize as *mut _,
+                    )) {
+                        if window.title == chk.expected_title
+                            && window.rect == chk.expected_rect
+                            && window.dpi == chk.expected_dpi
+                            && window.is_foreground == chk.expected_foreground
+                        {
+                            return WorkerResponse::WindowTreeUnchanged {
+                                window,
+                                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                            };
+                        }
+                    }
                 }
             }
-            Err(e) => WorkerResponse::Error(e),
-        },
+            let pre_stamp = match &target {
+                WindowTarget::Hwnd(hwnd) => Some((*hwnd, watch_cache.event_stamp(*hwnd))),
+                _ => None,
+            };
+            match win::walk_window_with_cancel_and_backend(
+                &target,
+                max_visited,
+                max_depth,
+                timeout_ms,
+                takeover_flag,
+                enable_msaa_fallback,
+            ) {
+                Ok((window, root, visited, timed_out, elapsed_ms, backend)) => {
+                    if let Some((h, stamp)) = pre_stamp {
+                        if h == window.hwnd {
+                            watch_cache.mark_refreshed_if_clean(window.hwnd, stamp);
+                        } else {
+                            watch_cache.mark_refreshed(window.hwnd);
+                        }
+                    } else {
+                        watch_cache.mark_refreshed(window.hwnd);
+                    }
+                    WorkerResponse::WindowTree {
+                        window,
+                        root,
+                        visited,
+                        timed_out,
+                        elapsed_ms,
+                        a11y_backend: Some(backend.to_string()),
+                    }
+                }
+                Err(e) => WorkerResponse::Error(e),
+            }
+        }
         WorkerRequest::HitTest5Pt {
             hwnd,
             rect,

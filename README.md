@@ -10,7 +10,7 @@ Zero screenshots by default (`<= 4 KB` / `40` nodes, `<= 1.2 KB` `diff`, measure
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
 [![Platform: Windows 11](https://img.shields.io/badge/Platform-Windows%2011-0078D4.svg)](#quick-start)
-[![Release: v2.0.1](https://img.shields.io/badge/Release-v2.0.1-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.1)
+[![Release: v2.1.0](https://img.shields.io/badge/Release-v2.1.0-2ea44f.svg)](https://github.com/5655-hu/winpercept/releases/tag/v2.1.0)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -185,13 +185,13 @@ See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHA
 
 ### Install & Verify (GitHub Releases & In-Repo Packaging)
 
-Download `winpercept-v2.0.1-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v2.0.1`)](https://github.com/5655-hu/winpercept/releases/tag/v2.0.1) and verify against `SHA256SUMS.txt` on the release page, or run the in-repo launcher from a local checkout:
+Download `winpercept-v2.1.0-x86_64-pc-windows-msvc.zip` or `winpercept.exe` directly from [GitHub Releases (`v2.1.0`)](https://github.com/5655-hu/winpercept/releases/tag/v2.1.0) and verify against `SHA256SUMS.txt` on the release page, or run the in-repo launcher from a local checkout:
 
 ```powershell
-# 1. Recommended: Download v2.0.1 from GitHub Releases and verify SHA-256 against SHA256SUMS.txt
-#    https://github.com/5655-hu/winpercept/releases/tag/v2.0.1
+# 1. Recommended: Download v2.1.0 from GitHub Releases and verify SHA-256 against SHA256SUMS.txt
+#    https://github.com/5655-hu/winpercept/releases/tag/v2.1.0
 Get-FileHash .\winpercept.exe -Algorithm SHA256
-Get-FileHash .\winpercept-v2.0.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-FileHash .\winpercept-v2.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
 # Previous stable release (v1.1.1):
 # https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
@@ -288,7 +288,7 @@ winpercept/
 │   ├── wp-core/               # Pure-Rust core logic & 55 deterministic contract tests
 │   └── wp-cli/                # Single binary: daemon, --worker-mode, channels, WGC/OCR/SoM, MCP & CLI
 ├── sdks/
-│   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK + planner (2.0.1)
+│   └── python/                # Zero-dependency async ctypes Named-Pipe Python SDK + planner + playbook (2.1.0)
 ├── extensions/
 │   └── winpercept-bridge/     # Opt-in MV3 WebExtension Native Messaging bridge (Edge/Chrome)
 ├── packaging/
