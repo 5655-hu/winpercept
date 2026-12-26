@@ -9,11 +9,11 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 
-const VERSION = "2.0.1";
+const VERSION = "2.1.0";
 const RELEASE_ZIP_NAME = `winpercept-v${VERSION}-x86_64-pc-windows-msvc.zip`;
 const RELEASE_URL = `https://github.com/5655-hu/winpercept/releases/download/v${VERSION}/${RELEASE_ZIP_NAME}`;
 const EXPECTED_ZIP_SHA256 =
-  "220aac0721d478808e2a176b5864c17c49571963a16c6ab2e417586cc777215c";
+  "84eceaf49a4d2436fe29b40931b5162f976875fcc7576d6bf2397a4f3ffb5e1e";
 
 function logErr(message) {
   process.stderr.write(`[winpercept-launcher] ${message}\n`);
@@ -237,7 +237,7 @@ function runLauncherCheck() {
   const candidate = resolveBinaryCandidate();
   const shaValid = /^[0-9a-f]{64}$/.test(EXPECTED_ZIP_SHA256);
   const report = {
-    ok: VERSION === "2.0.1" && shaValid && process.platform === "win32" && process.arch === "x64",
+    ok: VERSION === "2.1.0" && shaValid && process.platform === "win32" && process.arch === "x64",
     version: VERSION,
     platform: process.platform,
     arch: process.arch,

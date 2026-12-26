@@ -45,7 +45,7 @@ Most desktop agents rely on full-screen screenshots on every turn or thin Python
 
 ### Plug Into Your MCP Client (Copy & Paste)
 
-Download `winpercept.exe` from [GitHub Releases (`v2.0.1`)](https://github.com/5655-hu/winpercept/releases/latest) (verify `SHA-256` against `SHA256SUMS.txt`), replace `C:\\path\\to\\winpercept.exe`, and paste into your client config:
+Download `winpercept.exe` from [GitHub Releases (`v2.1.0`)](https://github.com/5655-hu/winpercept/releases/latest) (verify `SHA-256` against `SHA256SUMS.txt`), replace `C:\\path\\to\\winpercept.exe`, and paste into your client config:
 
 **Claude Desktop** (`%APPDATA%\Claude\claude_desktop_config.json`) & **Cursor** (`%USERPROFILE%\.cursor\mcp.json`):
 
@@ -113,13 +113,13 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
-- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (`v2.0.1`: **161/161 passed** — `94` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` unit + `55` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
+- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (`v2.1.0`: **161/161 passed** — `94` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` unit + `55` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
 - **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (`v2.0.0`: **12/12 passed** in `0.767s`, `0` external dependencies, incl. `winpercept.planner`).
 - **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed**:
   - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
   - **Human Takeover**: `0.0002 ms` measured freeze latency (`hotkey_ctrl_alt_pause`), `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
-- **MCP Contract**: `8` tools, `4,330 B` total schema in `v2.0.1` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
+- **MCP Contract**: `8` tools, `4,330 B` total schema in `v2.1.0` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
 - **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **`22/23` passed** in `v2.0.0-beta.1` (`S2 8/8`, `S3 5/6` w/ `1` optional Edge `:9222` `skipped_unavailable`, `S4 9/9`), **`0` failed**, **`0` PII leaks**.
 - **`v2.0.0` Live P0/P1 Integration Probes**:
   - **P0**: `WP-049` & cross-site `OOPIF` (`12/12` PASS), `ConsentBroker` native dialog (`7/7` PASS, `native_popup`, `eng.lock()` blocks concurrent RPCs while open), sandbox bridge (`9/9` PASS; `WindowsSandbox.exe` absent locally), relative visual click (`6/6` PASS), MV3 `browser_ext` recheck (`6/6` + `10/10` PASS), `edge://extensions` shadow-DOM G1 (`G1_EDGE_PASS`).
@@ -199,7 +199,7 @@ Get-FileHash .\winpercept-v2.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
 
 # 2. Local npm launcher inside a checkout (packaging/npm/ is NOT yet published to npmjs.com;
-#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\2.0.1)
+#    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\2.1.0)
 node .\packaging\npm\bin\winpercept.js mcp
 # Or: npx --yes .\packaging\npm mcp
 
@@ -292,7 +292,7 @@ winpercept/
 ├── extensions/
 │   └── winpercept-bridge/     # Opt-in MV3 WebExtension Native Messaging bridge (Edge/Chrome)
 ├── packaging/
-│   ├── npm/                   # In-repo npm launcher wrapper (targets v2.0.1)
+│   ├── npm/                   # In-repo npm launcher wrapper (targets v2.1.0)
 │   ├── release/               # Build, checksums & V3 license audit scripts
 │   ├── sandbox/               # Windows Sandbox template & launcher script
 │   └── winget/                # In-repo winget manifest definitions

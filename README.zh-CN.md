@@ -45,7 +45,7 @@
 
 ### 接入你的 MCP 客户端（直接复制粘贴）
 
-先从 [GitHub Releases（`v2.0.1`）](https://github.com/5655-hu/winpercept/releases/latest) 下载 `winpercept.exe`（对照 `SHA256SUMS.txt` 校验 `SHA-256`），把下面示例里的 `C:\\path\\to\\winpercept.exe` 改成你的实际路径：
+先从 [GitHub Releases（`v2.1.0`）](https://github.com/5655-hu/winpercept/releases/latest) 下载 `winpercept.exe`（对照 `SHA256SUMS.txt` 校验 `SHA-256`），把下面示例里的 `C:\\path\\to\\winpercept.exe` 改成你的实际路径：
 
 **Claude Desktop**（`%APPDATA%\Claude\claude_desktop_config.json`）与 **Cursor**（`%USERPROFILE%\.cursor\mcp.json`）：
 
@@ -113,13 +113,13 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（`v2.0.1`：**161/161 通过**，`94` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` 单元测试 + `55` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（`v2.1.0`：**161/161 通过**，`94` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` 单元测试 + `55` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
 - **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（`v2.0.0`：**12/12 通过**，`0.767s`，零外部依赖，含 `winpercept.planner`）。
 - **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**：
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
   - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
   - **硬件接管与防卡键**：实测冻结延迟 `0.0002 ms`（`hotkey_ctrl_alt_pause`），`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入事件（`hDevice == 0`）。
-- **MCP 工具契约**：`8` 个工具，`v2.0.1` Schema 总计 `4,330 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
+- **MCP 工具契约**：`8` 个工具，`v2.1.0` Schema 总计 `4,330 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
 - **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：`v2.0.0-beta.1` 实测 **`22/23` 通过**（`S2 8/8`、`S3 5/6` 含 `1` 项可选 Edge `:9222` 跳过、`S4 9/9`），**`0` 失败**，**`0` 隐私泄露**。
 - **`v2.0.0` 实机 P0/P1 联调探针**：
   - **P0**：`WP-049` 与跨域 `OOPIF`（`12/12` 通过）、`ConsentBroker` 原生弹窗（`7/7` 通过，`native_popup`，弹窗打开期间 `eng.lock()` 阻塞并发 RPC）、Sandbox 桥接（`9/9` 通过；本地未安装 `WindowsSandbox.exe`）、相对视觉点击（`6/6` 通过）、MV3 `browser_ext` 复检（`6/6` + `10/10` 通过）、`edge://extensions` 影子 DOM G1（`G1_EDGE_PASS`）。
@@ -199,7 +199,7 @@ Get-FileHash .\winpercept-v2.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 # winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
 
 # 2. 在源码仓库内运行本地 npm 启动器（packaging/npm/ 尚未发布至 npmjs.com 官方源；
-#    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\2.0.1）
+#    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\2.1.0）
 node .\packaging\npm\bin\winpercept.js mcp
 # 或：npx --yes .\packaging\npm mcp
 
@@ -291,7 +291,7 @@ winpercept/
 ├── extensions/
 │   └── winpercept-bridge/     # 按需开启的 MV3 浏览器扩展原生消息桥接（Edge/Chrome）
 ├── packaging/
-│   ├── npm/                   # 仓库内 npm 启动器（对应 v2.0.1）
+│   ├── npm/                   # 仓库内 npm 启动器（对应 v2.1.0）
 │   ├── release/               # 构建脚本、校验和与 V3 许可证审计
 │   ├── sandbox/               # Windows Sandbox 模板与启动脚本
 │   └── winget/                # 仓库内 winget 清单定义

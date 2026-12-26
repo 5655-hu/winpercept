@@ -1,5 +1,5 @@
 PackageIdentifier: WinPercept.WinPercept
-PackageVersion: 2.0.1
+PackageVersion: 2.1.0
 Platform:
 - Windows.Desktop
 InstallerType: zip
@@ -9,7 +9,7 @@ NestedInstallerFiles:
   PortableCommandAlias: winpercept
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/5655-hu/winpercept/releases/download/v2.0.1/winpercept-v2.0.1-x86_64-pc-windows-msvc.zip
-  InstallerSha256: 220AAC0721D478808E2A176B5864C17C49571963A16C6AB2E417586CC777215C
+  InstallerUrl: https://github.com/5655-hu/winpercept/releases/download/v2.1.0/winpercept-v2.1.0-x86_64-pc-windows-msvc.zip
+  InstallerSha256: 84ECEAF49A4D2436FE29B40931B5162F976875FCC7576D6BF2397A4F3FFB5E1E
 ManifestType: installer
 ManifestVersion: 1.6.0

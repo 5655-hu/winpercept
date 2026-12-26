@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate WinPercept winget manifests against SHA256SUMS.v2.0.1.txt and winget CLI."""
+"""Validate WinPercept winget manifests against SHA256SUMS.v2.1.0.txt and winget CLI."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-ZIP_NAME = "winpercept-v2.0.1-x86_64-pc-windows-msvc.zip"
+ZIP_NAME = "winpercept-v2.1.0-x86_64-pc-windows-msvc.zip"
 REQUIRED_FILES = (
     "WinPercept.WinPercept.yaml",
     "WinPercept.WinPercept.installer.yaml",
@@ -42,7 +42,7 @@ def extract_installer_sha256(installer_yaml: Path) -> str:
 def main() -> int:
     winget_dir = Path(__file__).resolve().parent
     repo_root = winget_dir.parent.parent
-    sums_path = repo_root / "packaging" / "release" / "SHA256SUMS.v2.0.1.txt"
+    sums_path = repo_root / "packaging" / "release" / "SHA256SUMS.v2.1.0.txt"
 
     for fname in REQUIRED_FILES:
         fpath = winget_dir / fname
