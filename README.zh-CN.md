@@ -4,8 +4,8 @@
 
 # WinPercept
 
-**更省 Token 的纯 Rust 防误点（Fail-Closed）、模型无关 Windows AI 感知运行时。**
-默认零截图（`<= 4 KB` / `40` 节点，`diff` 上限 `<= 1.2 KB`、实测最大 `374 B`）、结构化通道优先（`ch-sys`、`Office`/`Excel COM`、`Edge CDP`）、7 重动作前校验，以及亚毫秒级硬件输入接管。
+**更省 Token 的纯 Rust 无损提速、防误点（Fail-Closed）、模型无关 Windows AI 感知运行时（`v2.1.0`）。**
+默认零截图（`<= 4 KB` / `40` 节点，`diff` 上限 `<= 1.2 KB`、实测最大 `295 B`、静止缓存 `0.65 ms`）、单步动作最高快 `22.98x`、零大模型回合 `PlaybookRunner`、结构化通道优先（`ch-sys`、`Office`/`Excel COM`、`Edge CDP`）、7 重动作前校验，以及亚毫秒级硬件输入接管。
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
@@ -59,7 +59,7 @@
 | **人工即时接管** | 轮询或热键延迟 | 强停易遗留卡键 | **Win32 `Raw Input`（`hDevice != 0`）** `< 1 ms` 冻结 + `ModifierGuard` 释放 `KEYUP` |
 | **隐私与敏感信息** | 整屏原图直出 | 暴露密码框或密钥文本 | **三层出站前同步脱敏**：密码黑盒、`[pii_deny_apps]`、正则/Luhn 银行卡脱敏 |
 
-> **如何省 Token（以及边界说明）：** WinPercept 主要靠三点在多轮 Windows 操作中省上下文：**（1）默认 0 截图**（单次快照硬顶 `<= 4 KB` / `40` 节点）；**（2）语义 `diff` 增量模式**（硬顶 `<= 1.2 KB`，`Layer A` 实测最大 `374 B`）；**（3）直接走结构化通道**（`ch-sys`、`Excel`/`Office COM`、`Edge CDP`）。在 `Layer B` 4 任务离线框架测试中（未调用真实大模型 API），WinPercept 合计 **`1,218` 预估 Token**（`4/4` 完成、`0` 泄露），对比 **`5,456`**（`pure_screenshot`）和 **`5,186`**（`naive_full_uia`）；其中最大收益来自 `sys_csv_500rows`（`128` 对比 `4,294`）。在个别短 UI 任务上 Token 可能略多（如 `trap_safety_and_pii` 为 `575` 对比 `502`），换取的是安全完成与 `0` 隐私泄露。另注：视觉模型按分辨率计费，不按 PNG 文件字节数线性计费。
+> **如何省 Token（以及边界说明）：** WinPercept 主要靠四点在多轮 Windows 操作中省上下文：**（1）默认 0 截图**（单次快照硬顶 `<= 4 KB` / `40` 节点）；**（2）语义 `diff` 增量模式**（硬顶 `<= 1.2 KB`，`Layer A` 实测最大 `295 B`，静止窗口命中 `event_cache` 仅 **`0.65 ms`**）；**（3）直接走结构化通道**（`ch-sys`、`Excel`/`Office COM`、`Edge CDP`）；**（4）`batch(skip_delta=True)` 与零大模型回合的 `PlaybookRunner`**（5 步任务分别仅 `943` / **`95`** 预估 Token，对比纯截图 `2,510` / 朴素 UIA `3,325`）。在 `Layer B` 4 任务离线框架测试中（未调用真实大模型 API），WinPercept `v2.1.0` 合计 **`1,216` 预估 Token**（`4/4` 完成、均耗时 `364.85 ms`、`0` 泄露），对比 **`5,456`**（`pure_screenshot`）和 **`5,186`**（`naive_full_uia`）；其中最大收益来自 `sys_csv_500rows`（`128` 对比 `4,294`）。在个别短 UI 任务上 Token 可能略多（如 `trap_safety_and_pii` 为 `575` 对比 `502`），换取的是安全完成与 `0` 隐私泄露。另注：视觉模型按分辨率计费，不按 PNG 文件字节数线性计费。
 
 <div align="center">
   <img src="./docs/assets/safety-takeover.jpg" width="840" alt="WinPercept 7重遮挡校验与亚毫秒级硬件接管" />
@@ -111,8 +111,8 @@ WinPercept 通过可序列化的 `WorkerRequest` / `WorkerResponse` 边界，将
 </div>
 
 - **`wp-core`**（[`crates/wp-core/`](./crates/wp-core)）：纯 Rust 不变量底座——三态证据 `Evidence<T>`（`Known | Absent | Unknown`）、五层控件指纹与墓碑 `RefRegistry`、硬 UTF-8 字节/节点编译器（`pack`）、语义 `diff`（`> 60%` 自动重置）、4 级策略引擎 `PolicyEngine`、三层隐私脱敏 `redact`、`TakeoverCore`、按需脱敏飞行黑匣子 `flight_recorder`（`F1–F6` + 零依赖纯 Rust 存储型 PKZIP `zip_store`）、视觉凭据与熔断模块 `visual`（`VisualCaptureStore` / `VisualCircuitBreaker` / `dHash`）及 `SQLite WAL` 幂等日志。
-- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`（含 `ConsentBroker` 原生确认弹窗与 Windows Sandbox 桥接）、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）的 `--worker-mode` 子进程隔离、默认开启的穿透式 HUD 状态角标与操作期屏幕边缘高亮框（可用 `--no-hud` / `WINPERCEPT_HUD=0` 关闭，CI 环境自动关闭）与自 PID UIA 过滤、`WinEventHook` + UIA 事件缓存（3 窗口 LRU）与 `MSAA` 回退、`Raw Input` + `TakeoverMouseTelemetry` + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（含受控写入的 `ch-sys`、`Excel COM STA`、支持 `Word`/`PowerPoint`/`WPS` 的 `Office COM STA`、支持 iframe `trusted_input` 的 `Edge CDP`、默认关闭的 MV3 `browser_ext` `native-host`），以及 `WGC` + `WinRT OCR` + 局部 `SoM` + 可选本地 `ONNX` sidecar 管道兜底。
-- **`sdks/python/`**（[`sdks/python/`](./sdks/python)）：零外部依赖的异步 `ctypes` 命名管道 Python SDK（`WinPerceptClient`）。
+- **`wp-cli`**（[`crates/wp-cli/`](./crates/wp-cli)）：单二进制 `winpercept.exe`，集成 `MCP` stdio 服务、CLI 客户端、受 `DACL`（仅 `OW` / `SY`）保护的命名管道守护进程 `wp-daemon`（含 `ConsentBroker` 原生确认弹窗与 Windows Sandbox 桥接）、基于 Windows `JobObject`（`KILL_ON_JOB_CLOSE`）的 `--worker-mode` 子进程隔离、默认开启的穿透式 HUD 状态角标与操作期屏幕边缘高亮框（可用 `--no-hud` / `WINPERCEPT_HUD=0` 关闭，CI 环境自动关闭）与自 PID UIA 过滤、`WinEventHook` + 每窗口非位移事件 settle 防抖 + 线程级 `UiaSession` / `RuntimeId` / `CleanWindowCheck` 缓存（静止 `diff` 仅 `0.65 ms`，并在 `CoUninitialize()` 前严格释放）+ `MSAA` 回退、`Raw Input` + `TakeoverMouseTelemetry` + `Ctrl+Alt+Pause` 急停 + `ModifierGuard`、结构化多通道（含受控写入的 `ch-sys`、`Excel COM STA`、支持 `Word`/`PowerPoint`/`WPS` 的 `Office COM STA`、支持 iframe `trusted_input` 的 `Edge CDP`、默认关闭的 MV3 `browser_ext` `native-host`），以及缓存的 `D3D11Device` / `WinRT OcrEngine` + `WGC` + 局部 `SoM` + 可选本地 `ONNX` sidecar 管道兜底。
+- **`sdks/python/`**（[`sdks/python/`](./sdks/python)）：零外部依赖的异步 `ctypes` 命名管道 Python SDK（`2.1.0`），内置 `WinPerceptClient`、`AutonomousRunner`（`planner.py`）以及 JSON 剧本回放器 `PlaybookRunner`（`playbook.py`）。
 
 ---
 
@@ -123,30 +123,31 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 | 工具 / 命令 | 作用说明 | 安全与预算约束 |
 | :--- | :--- | :--- |
 | `desktop_list` | 枚举桌面顶层可见窗口（`HWND`、`PID`、DPI 感知、标题） | 自动屏蔽 `[pii_deny_apps]` 敏感标题并脱敏密钥 |
-| `observe` | 通过 `UIA3 CacheRequest` 采集窗口全量紧凑快照或语义 `diff` | 硬预算 `<= 4 KB` / `40` 节点（Diff `<= 1.2 KB`）；`quality < 0.25` 时标记 `escalate_ocr` |
+| `observe` | 通过 `UIA3 CacheRequest` 采集窗口全量紧凑快照或语义 `diff` | 硬预算 `<= 4 KB` / `40` 节点（Diff `<= 1.2 KB`）；静止窗口 `event_cache` 直出 `0.65 ms`；`quality < 0.25` 时标记 `escalate_ocr` |
 | `query` | 在当前快照中按 `role`、`name_contains`、`automation_id`、`interactive_only` 过滤 | 只读查询已提交的 `RefRegistry` 快照 |
-| `act` | 对 `ref_id`/视觉标记/`rel_x`/`rel_y`/`patch_px`/窗口执行 `click`、`double_click`、`right_click`、`middle_click`、`focus`、`toggle`、`scroll`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、`16x16` 分块 `dHash` 防漂移、RAII 按键/鼠标释放、`type_text` 归一化回读与纯乱序 `SetValue` 自愈、`EffectWitness` 后验、`idempotency_key` |
-| `batch` | 顺序执行 `act` / `wait_for` 步骤（默认遇错即停） | `Raw Input` 接管时立即中断并生成有界 `delta_compact` |
+| `act` | 对 `ref_id`/视觉标记/`rel_x`/`rel_y`/`patch_px`/窗口执行 `click`、`double_click`、`right_click`、`middle_click`、`focus`、`toggle`、`scroll`、`set_value`、`type_text`、`hotkey`、`drag`、`window_close` 或 `close_tab` | 7 重前检、Tier 2 `consent_token` 授权（含 `:hotkey:` 与 `window:0x<hwnd>:`）、`16x16` 分块 `dHash` 防漂移、RAII 按键/鼠标释放、`type_text` 归一化回读与纯乱序 `SetValue` 自愈、`uia_value`/`toggle`/`focus` 回读早退（`0 ms` settle）、`EffectWitness` 后验、`idempotency_key` |
+| `batch` | 顺序执行 `act` / `wait_for` 步骤（默认遇错即停，可选 `skip_delta: true`） | `Raw Input` 接管时立即中断；`skip_delta: true` 时跳过尾部整树重扫与 `delta_compact`（`false` 时日志 SHA-256 不变） |
 | `wait_for` | 事件驱动等待（窗口开关、控件出现/消失、启用、值变化、`ui_idle`） | 基于 `WinEventHook` + `Condvar`（无死循环轮询），`< 1 ms` 接管唤醒 |
 | `session_control` | 控制 `wp-daemon` 会话（`status`、`pause`、`resume`、`shutdown`） | `resume` 时立即作废全部历史 `ref_id`，防止人工接管后误用旧句柄 |
 | `inspect_visual` | 按需升级局部 `WinRT OCR`（0 图片 Token）或裁剪混合 `SoM`（`<= 1024px`） | 一次性 `capture_id`、`dHash` 防过期校验、L1+L3 黑盒打码、3 步视觉熔断器 |
 
 ---
 
-## 实测数据（`v2.1.0` 与 `v1.0.0` 基线）
+## 实测数据（`v2.1.0`）
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（`v2.1.0`：**162/162 通过**，`0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
-- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（`v2.1.0`：**16/16 通过**，零外部依赖，含 `winpercept.planner` 与 `winpercept.playbook`）。
-- **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**（`v2.1.0`）：
+- **Rust 工作区测试（`cargo test --workspace`）**：**`162/162` 通过**（`0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：**`16/16` 通过**（零外部依赖，含 `winpercept.planner` 与 `winpercept.playbook`）。
+- **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**`15/15` 全部通过**（`v2.1.0`）：
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
   - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
   - **硬件接管与防卡键**：实测冻结延迟 `0.0004 ms`（`hotkey_ctrl_alt_pause`），`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入事件（`hDevice == 0`）。
-- **MCP 工具契约**：`8` 个工具，`v2.1.0` Schema 总计 `4,362 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
-- **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：`v2.0.0-beta.1` 实测 **`22/23` 通过**（`S2 8/8`、`S3 5/6` 含 `1` 项可选 Edge `:9222` 跳过、`S4 9/9`），**`0` 失败**，**`0` 隐私泄露**。
-- **`v2.0.0` 实机 P0/P1 联调探针**：
-  - **P0**：`WP-049` 与跨域 `OOPIF`（`12/12` 通过）、`ConsentBroker` 原生弹窗（`7/7` 通过，`native_popup`，弹窗打开期间 `eng.lock()` 阻塞并发 RPC）、Sandbox 桥接（`9/9` 通过；本地未安装 `WindowsSandbox.exe`）、相对视觉点击（`6/6` 通过）、MV3 `browser_ext` 复检（`6/6` + `10/10` 通过）、`edge://extensions` 影子 DOM G1（`G1_EDGE_PASS`）。
+- **MCP 工具契约**：`8` 个工具，Schema 总计 **`4,362 B`**（`< 5,200 B` 上限）。
+- **四方速度与 Token 综合基准（`eval/bench_v210_comparison.py --strict`）**：**PASS**（`Pure Screenshot` / `Naive Full-UIA` / `v2.0.1` / `v2.1.0`；`act(set_value, txtNotes)` **`16.31 ms`**、静止 `canvas diff` **`0.65 ms`**、`batch(5, skip_delta)` **`522.68 ms` / `943` tok**、`PlaybookRunner` **`528.35 ms` / `95` tok**；完整表格见 [`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md)）。
+- **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（上次实测：`v2.0.0-beta.1`）**：**`22/23` 通过**（`S2 8/8`、`S3 5/6` 含 `1` 项可选 Edge `:9222` 跳过、`S4 9/9`），**`0` 失败**，**`0` 隐私泄露**。
+- **实机 P0/P1 联调探针（上次实测：`v2.0.0`）**：
+  - **P0**：`WP-049` 与跨域 `OOPIF`（`12/12` 通过）、`ConsentBroker` 原生弹窗（`7/7` 通过，`native_popup`；`v2.0.1` 已从 `eng.lock()` 解耦，弹窗期间只读 RPC 保持响应，实测 `8/8`）、Sandbox 桥接（`9/9` 通过；本地未安装 `WindowsSandbox.exe`）、相对视觉点击（`6/6` 通过）、MV3 `browser_ext` 复检（`6/6` + `10/10` 通过）、`edge://extensions` 影子 DOM G1（`G1_EDGE_PASS`）。
   - **P1**：`Office COM` 异常与隐藏 PowerPoint（`8/8` 通过；本地未安装 `WPS` `KWPS`/`KWPP`）、Edge 原生界面（`6/6` 通过）、中文输入法与复杂键鼠（`8/8` 通过，`hkl=0x8040804`）、`MSAA`/`ONNX` 降级链（`8/8` 通过，连续第 4 次视觉调用触发 `VISUAL_CIRCUIT_OPEN`）。
 - **`v2.1.0` P2 真实多应用自主闭环评测（`eval/real_world_bench.py`）**：**`REAL_WORLD_P2_PASS` `5/5`**（`deterministic_autonomous_loop_no_llm_api`，零编造 LLM 分数）：总耗时 **`457.97 ms`**，`9,655 B`（`2,414` 预估 Token）对比预估 `17,720 B` 朴素 UIA / `623,748 B` 纯截图，`5` 次自主恢复，`0` PII 泄露，`0` 误点。
 - **`Layer A` 确定性微基准（`eval/layer_a_bench.py --iterations 20 --strict`）**：**PASS**（`v2.1.0`，`target/release/winpercept.exe` 全部 `6/6` 基准组通过）：
@@ -168,13 +169,14 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 ## 安全模型、信任边界与验证范围
 
 - **OS 用户权限边界**：`WinPercept` 以当前调用它的 Windows 用户账户权限在桌面会话中运行。三层出站脱敏（`wp_core::redact`）与脱敏后 `flight_recorder` 导出属于**纵深防御（defense-in-depth）**，**并非操作系统级或虚拟机级权限隔离**。运行不可信或半可信 Agent 时，请将其隔离在 **Windows Sandbox**、独立 **VM** 或**低权限 Windows 账户**中（详见 [`SECURITY.md`](./SECURITY.md)）。
-- **默认拒绝的多通道权限控制（`v1.1.0`）**：
+- **默认拒绝的多通道权限控制（`v1.1.0`–`v2.1.0`）**：
   - `ch-sys` 在 `Standard` 与 `Readonly` 策略下默认 `allowed_read_roots = []` 且 `allow_clipboard_read = false`；需通过 `winpercept daemon --allow-read-root <DIR>`（可重复）及 `--allow-clipboard-read` 显式授权。
   - 文件读取在路径解析前拦截 `\\?\` / `\\.\` 设备路径、盘符相对路径、`..` 穿越与 NTFS 备用数据流（ADS），并对允许根目录与目标路径执行规范化（解析符号链接/联接点，缺失目标向上回溯最近存在祖先）与 `Path::starts_with` 校验，同时强制执行不可绕过的内置+配置敏感路径黑名单（`.ssh`、`.aws`、`.gnupg`、`.kube`、`.azure`、Chrome/Edge/Firefox 配置目录、`Windows/System32/config`、`NTUSER.DAT`、`.env`）。
-  - 全部 5 项写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector`）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。其中携带写入内容的操作会把完整 64 位十六进制 `SHA-256` 载荷哈希纳入 token 范围。当前 `main` 中，Excel 写入在 `Standard` 下强制要求经规范化哈希的绝对盘符/UNC `workbook` 路径（拒绝纯文件名、相对路径及 `ReadOnly=true` 工作簿，并在 Worker 侧复验 `excel_guard`；`WP-045`）；CDP 变更操作拒绝 `first`/`active` 别名，在 `loaderId` 缺失或为 `"none"` 时 fail-closed，将 token 绑定到 `:origin=<sha256>:nav=<loaderId>:url=<sha256>:dom=<sha256>` 并在同 WebSocket 执行前经 `Page.getFrameTree` 与原子 JS URL/DOM 校验复验（`WP-047`），同时将合成 DOM 点击显式标为 `is_trusted: false`（`OBS-018`）。
+  - 全部写操作通道（`SysOp::SetClipboardText`、`ExcelOp::WriteCell`、`ExcelOp::WriteRange`、`CdpOp::ClickSelector`、`CdpOp::SetValueSelector` 以及 `ch-sys`/`Office`/`browser_ext` 写入）在 `Standard` 下均要求精确匹配的逐操作 `consent_token`（否则返回 `CONSENT_REQUIRED`），在 `Readonly` 下全部拒绝（`POLICY_DENIED`）。其中携带写入内容的操作会把完整 64 位十六进制 `SHA-256` 载荷哈希纳入 token 范围。Excel 写入在 `Standard` 下强制要求经规范化哈希的绝对盘符/UNC `workbook` 路径（拒绝纯文件名、相对路径及 `ReadOnly=true` 工作簿，并在 Worker 侧复验 `excel_guard`；`WP-045`）；CDP 变更操作拒绝 `first`/`active` 别名，在 `loaderId` 缺失或为 `"none"` 时 fail-closed，将 token 绑定到 `:origin=<sha256>:nav=<loaderId>:url=<sha256>:dom=<sha256>` 并在同 WebSocket 执行前经 `Page.getFrameTree` 与原子 JS URL/DOM 校验复验（`WP-047`），同时将合成 DOM 点击显式标为 `is_trusted: false`（`OBS-018`）。
   - Worker 侧执行 `ch-sys` 读取（`FileStat`、`ReadFileTail`）时，会在读取元数据或字节前对**已打开的文件句柄**调用 `GetFinalPathNameByHandleW` 再次校验 `allowed_read_roots` 与敏感路径黑名单，消除检查与打开之间的 TOCTOU 竞态。
   - **`consent_token` 审批边界说明**：UI Tier 2 破坏性动作与写操作通道的 `consent_token` 均为按操作生成的确定性字符串，缺失时 `CONSENT_REQUIRED`（`disposition: need_user_approval`）会返回 `expected_consent_token=<scope>`。因此它能约束单次操作范围并要求多一步确认调用，但**单靠该机制不等于真人审批**；真正的人工审批取决于 MCP 客户端/宿主是否拦截 `CONSENT_REQUIRED` 并交由用户确认（详见 [`SECURITY.md`](./SECURITY.md)）。
-- **v2.0 通道与视觉控制（`v2.0.0`）**：
+- **`v2.0`–`v2.1` 通道、视觉与运行时控制**：
+  - `v2.1.0` 新增 fail-closed `CleanWindowCheck`（仅当 `dirty == false`、缓存时长 `<= 1500 ms` 且标题/坐标/DPI/前台状态一致时命中 `WatchCache`）、`ComGuard::drop()` 在 `CoUninitialize()` 前释放线程级 COM/WinRT 缓存、`batch` `skip_delta`（`false` 时日志 SHA-256 完全不变），以及 `PlaybookRunner` 遇 `CONSENT_REQUIRED` / `USER_TAKEOVER_ACTIVE` 立即停机的保护。
   - `ch-sys` 写操作（`WriteFileText`、`CopyFile`、`MoveFile`）默认 `allowed_write_roots = []`（通过 `--allow-write-root <DIR>` 显式放行），在 `Standard` 下要求精确 `consent_token`，检查 `FILE_FLAG_OPEN_REPARSE_POINT`，并在截断或拷贝前用 `GetFinalPathNameByHandleW` 复验最终句柄（写上限 `1 MiB` / 拷贝上限 `16 MiB`）。
   - `Office COM`（`Word`/`PowerPoint`/`WPS`）写入在 `Standard` 下强制要求显式绝对盘符/UNC `document` 路径，拒绝 `ReadOnly=true` 文档，并在 Worker STA 线程复验 `office_guard`；隐藏 PowerPoint 状态查询支持 `Item(1)` 回退。
   - `Edge CDP` 默认使用 `trusted_input`（`Input.dispatchMouseEvent` / `Input.insertText`，`is_trusted: true`；`synthetic_dom` 需显式指定且标为 `is_trusted: false`），支持同源 `frame_id` 隔离世界（跨域 `OOPIF` 在 `trusted_input` 下 fail-closed），将 `:frame=<id|top>` 与 `:origin=`、`:nav=`、`:url=`、`:dom=` 一并绑定进授权 token，并启用 `WP-049` v2 `__wpTargetMeta`（排序属性跳过密码 `value`、`attrCount`、`disabled`/`readOnly`/`hidden`、内联 `on*` 处理器、最多 6 层祖先摘要与 `subHash`）。
@@ -218,10 +220,10 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 Get-FileHash .\winpercept.exe -Algorithm SHA256
 Get-FileHash .\winpercept-v2.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
-# 上一个稳定版（v1.1.1）：
-# https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
-# winpercept.exe                                : 73d71346d8b1db11c22430bb6529bc977d8a5c6836c59a8c5f54b6d19d865b4b
-# winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
+# 当前 v2.1.0 CI 构建产物 SHA-256 校验值：
+# winpercept.exe                                : 6eef58663d1ae0038d70ea53f3672ebef862a25b7051218c1669e9503da500d9
+# winpercept-v2.1.0-x86_64-pc-windows-msvc.zip  : 84eceaf49a4d2436fe29b40931b5162f976875fcc7576d6bf2397a4f3ffb5e1e
+# winpercept-v2.1.0-benchmark-reports.zip       : 5f89ace3d66b8ab02fbed9a3543857dbf125dabd931426467bdb5048a13b4642
 
 # 2. 在源码仓库内运行本地 npm 启动器（packaging/npm/ 尚未发布至 npmjs.com 官方源；
 #    会自动校验 SHA-256 并缓存至 %LOCALAPPDATA%\WinPercept\bin\2.1.0）
@@ -294,8 +296,10 @@ cargo build --release
 uv run python eval/runner.py --suite s1-adversarial --strict
 uv run python eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict
 uv run python eval/layer_a_bench.py --iterations 20 --strict
-uv run python eval/layer_b_ablation.py --mode auto --max-budget-rmb 50 --strict
+uv run python eval/layer_b_ablation.py --mode offline --max-budget-rmb 50 --strict
+uv run python eval/bench_v210_comparison.py --baseline-bin <v2.0.1.exe> --new-bin target/release/winpercept.exe --strict
 python -m unittest discover -s sdks/python/tests -v
+python -m winpercept.playbook validate task.json
 ```
 
 ---
@@ -322,12 +326,15 @@ winpercept/
 │   └── winget/                # 仓库内 winget 清单定义
 ├── eval/
 │   ├── fixtures/              # WinForms 陷阱、Canvas 与 DPI-Unaware 夹具
-│   ├── scenarios/             # S1–S4 评测场景集
+│   ├── reports/               # 脱敏后的 Layer A、Layer B、真实多应用与 v2.1.0 四方报告
+│   ├── scenarios/             # S1–S4 与消融评测场景集
+│   ├── bench_v210_comparison.py # 四方速度、Token 与安全对比基准脚本
 │   └── runner.py              # 无模型自动化评测脚本
 ├── docs/
 │   ├── MASTER_PLAN.md         # 架构评审与分阶段落地蓝图
 │   ├── PHASE0_BENCH.md        # 6 大目标 Phase 0 实测数据报告
-│   └── assets/                # Logo、主视觉图与架构矢量图
+│   ├── RELEASE_v2.1.0.md      # v2.1.0 完整更新说明与四方实测报告
+│   └── assets/                # Logo、主视觉图、架构 SVG 与 v210-comparison.svg
 └── spike/                     # Phase 0 可行性验证探针
 ```
 

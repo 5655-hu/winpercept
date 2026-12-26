@@ -4,8 +4,8 @@
 
 # WinPercept
 
-**Save tokens on Windows AI agents — fail-closed, model-agnostic perception runtime in pure Rust.**
-Zero screenshots by default (`<= 4 KB` / `40` nodes, `<= 1.2 KB` `diff`, measured max `374 B`), structured channels (`ch-sys`, `Office`/`Excel COM`, `Edge CDP`), 7-gate pre-action verification, and sub-millisecond hardware human takeover.
+**Save tokens on Windows AI agents — lossless fast, fail-closed, model-agnostic perception runtime in pure Rust (`v2.1.0`).**
+Zero screenshots by default (`<= 4 KB` / `40` nodes, `<= 1.2 KB` `diff`, measured max `295 B`, stationary cache `0.65 ms`), up to `22.98x` faster actions, zero-LLM-turn `PlaybookRunner`, structured channels (`ch-sys`, `Office`/`Excel COM`, `Edge CDP`), 7-gate pre-action verification, and sub-millisecond hardware human takeover.
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Rust-2021%20Edition-orange.svg)](./Cargo.toml)
@@ -59,7 +59,7 @@ Most desktop agents rely on full-screen screenshots on every turn or thin Python
 | **Human Takeover** | Polling or hotkey lag | Often leaves `Ctrl`/`Alt` stuck | **Win32 `Raw Input` (`hDevice != 0`)** `< 1 ms` freeze + `ModifierGuard` `KEYUP` |
 | **Privacy & Redaction** | Sends raw screen pixels | Exposes password/token text | **3-layer synchronous redaction**: password black-box, `[pii_deny_apps]`, secret/Luhn scrubber |
 
-> **How it saves tokens (and where it doesn't):** WinPercept cuts context overhead across multi-turn Windows workflows in three ways: **(1) zero screenshots by default** (`<= 4 KB` / `40` nodes per snapshot), **(2) semantic `diff` mode** (`<= 1.2 KB` cap; measured max `374 B` in `Layer A`), and **(3) direct structured channels** (`ch-sys`, `Excel`/`Office COM`, `Edge CDP`). In the 4-task `Layer B` offline harness (no live LLM API calls), WinPercept used **`1,218` est. tokens** (`4/4` completed, `0` PII leaks) vs **`5,456`** (`pure_screenshot`) and **`5,186`** (`naive_full_uia`)—with the largest gain on `sys_csv_500rows` (`128` vs `4,294`). On single short UI tasks, WinPercept can use slightly more tokens (e.g., `575` vs `502` on `trap_safety_and_pii`) in exchange for safe completion and `0` leaks. Note that vision models bill image tokens by resolution, not raw PNG byte size.
+> **How it saves tokens (and where it doesn't):** WinPercept cuts context overhead across multi-turn Windows workflows in four ways: **(1) zero screenshots by default** (`<= 4 KB` / `40` nodes per snapshot), **(2) semantic `diff` mode** (`<= 1.2 KB` cap; measured max `295 B` in `Layer A`, `0.65 ms` clean-diff cache hit on stationary windows), **(3) direct structured channels** (`ch-sys`, `Excel`/`Office COM`, `Edge CDP`), and **(4) `batch(skip_delta=True)` & zero-LLM-turn `PlaybookRunner`** (`943` / **`95`** est. tokens on a 5-step task vs. `2,510` screenshots / `3,325` naive UIA). In the 4-task `Layer B` offline harness (no live LLM API calls), WinPercept `v2.1.0` used **`1,216` est. tokens** (`4/4` completed, `364.85 ms` avg, `0` PII leaks) vs **`5,456`** (`pure_screenshot`) and **`5,186`** (`naive_full_uia`)—with the largest gain on `sys_csv_500rows` (`128` vs `4,294`). On single short UI tasks, WinPercept can use slightly more tokens (e.g., `575` vs `502` on `trap_safety_and_pii`) in exchange for safe completion and `0` leaks. Note that vision models bill image tokens by resolution, not raw PNG byte size.
 
 <div align="center">
   <img src="./docs/assets/safety-takeover.jpg" width="840" alt="WinPercept 7-Gate Occlusion Guard & Raw Input Takeover" />
@@ -111,8 +111,8 @@ WinPercept separates deterministic safety logic (`wp-core`, zero Win32 calls) fr
 </div>
 
 - **`wp-core`** ([`crates/wp-core/`](./crates/wp-core)): Pure-Rust invariants—tri-state `Evidence<T>` (`Known | Absent | Unknown`), 5-tier `ElementFingerprint` + tombstoned `RefRegistry`, hard UTF-8 byte/node compiler (`pack`), semantic `diff` (`> 60%` auto-reset), 4-tier `PolicyEngine`, 3-layer PII `redact`, `TakeoverCore`, opt-in post-redaction `flight_recorder` (`F1–F6` + zero-dep stored-PKZIP `zip_store`), `VisualCaptureStore` / `VisualCircuitBreaker` / `dHash` (`visual`), and `SQLite WAL` `IdempotencyJournal`.
-- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`) with `ConsentBroker` / native Win32 consent dialog and Windows Sandbox bridge, killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`), default-on click-through HUD status pill + active-op screen-edge border (`--no-hud` / `WINPERCEPT_HUD=0` to disable; auto-disabled in CI) + self-PID UIA filtering, `WinEventHook` + UIA event cache (3-HWND LRU) + `MSAA` fallback, `Raw Input` + `TakeoverMouseTelemetry` + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys` incl. guarded writes, `Excel COM STA`, `Office COM STA` for `Word`/`PowerPoint`/`WPS`, `Edge CDP` with iframe `trusted_input`, opt-in MV3 `browser_ext` `native-host`), and `WGC` + `WinRT OCR` + cropped `SoM` + optional local `ONNX` sidecar pipe fallback.
-- **`sdks/python/`** ([`sdks/python/`](./sdks/python)): Zero-dependency async `ctypes` Named-Pipe Python SDK (`WinPerceptClient`).
+- **`wp-cli`** ([`crates/wp-cli/`](./crates/wp-cli)): Single `winpercept.exe` binary providing the `MCP` stdio server, CLI client, DACL-locked (`OW` / `SY`) Named Pipe daemon (`wp-daemon`) with `ConsentBroker` / native Win32 consent dialog and Windows Sandbox bridge, killable `--worker-mode` child isolation via Windows `JobObject` (`KILL_ON_JOB_CLOSE`), default-on click-through HUD status pill + active-op screen-edge border (`--no-hud` / `WINPERCEPT_HUD=0` to disable; auto-disabled in CI) + self-PID UIA filtering, `WinEventHook` + per-HWND non-location settle debounce + thread-local `UiaSession` / `RuntimeId` / `CleanWindowCheck` event cache (`0.65 ms` clean `diff`, TLS caches released strictly before `CoUninitialize()`) + `MSAA` fallback, `Raw Input` + `TakeoverMouseTelemetry` + `Ctrl+Alt+Pause` kill-switch + `ModifierGuard`, structured channels (`ch-sys` incl. guarded writes, `Excel COM STA`, `Office COM STA` for `Word`/`PowerPoint`/`WPS`, `Edge CDP` with iframe `trusted_input`, opt-in MV3 `browser_ext` `native-host`), and cached `D3D11Device` / `WinRT OcrEngine` + `WGC` + cropped `SoM` + optional local `ONNX` sidecar pipe fallback.
+- **`sdks/python/`** ([`sdks/python/`](./sdks/python)): Zero-dependency async `ctypes` Named-Pipe Python SDK (`2.1.0`) with `WinPerceptClient`, `AutonomousRunner` (`planner.py`), and verified JSON `PlaybookRunner` (`playbook.py`).
 
 ---
 
@@ -123,30 +123,31 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 | Tool / Command | Purpose | Safety & Budget Guard |
 | :--- | :--- | :--- |
 | `desktop_list` | Enumerate visible top-level windows (`HWND`, `PID`, DPI, awareness, title) | Masks `[pii_deny_apps]` titles and scrubs secrets |
-| `observe` | Capture `UIA3 CacheRequest` tree as `full` snapshot or semantic `diff` | `<= 4 KB` / `40` nodes (`<= 1.2 KB` diff); flags `escalate_ocr` when `quality < 0.25` |
+| `observe` | Capture `UIA3 CacheRequest` tree as `full` snapshot or semantic `diff` | `<= 4 KB` / `40` nodes (`<= 1.2 KB` diff); `event_cache` clean-diff (`0.65 ms` stationary); flags `escalate_ocr` when `quality < 0.25` |
 | `query` | Filter active snapshot by `role`, `name_contains`, `automation_id`, `interactive_only` | Read-only against committed `RefRegistry` snapshot |
-| `act` | Execute `click`, `double_click`, `right_click`, `middle_click`, `focus`, `toggle`, `scroll`, `set_value`, `type_text`, `hotkey`, `drag`, `window_close`, or `close_tab` (by `ref_id`, `capture_id`+`mark_id`, or `rel_x`/`rel_y`/`patch_px`) | 7-gate pre-check, Tier 2 `consent_token` (incl. `:hotkey:` & `window:0x<hwnd>:`), `16x16` tile `dHash` guard, RAII key/button cleanup, `type_text` normalized readback + pure-reordering `SetValue` recovery, `EffectWitness`, `idempotency_key` |
-| `batch` | Run sequential `act` / `wait_for` steps (`stop_on_error` default) | Aborts mid-flight on `Raw Input` takeover and emits bounded `delta_compact` |
+| `act` | Execute `click`, `double_click`, `right_click`, `middle_click`, `focus`, `toggle`, `scroll`, `set_value`, `type_text`, `hotkey`, `drag`, `window_close`, or `close_tab` (by `ref_id`, `capture_id`+`mark_id`, or `rel_x`/`rel_y`/`patch_px`) | 7-gate pre-check, Tier 2 `consent_token` (incl. `:hotkey:` & `window:0x<hwnd>:`), `16x16` tile `dHash` guard, RAII key/button cleanup, `type_text` normalized readback + pure-reordering `SetValue` recovery, verified-readback `0 ms` settle early-exit (`uia_value`/`toggle`/`focus`), `EffectWitness`, `idempotency_key` |
+| `batch` | Run sequential `act` / `wait_for` steps (`stop_on_error` default; optional `skip_delta: true`) | Aborts mid-flight on `Raw Input` takeover; omits trailing tree walk/`delta_compact` when `skip_delta: true` (identical SHA-256 hash when `false`) |
 | `wait_for` | Event-driven wait (`window_open/closed`, `control_appear/disappear`, `control_enabled`, `value_changed`, `ui_idle`) | Backed by `WinEventHook` + `Condvar` (zero tight polling); `< 1 ms` takeover wakeup |
 | `session_control` | `status`, `pause`, `resume`, `shutdown` on `wp-daemon` | `resume` invalidates all prior `ref_id`s to prevent stale post-human actions |
 | `inspect_visual` | Escalated ROI `WinRT OCR` (`0` image tokens) and cropped hybrid `SoM` (`<= 1024px`) | One-use `capture_id`, `dHash` staleness guard, L1+L3 black-box masking, 3-step visual circuit breaker |
 
 ---
 
-## Verified Results (`v2.1.0` & `v1.0.0` Baseline)
+## Verified Results (`v2.1.0`)
 
 All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
-- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (`v2.1.0`: **162/162 passed** — `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
-- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (`v2.1.0`: **16/16 passed**, `0` external dependencies, incl. `winpercept.planner` & `winpercept.playbook`).
-- **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed** (`v2.1.0`):
+- **Rust Workspace Suite (`cargo test --workspace`)**: **`162/162` passed** (`0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
+- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **`16/16` passed** (`0` external dependencies, incl. `winpercept.planner` & `winpercept.playbook`).
+- **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **`15/15` passed** (`v2.1.0`):
   - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
   - **Human Takeover**: `0.0004 ms` measured freeze latency (`hotkey_ctrl_alt_pause`), `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
-- **MCP Contract**: `8` tools, `4,362 B` total schema in `v2.1.0` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
-- **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **`22/23` passed** in `v2.0.0-beta.1` (`S2 8/8`, `S3 5/6` w/ `1` optional Edge `:9222` `skipped_unavailable`, `S4 9/9`), **`0` failed**, **`0` PII leaks**.
-- **`v2.0.0` Live P0/P1 Integration Probes**:
-  - **P0**: `WP-049` & cross-site `OOPIF` (`12/12` PASS), `ConsentBroker` native dialog (`7/7` PASS, `native_popup`, `eng.lock()` blocks concurrent RPCs while open), sandbox bridge (`9/9` PASS; `WindowsSandbox.exe` absent locally), relative visual click (`6/6` PASS), MV3 `browser_ext` recheck (`6/6` + `10/10` PASS), `edge://extensions` shadow-DOM G1 (`G1_EDGE_PASS`).
+- **MCP Contract**: `8` tools, **`4,362 B`** total schema (`< 5,200 B` cap).
+- **4-Way Speed & Token Suite (`eval/bench_v210_comparison.py --strict`)**: **`PASS`** (`v2.0.1` vs `v2.1.0` vs `Pure Screenshot` vs `Naive Full-UIA`; `act(set_value, txtNotes)` **`16.31 ms`**, `canvas diff` **`0.65 ms`**, `batch(5, skip_delta)` **`522.68 ms` / `943` tok**, `PlaybookRunner` **`528.35 ms` / `95` tok**; full tables in [`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md)).
+- **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (last run on `v2.0.0-beta.1`)**: **`22/23` passed** (`S2 8/8`, `S3 5/6` w/ `1` optional Edge `:9222` `skipped_unavailable`, `S4 9/9`), **`0` failed**, **`0` PII leaks**.
+- **Live P0/P1 Integration Probes (last run on `v2.0.0`)**:
+  - **P0**: `WP-049` & cross-site `OOPIF` (`12/12` PASS), `ConsentBroker` native dialog (`7/7` PASS, `native_popup`; decoupled from `eng.lock()` in `v2.0.1` so read-only RPCs stay responsive, `8/8` live probe), sandbox bridge (`9/9` PASS; `WindowsSandbox.exe` absent locally), relative visual click (`6/6` PASS), MV3 `browser_ext` recheck (`6/6` + `10/10` PASS), `edge://extensions` shadow-DOM G1 (`G1_EDGE_PASS`).
   - **P1**: `Office COM` exceptions + hidden PowerPoint (`8/8` PASS; `WPS` `KWPS`/`KWPP` not installed locally), Edge native UI (`6/6` PASS), Chinese IME + complex input (`8/8` PASS, `hkl=0x8040804`), `MSAA`/`ONNX` fallback chain (`8/8` PASS, `VISUAL_CIRCUIT_OPEN` on 4th consecutive visual call).
 - **`v2.1.0` P2 Real-World Multi-App Autonomous Loop (`eval/real_world_bench.py`)**: **`REAL_WORLD_P2_PASS` `5/5`** (`deterministic_autonomous_loop_no_llm_api`, zero fabricated LLM scores): **`457.97 ms` total**, `9,655 B` (`2,414` est. tokens) vs est. `17,720 B` naive UIA / `623,748 B` screenshot, `5` autonomous recoveries, `0` PII leaks, `0` misclicks.
 - **`Layer A` Deterministic Micro-Benchmarks (`eval/layer_a_bench.py --iterations 20 --strict`)**: **PASS** (`v2.1.0`, `6/6` benchmark groups against `target/release/winpercept.exe`):
@@ -168,13 +169,14 @@ See [`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md), [`docs/RELEASE_v1.0.0.
 ## Security Model, Trust Boundary & Evidence Scope
 
 - **OS-User Privilege Boundary**: `WinPercept` runs with the invoking Windows user's privileges. Three-layer outbound scrubbing (`wp_core::redact`) and post-redaction `flight_recorder` export are **defense-in-depth**, not OS or VM privilege isolation. Run untrusted agents inside **Windows Sandbox**, a dedicated **VM**, or a **low-privilege user account** (see [`SECURITY.md`](./SECURITY.md)).
-- **Fail-Closed Channel Controls (`v1.1.0`)**:
+- **Fail-Closed Channel Controls (`v1.1.0`–`v2.1.0`)**:
   - `ch-sys` defaults to `allowed_read_roots = []` and `allow_clipboard_read = false` under `Standard` and `Readonly` profiles; enable explicitly per session via `--allow-read-root <DIR>` (repeatable) and `--allow-clipboard-read`.
   - File reads canonicalize roots/targets (resolving symlinks/junctions and nearest existing ancestors for `FileStat`), reject verbatim/device paths, drive-relative paths, `..` traversal, and NTFS ADS streams, and enforce an unbypassable built-in + configured sensitive-path denylist (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.azure`, Chrome/Edge/Firefox profiles, `Windows/System32/config`, `NTUSER.DAT`, `.env`).
-  - All 5 mutating channel ops (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`) require an exact per-operation `consent_token` under `Standard` (`CONSENT_REQUIRED` otherwise) and are denied under `Readonly`. Value-carrying ops bind the **full 64-hex `SHA-256` payload hash** into the token scope. On `main`, Excel writes require an explicit absolute drive/UNC `workbook` path canonicalized before hashing (rejecting basenames, relative paths, and `ReadOnly=true` workbooks, with worker-side `excel_guard` TOCTOU re-check; `WP-045`), while mutating CDP ops reject `first`/`active` aliases, fail closed when `loaderId` is missing/`"none"`, bind tokens to `:origin=<sha256>:nav=<loaderId>:url=<sha256>:dom=<sha256>` with same-WebSocket `Page.getFrameTree` + atomic JS URL/DOM re-verification (`WP-047`), and label synthetic DOM clicks `is_trusted: false` (`OBS-018`).
+  - All mutating channel ops (`SysOp::SetClipboardText`, `ExcelOp::WriteCell`, `ExcelOp::WriteRange`, `CdpOp::ClickSelector`, `CdpOp::SetValueSelector`, plus `ch-sys`/`Office`/`browser_ext` writes) require an exact per-operation `consent_token` under `Standard` (`CONSENT_REQUIRED` otherwise) and are denied under `Readonly`. Value-carrying ops bind the **full 64-hex `SHA-256` payload hash** into the token scope. Excel writes require an explicit absolute drive/UNC `workbook` path canonicalized before hashing (rejecting basenames, relative paths, and `ReadOnly=true` workbooks, with worker-side `excel_guard` TOCTOU re-check; `WP-045`), while mutating CDP ops reject `first`/`active` aliases, fail closed when `loaderId` is missing/`"none"`, bind tokens to `:origin=<sha256>:nav=<loaderId>:url=<sha256>:dom=<sha256>` with same-WebSocket `Page.getFrameTree` + atomic JS URL/DOM re-verification (`WP-047`), and label synthetic DOM clicks `is_trusted: false` (`OBS-018`).
   - Worker-side `ch-sys` reads (`FileStat`, `ReadFileTail`) re-verify the already-opened kernel `File` handle via `GetFinalPathNameByHandleW` against `allowed_read_roots` and the sensitive-path denylist before reading metadata or bytes, closing path check-vs-open (TOCTOU) swap races.
   - **`consent_token` Trust Boundary**: Because `consent_token` (for both UI Tier 2 destructive ops and mutating channel ops) is a deterministic per-operation string returned as `expected_consent_token=<scope>` on `CONSENT_REQUIRED` (`disposition: need_user_approval`), it enforces exact operation scoping and a two-step call barrier—not standalone proof of human approval. True human confirmation depends on the MCP client/host intercepting `CONSENT_REQUIRED` and prompting the user before retrying (see [`SECURITY.md`](./SECURITY.md)).
-- **v2.0 Channel & Visual Controls (`v2.0.0`)**:
+- **`v2.0`–`v2.1` Channel, Visual & Runtime Controls**:
+  - `v2.1.0` adds fail-closed `CleanWindowCheck` (`WatchCache` `diff` only when `dirty == false`, age `<= 1500 ms`, and live Win32 title/rect/DPI/foreground match), `ComGuard::drop()` TLS COM/WinRT cleanup strictly before `CoUninitialize()`, `batch` `skip_delta` (identical journal SHA-256 when `false`), and `PlaybookRunner` fail-closed `CONSENT_REQUIRED` / `USER_TAKEOVER_ACTIVE` guards.
   - `ch-sys` writes (`WriteFileText`, `CopyFile`, `MoveFile`) default to `allowed_write_roots = []` (`--allow-write-root <DIR>` to opt in), require exact per-operation `consent_token` under `Standard`, check `FILE_FLAG_OPEN_REPARSE_POINT`, and verify final handles via `GetFinalPathNameByHandleW` before truncating or copying (`1 MiB` write / `16 MiB` copy caps).
   - `Office COM` (`Word`/`PowerPoint`/`WPS`) writes require an explicit absolute drive/UNC `document` path under `Standard`, refuse `ReadOnly=true` documents, and re-verify `office_guard` on the worker STA thread; hidden PowerPoint status falls back to `Item(1)`.
   - `Edge CDP` defaults to `trusted_input` (`Input.dispatchMouseEvent` / `Input.insertText`, `is_trusted: true`; `synthetic_dom` stays explicit with `is_trusted: false`), supports same-origin `frame_id` isolated worlds (cross-site `OOPIF` fails closed on `trusted_input`), binds `:frame=<id|top>` alongside `:origin=`, `:nav=`, `:url=`, and `:dom=`, and uses `WP-049` v2 `__wpTargetMeta` (sorted attrs excluding password `value`, `attrCount`, `disabled`/`readOnly`/`hidden`, inline `on*` handlers, up to 6 ancestor summaries, and `subHash`).
@@ -218,10 +220,10 @@ Download `winpercept-v2.1.0-x86_64-pc-windows-msvc.zip` or `winpercept.exe` dire
 Get-FileHash .\winpercept.exe -Algorithm SHA256
 Get-FileHash .\winpercept-v2.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
-# Previous stable release (v1.1.1):
-# https://github.com/5655-hu/winpercept/releases/tag/v1.1.1
-# winpercept.exe                                : 73d71346d8b1db11c22430bb6529bc977d8a5c6836c59a8c5f54b6d19d865b4b
-# winpercept-v1.1.1-x86_64-pc-windows-msvc.zip  : de9a943e74548122b0b337faaa787899c5dd4704c89bec22f0d16134e97e00ec
+# Published v2.1.0 CI-built SHA-256 checksums:
+# winpercept.exe                                : 6eef58663d1ae0038d70ea53f3672ebef862a25b7051218c1669e9503da500d9
+# winpercept-v2.1.0-x86_64-pc-windows-msvc.zip  : 84eceaf49a4d2436fe29b40931b5162f976875fcc7576d6bf2397a4f3ffb5e1e
+# winpercept-v2.1.0-benchmark-reports.zip       : 5f89ace3d66b8ab02fbed9a3543857dbf125dabd931426467bdb5048a13b4642
 
 # 2. Local npm launcher inside a checkout (packaging/npm/ is NOT yet published to npmjs.com;
 #    auto-verifies SHA-256 and caches in %LOCALAPPDATA%\WinPercept\bin\2.1.0)
@@ -295,8 +297,10 @@ cargo build --release
 uv run python eval/runner.py --suite s1-adversarial --strict
 uv run python eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict
 uv run python eval/layer_a_bench.py --iterations 20 --strict
-uv run python eval/layer_b_ablation.py --mode auto --max-budget-rmb 50 --strict
+uv run python eval/layer_b_ablation.py --mode offline --max-budget-rmb 50 --strict
+uv run python eval/bench_v210_comparison.py --baseline-bin <v2.0.1.exe> --new-bin target/release/winpercept.exe --strict
 python -m unittest discover -s sdks/python/tests -v
+python -m winpercept.playbook validate task.json
 ```
 
 ---
@@ -323,12 +327,15 @@ winpercept/
 │   └── winget/                # In-repo winget manifest definitions
 ├── eval/
 │   ├── fixtures/              # WinForms trap, Canvas, and DPI-Unaware fixtures
-│   ├── scenarios/             # S1–S4 evaluation scenarios
+│   ├── reports/               # Sanitized Layer A, Layer B, real-world & v2.1.0 4-way reports
+│   ├── scenarios/             # S1–S4 & ablation evaluation scenarios
+│   ├── bench_v210_comparison.py # Unified 4-way speed, token & safety benchmark runner
 │   └── runner.py              # Model-free evaluation runner
 ├── docs/
 │   ├── MASTER_PLAN.md         # Architecture & phased execution blueprint
 │   ├── PHASE0_BENCH.md        # 6-target Phase 0 latency/OCR/DPI measurements
-│   └── assets/                # Logo, hero banner, and architecture SVG
+│   ├── RELEASE_v2.1.0.md      # Full v2.1.0 release notes & 4-way benchmark report
+│   └── assets/                # Logo, hero banner, architecture SVG & v210-comparison.svg
 └── spike/                     # Phase 0 feasibility probe
 ```
 

@@ -1,5 +1,8 @@
 # Introducing WinPercept v1.0.0: A Fail-Closed, Model-Agnostic Windows Perception Runtime
 
+> [!NOTE]
+> Historical `v1.0.0` launch announcement. For the current **`v2.1.0`** release (lossless speedup up to `22.98x`, `PlaybookRunner`, and 4-way token benchmarks), see [`docs/RELEASE_v2.1.0.md`](./RELEASE_v2.1.0.md).
+
 Desktop agents on Windows typically fail in one of two ways: they either send full-screen screenshots on every turn (`1,000–2,000+` image tokens per step, blind to UIA semantics and pixel-sensitive to passwords), or they wrap raw UIA trees in Python without byte caps, occlusion guards, or safe human interruption.
 
 Today we are releasing **WinPercept `v1.0.0`** under `Apache-2.0`—a single-binary (`winpercept.exe`) Rust perception and execution runtime designed to sit beneath **any** LLM, MCP client, or Python automation script without bundling a planner or requiring a GPU.

@@ -1,28 +1,28 @@
 # Code Signing & Checksum Verification (`SignPath.io` OSS)
 
-WinPercept distributes a single unsigned Windows binary (`winpercept.exe`) and portable archive (`winpercept-v1.0.0-x86_64-pc-windows-msvc.zip`) under `Apache-2.0` until `SignPath.io` Open Source Foundation signing is activated on the public GitHub repository.
+WinPercept distributes a single unsigned Windows binary (`winpercept.exe`) and portable archive (`winpercept-v2.1.0-x86_64-pc-windows-msvc.zip`) under `Apache-2.0` until `SignPath.io` Open Source Foundation signing is activated on the public GitHub repository.
 
 ## 1. End-User Verification (`SHA-256` & SmartScreen)
 
-Before running any downloaded release binary, verify its `SHA-256` checksum against `packaging/release/SHA256SUMS.v1.0.0.txt` (or `SHA256SUMS.txt` attached to the GitHub Release):
+Before running any downloaded release binary, verify its `SHA-256` checksum against `packaging/release/SHA256SUMS.v2.1.0.txt` (or `SHA256SUMS.txt` attached to the GitHub Release):
 
 ```powershell
 # Verify the downloaded release archive
-Get-FileHash -Path .\winpercept-v1.0.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+Get-FileHash -Path .\winpercept-v2.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 
 # Extract and verify winpercept.exe
-Expand-Archive -Path .\winpercept-v1.0.0-x86_64-pc-windows-msvc.zip -DestinationPath .\winpercept
+Expand-Archive -Path .\winpercept-v2.1.0-x86_64-pc-windows-msvc.zip -DestinationPath .\winpercept
 Get-FileHash -Path .\winpercept\winpercept.exe -Algorithm SHA256
 
 # Compare against published checksums
-Get-Content .\SHA256SUMS.v1.0.0.txt
+Get-Content .\SHA256SUMS.txt
 ```
 
 ### Windows SmartScreen Note
 
 Until `SignPath.io` Authenticode signatures build Microsoft SmartScreen reputation, Windows may display *"Windows protected your PC"* on first launch of a downloaded executable:
 
-1. Confirm both `Get-FileHash -Algorithm SHA256` outputs match `SHA256SUMS.v1.0.0.txt` exactly.
+1. Confirm both `Get-FileHash -Algorithm SHA256` outputs match `SHA256SUMS.txt` (or `SHA256SUMS.v2.1.0.txt`) exactly.
 2. If you prefer not to bypass SmartScreen, build directly from source with `cargo build --release --locked --workspace`.
 3. Otherwise, select **More info** -> **Run anyway** after checksum verification.
 

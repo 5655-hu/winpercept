@@ -8,7 +8,7 @@ PackageName: WinPercept
 PackageUrl: https://github.com/5655-hu/winpercept
 License: Apache-2.0
 LicenseUrl: https://github.com/5655-hu/winpercept/blob/main/LICENSE
-ShortDescription: Token-saving, fail-closed Windows AI perception runtime (0 screenshots by default, <= 4 KB / <= 1.2 KB diff) with 8-tool MCP server and CLI.
+ShortDescription: Lossless fast, token-saving, fail-closed Windows AI runtime (up to 23x faster, Playbook 0-LLM replay, 0 screenshots default, <= 4 KB / <= 1.2 KB diff) with 8-tool MCP server and CLI.
 Tags:
 - ai-agent
 - automation

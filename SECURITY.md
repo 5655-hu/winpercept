@@ -1,6 +1,6 @@
 # Security Policy & Trust Boundary (`WinPercept`)
 
-This document defines the security model, OS-user privilege boundary, `v1.1.0` channel permission controls, deterministic verification scope, and vulnerability reporting process for **WinPercept**.
+This document defines the security model, OS-user privilege boundary, channel permission controls (through `v2.1.0`), deterministic verification scope, and vulnerability reporting process for **WinPercept**.
 
 ---
 
@@ -20,9 +20,9 @@ This document defines the security model, OS-user privilege boundary, `v1.1.0` c
 
 ---
 
-## 2. Channel Permission Controls (`v1.1.0`–`v2.0.0`)
+## 2. Channel Permission Controls (`v1.1.0`–`v2.1.0`)
 
-Starting in `v1.1.0` (and expanded through `v2.0.0`), structured channels (`ch-sys`, `Excel COM`, `Office COM`, `Edge CDP`, `browser_ext`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]`) and `PolicyEngine::evaluate_channel_op`. In `v2.0.0`, `ch-sys` writes (`WriteFileText`, `CopyFile`, `MoveFile`) default to `allowed_write_roots = []` with `FILE_FLAG_OPEN_REPARSE_POINT` and pre-truncate `GetFinalPathNameByHandleW` verification; `Office COM` writes require explicit absolute `document` paths and refuse `ReadOnly` files; `Edge CDP` defaults to `trusted_input` with `:frame=<id|top>` and `WP-049` v2 DOM fingerprint (`__wpTargetMeta`) binding; `browser_ext` is disabled by default and uses the matching v2 `wpTargetMeta` fingerprint; the Windows Sandbox file bridge (`daemon/bridge.rs`) enforces `[A-Za-z0-9_-]{1,64}` frame IDs, a `4 MiB` cap, symlink rejection, and bounded replay filtering (`1024` IDs); and optional `ONNX` sidecar pipes accept local `\\.\pipe\<name>` only (post-password-redaction).
+Starting in `v1.1.0` (and expanded through `v2.1.0`), structured channels (`ch-sys`, `Excel COM`, `Office COM`, `Edge CDP`, `browser_ext`) enforce fail-closed defaults in `config/policy.standard.toml` (`[channels]`) and `PolicyEngine::evaluate_channel_op`. In `v2.0.0`, `ch-sys` writes (`WriteFileText`, `CopyFile`, `MoveFile`) default to `allowed_write_roots = []` with `FILE_FLAG_OPEN_REPARSE_POINT` and pre-truncate `GetFinalPathNameByHandleW` verification; `Office COM` writes require explicit absolute `document` paths and refuse `ReadOnly` files; `Edge CDP` defaults to `trusted_input` with `:frame=<id|top>` and `WP-049` v2 DOM fingerprint (`__wpTargetMeta`) binding; `browser_ext` is disabled by default and uses the matching v2 `wpTargetMeta` fingerprint; the Windows Sandbox file bridge (`daemon/bridge.rs`) enforces `[A-Za-z0-9_-]{1,64}` frame IDs, a `4 MiB` cap, symlink rejection, and bounded replay filtering (`1024` IDs); and optional `ONNX` sidecar pipes accept local `\\.\pipe\<name>` only (post-password-redaction). In `v2.1.0`, `CleanWindowCheck` serves `observe(mode: "diff")` from `WatchCache` only when `dirty == false`, age `<= 1500 ms`, and live Win32 title/rect/DPI/foreground match; `ComGuard::drop()` releases thread-local UIA/D3D11/OCR caches strictly before `CoUninitialize()`; `batch` `skip_delta` preserves identical SHA-256 journal hashes when `false`; and `PlaybookRunner` fails closed on `CONSENT_REQUIRED` and `USER_TAKEOVER_ACTIVE`.
 
 ### 2.1 `ch-sys` Fail-Closed Read Boundary (`Standard` & `Readonly` profiles)
 
@@ -70,7 +70,7 @@ Under `PolicyProfile::Standard` (with `[channels].require_consent_on_mutating = 
 
 ## 3. Verification Scope & Limitations
 
-All security and safety metrics reported in `README.md`, `CHANGELOG.md`, and `eval/reports/` (`S1`–`S4`, `Layer A`, and `Layer B` 4-task `offline_harness_verified` ablation) are **deterministic fixture/harness regression checks** executed against controlled test targets (`TrapFixture`, `CanvasFixture`, `DpiUnawareFixture`, local mock CDP, and local Windows desktop baselines).
+All security and safety metrics reported in `README.md`, `CHANGELOG.md`, `docs/RELEASE_v2.1.0.md`, and `eval/reports/` (`S1`–`S4`, `Layer A`, `Layer B` 4-task `offline_harness_verified` ablation, and `eval/bench_v210_comparison.py`) are **deterministic fixture/harness regression checks** executed against controlled test targets (`TrapFixture`, `CanvasFixture`, `DpiUnawareFixture`, local mock CDP, and local Windows desktop baselines).
 
 - These suites verify specific implemented invariants (7-gate occlusion/stability guards, PII scrubbing, `ch-sys` path/clipboard boundaries, per-op `consent_token` enforcement, `Raw Input` freeze latency, and token/byte caps).
 - They do **not** represent universal guarantees across arbitrary third-party desktop applications, and they do **not** substitute for long-term real-application testing or an **independent third-party security audit**.
