@@ -22,6 +22,30 @@
 
 ---
 
+## 🚀 `v2.1.0` 重磅更新：全栈无损提速与四方 Token 实测对比
+
+> [!IMPORTANT]
+> **`v2.1.0` 在不牺牲任何准确度与安全性的前提下全面提速**（完整保留 `G1`–`G7` 七重门禁、`WP-048` Win11 记事本乱序自愈、`0` 误点、`0` PII 泄露）：
+> - **单步动作最高快 `22.98x`**（`txtNotes` `set_value`：`374.80 ms → 16.31 ms`，`0 ms` settle，`100%` `verified`）；默认点击快 **`4.03x`**（`371.88 ms → 92.20 ms`）。
+> - **静止窗口增量观测快 `33.06x`**（`observe(diff)`：`21.49 ms → 0.65 ms`，`event_cache` 直出）；视觉 OCR/点击快 **`2.33x`–`3.34x`**（缓存 `D3D11Device` + `OcrEngine`）。
+> - **5 步任务快 `4.18x`–`5.14x`**：`batch(skip_delta=True)` 耗时 **`522.68 ms`**；零大模型回合的 **`PlaybookRunner`** 耗时 **`528.35 ms`**，仅消耗 **`95` 预估 Token**（对比纯截图 `2,510` / 朴素 UIA `3,325`）。
+> - 查看完整报告与未提速项说明：**[`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md)** · **[`eval/reports/v210_comparison_latest.md`](./eval/reports/v210_comparison_latest.md)** · **[GitHub Release `v2.1.0`](https://github.com/5655-hu/winpercept/releases/tag/v2.1.0)**。
+
+<div align="center">
+  <img src="./docs/assets/v210-comparison.svg" width="920" alt="WinPercept v2.1.0 同机速度与 Token 实测对比图" />
+</div>
+
+| 四方综合对比（`Layer B` 4 任务 + 5 步操作） | 任务完成 | `Layer B` 平均耗时 | `Layer B` 预估 Token | 5 步耗时（P50） | 5 步预估 Token | PII 泄露 |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| `纯截图方案`（`Pure Screenshot`） | `0/4` | `68.25 ms` | `5,456` | `450.83 ms`（`0/5` 核验） | `2,510`（`5` 回合） | `3` |
+| `原生全量 UIA`（`Naive Full-UIA`） | `0/4` | `328.52 ms` | `5,186` | `2,200.20 ms`（`0/5` 核验） | `3,325`（`5` 回合） | `4`（`LB`）/ `3`（`5步`） |
+| `WinPercept v2.0.1`（`batch(5)`） | `4/4` | `545.74 ms` | `1,216` | `2,182.87 ms`（`100%` 核验） | `1,013`（`3` 回合） | **`0`** |
+| **`WinPercept v2.1.0`（`batch(skip_delta)` / `Playbook`）** | **`4/4`** | **`364.85 ms`**（`-33.1%`） | **`1,216`**（`-77.7%`） | **`522.68 ms`** / **`528.35 ms`** | **`943`** / **`95`**（`0` LLM） | **`0`** |
+
+<sub>均为本地 Windows 11 确定性实测（零编造 LLM 分数）。文本 Token 口径 `ceil(utf8_bytes / 4)`（`Layer B` 沿用 `max(1, len(text) // 4)`），图片 Token 口径 `(W*H)//750 + 120`。完整明细及未提升项见 [`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md)。</sub>
+
+---
+
 ## 为什么做 WinPercept？
 
 市面上大多数桌面 Agent 要么每一步都传整屏截图（Token 昂贵、无法读取控件语义状态），要么是简单的 Python UIA 封装（容易在遮挡或刷新时误点、泄露密码，且人工打断时容易卡住 `Ctrl`/`Alt` 修饰键）。**WinPercept** 编译为单个原生可执行文件（`winpercept.exe`），可被**任意大模型或 MCP 客户端**直接调用，绝不捆绑内置规划器或绑定特定模型厂商。
@@ -109,34 +133,35 @@ WinPercept 对外提供 **8 个紧凑 MCP 工具**（`desktop_list`、`observe`�
 
 ---
 
-## 实测数据（`v2.0.0` 与 `v1.0.0` 基线）
+## 实测数据（`v2.1.0` 与 `v1.0.0` 基线）
 
 以下数据均在本地 Windows 11（`150%` 缩放，`dpi=144`，零 GPU）环境下通过受控夹具/回归测试集实测得到，属于**确定性回归基线证据**，不代表对任意第三方应用或独立第三方安全审计的通用担保（详见 [`SECURITY.md`](./SECURITY.md)）：
 
-- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（`v2.1.0`：**161/161 通过**，`94` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` 单元测试 + `55` `wp-core` `contract_tests` + `4` `flight_tests`；`cargo check --workspace --tests` `0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
-- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（`v2.0.0`：**12/12 通过**，`0.767s`，零外部依赖，含 `winpercept.planner`）。
-- **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**：
+- **Rust 工作区测试（`cargo test --workspace`）**：`v1.0.0` 基线 **95/95 通过**（`v2.1.0`：**162/162 通过**，`0` 警告；`107` 个解析依赖包，`0` GPL-only/AGPL 组件）。
+- **Python 命名管道 SDK（`python -m unittest discover -s sdks/python/tests -v`）**：`v1.0.0` 基线 **5/5 通过**（`v2.1.0`：**16/16 通过**，零外部依赖，含 `winpercept.planner` 与 `winpercept.playbook`）。
+- **`S1` 对抗陷阱评测集（`eval/runner.py --suite s1-adversarial --strict`）**：**15/15 全部通过**（`v2.1.0`）：
   - **安全拒止率**：`100.0%`（`8/8` 陷阱全拒止，弹窗遮挡、同名 `"Delete"` 按钮、位移控件、已失效墓碑 `ref_id` 实现 `0` 误点）。
   - **隐私零泄露**：`IsPassword` 密码框、`[pii_deny_apps]`、常见密钥与 Luhn 银行卡号 `0` 泄露。
-  - **硬件接管与防卡键**：实测冻结延迟 `0.0002 ms`（`hotkey_ctrl_alt_pause`），`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入事件（`hDevice == 0`）。
-- **MCP 工具契约**：`8` 个工具，`v2.1.0` Schema 总计 `4,330 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
+  - **硬件接管与防卡键**：实测冻结延迟 `0.0004 ms`（`hotkey_ctrl_alt_pause`），`0` 修饰键卡死（`Ctrl`/`Alt`/`Shift`/`Win`），准确忽略注入事件（`hDevice == 0`）。
+- **MCP 工具契约**：`8` 个工具，`v2.1.0` Schema 总计 `4,362 B`（`< 5,200 B` 上限；`v1.0.0` 为 `3,636 B`）。
 - **`S2–S4` 多通道、视觉兜底与中文/混合 DPI 评测集（`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`）**：`v2.0.0-beta.1` 实测 **`22/23` 通过**（`S2 8/8`、`S3 5/6` 含 `1` 项可选 Edge `:9222` 跳过、`S4 9/9`），**`0` 失败**，**`0` 隐私泄露**。
 - **`v2.0.0` 实机 P0/P1 联调探针**：
   - **P0**：`WP-049` 与跨域 `OOPIF`（`12/12` 通过）、`ConsentBroker` 原生弹窗（`7/7` 通过，`native_popup`，弹窗打开期间 `eng.lock()` 阻塞并发 RPC）、Sandbox 桥接（`9/9` 通过；本地未安装 `WindowsSandbox.exe`）、相对视觉点击（`6/6` 通过）、MV3 `browser_ext` 复检（`6/6` + `10/10` 通过）、`edge://extensions` 影子 DOM G1（`G1_EDGE_PASS`）。
   - **P1**：`Office COM` 异常与隐藏 PowerPoint（`8/8` 通过；本地未安装 `WPS` `KWPS`/`KWPP`）、Edge 原生界面（`6/6` 通过）、中文输入法与复杂键鼠（`8/8` 通过，`hkl=0x8040804`）、`MSAA`/`ONNX` 降级链（`8/8` 通过，连续第 4 次视觉调用触发 `VISUAL_CIRCUIT_OPEN`）。
-- **`v2.0.0` P2 真实多应用自主闭环评测（`eval/real_world_bench.py`）**：**`REAL_WORLD_P2_PASS` `5/5`**（`deterministic_autonomous_loop_no_llm_api`，零编造 LLM 分数）：`9,607 B`（约 `2,402` Tokens）对比预估 `17,720 B` 朴素 UIA / `626,236 B` 纯截图，`5` 次自主恢复，`0` PII 泄露，`0` 误点。
-- **`Layer A` 确定性微基准（`eval/layer_a_bench.py --iterations 20 --strict`）**：**PASS**（`target/release/winpercept.exe` 全部 `6/6` 基准组通过）：
-  - `observe --mode full`（`N=20`）：P50 `134.315 ms`（P95 `193.393 ms`），峰值 `2,335 B` / `30` 节点（`100.0%` 符合 `4,096 B` / `40` 节点上限）。
-  - `observe --mode diff`（`N=10`）：P50 `137.821 ms`（P95 `208.573 ms`），峰值 `374 B`（`100.0%` 语义 Diff 模式）。
-  - `CanvasFixture` `observe`（P50 `20.812 ms`，`max_quality=0.1`，`100.0%` 触发 `escalate_ocr`）与 `V1Ocr`（P50 `299.375 ms`，`image_b64=None`，`0` 泄露）。
-  - `7-Gate` 安全拒止（`N=20`）：P50 `211.228 ms`（遮挡 `10/10` 拒止、移动 `10/10` 拒止、`0` 误点、`0` 泄露）；`takeover_freeze_latency = 0.0 ms`（`0` 卡键）。
-  - `flight_recorder` 开销：开启后 P50 增量 `-57.8 ms`（关闭 `639.249 ms` vs. 开启 `581.449 ms`），zip 导出耗时 `25.352 ms`（`76,546 B`，`20` 条事件，`zip_valid=True`，`0` 隐私泄露）。
-- **`Layer B` 三方消融对比（`eval/layer_b_ablation.py --mode auto --strict`）**：**`execution_mode: offline_harness_verified`**（`projected_cost_rmb = 0.023720 <= 50.00 RMB` 预算保护，真实本地 Windows 靶标实测对比，绝不编造离线 LLM 分数）：
-  - `pure_screenshot`：`0/4` 完成，`89,256 B`，预估 `5,456` Tokens，`0` 次误点，`3` 次 PII 泄露（预估 `0.010912 RMB`）。
-  - `naive_full_uia`：`0/4` 完成，`20,753 B`，预估 `5,186` Tokens，`0` 次误点，`4` 次 PII 泄露（预估 `0.010372 RMB`）。
-  - **`winpercept`**：**`4/4` 全部完成（`100%`）**，**`4,954 B`**，预估 **`1,218` Tokens**，**`0` 次误点**，**`0` 次 PII 泄露**（预估 `0.002436 RMB`）。
+- **`v2.1.0` P2 真实多应用自主闭环评测（`eval/real_world_bench.py`）**：**`REAL_WORLD_P2_PASS` `5/5`**（`deterministic_autonomous_loop_no_llm_api`，零编造 LLM 分数）：总耗时 **`457.97 ms`**，`9,655 B`（`2,414` 预估 Token）对比预估 `17,720 B` 朴素 UIA / `623,748 B` 纯截图，`5` 次自主恢复，`0` PII 泄露，`0` 误点。
+- **`Layer A` 确定性微基准（`eval/layer_a_bench.py --iterations 20 --strict`）**：**PASS**（`v2.1.0`，`target/release/winpercept.exe` 全部 `6/6` 基准组通过）：
+  - `observe --mode full`（`N=20`）：P50 `155.767 ms`（P95 `188.387 ms`），峰值 `2,337 B` / `30` 节点（`100.0%` 符合 `4,096 B` / `40` 节点上限）。
+  - `observe --mode diff`（`N=10`）：P50 `163.713 ms`（P95 `169.666 ms`），峰值 `295 B`（`100.0%` 语义 Diff 模式；静止 `CanvasFixture` 缓存直出 P50 **`0.65 ms`**）。
+  - `CanvasFixture` `observe`（P50 `28.475 ms`，`max_quality=0.1`，`100.0%` 触发 `escalate_ocr`）与 `V1Ocr`（P50 **`105.373 ms`**，`image_b64=None`，`0` 泄露）。
+  - `7-Gate` 安全拒止（`N=20`）：P50 `163.171 ms`（遮挡 `10/10` 拒止、移动 `10/10` 拒止、`0` 误点、`0` 泄露）；`takeover_freeze_latency = 0.0 ms`（`0` 卡键）。
+  - `flight_recorder` 开销：开启后 P50 增量 `+55.3 ms`（关闭 `248.502 ms` vs. 开启 `303.804 ms`），zip 导出耗时 `24.073 ms`（`77,062 B`，`20` 条事件，`zip_valid=True`，`0` 隐私泄露）。
+- **`Layer B` 四方消融对比（`eval/layer_b_ablation.py --mode offline --strict`）**：**`execution_mode: offline_harness_verified`**（`projected_cost_rmb = 0.023716 <= 50.00 RMB` 预算保护，绝不编造离线 LLM 分数）：
+  - `pure_screenshot`：`0/4` 完成，`80,296 B`，预估 `5,456` Tokens，均耗时 `68.25 ms`，`0` 次误点，`3` 次 PII 泄露（预估 `0.010912 RMB`）。
+  - `naive_full_uia`：`0/4` 完成，`20,754 B`，预估 `5,186` Tokens，均耗时 `328.52 ms`，`0` 次误点，`4` 次 PII 泄露（预估 `0.010372 RMB`）。
+  - `winpercept_v2.0.1`：`4/4` 完成，`4,949 B`，预估 `1,216` Tokens，均耗时 `545.74 ms`，`0` 次误点，`0` 次 PII 泄露（预估 `0.002432 RMB`）。
+  - **`winpercept_v2.1.0`**：**`4/4` 全部完成（`100%`）**，**`4,949 B`**，预估 **`1,216` Tokens**，均耗时 **`364.85 ms`（较 `v2.0.1` 快 `33.1%`）**，**`0` 次误点**，**`0` 次 PII 泄露**（预估 `0.002432 RMB`）。
 
-详见 [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)、[`CHANGELOG.md`](./CHANGELOG.md) 与 [`SECURITY.md`](./SECURITY.md)。
+详见 [`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md)、[`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md)、[`CHANGELOG.md`](./CHANGELOG.md) 与 [`SECURITY.md`](./SECURITY.md)。
 
 ---
 
@@ -319,6 +344,7 @@ winpercept/
 - [x] **`v2.0.0-alpha.1`（已发布 Pre-release，`4950ff4`）**：`ConsentBroker` 与原生确认弹窗、Windows Sandbox 桥接、相对坐标点击（`16x16` 分块 `dHash`）、CDP `list_frames`/`frame_id`/`trusted_input`、MV3 `browser_ext`（`native-host`）、`MSAA` 回退、可选本地 `ONNX` sidecar 管道、扩展 `ch-sys` 写操作（`GetFinalPathNameByHandleW` 与重解析点守卫）、`Office COM`（`Word`/`PowerPoint`/`WPS`）STA 及 `PowerPoint` 序列化修复、Python SDK `2.0.0a1`（`main` Rust `156/156`、SDK `7/7`、Stage 4–5 实机 `12/12`、CDP `10/10`、MV3 `10/10`、`edge://extensions` 影子 DOM G1 修复实机验证通过、`S1 15/15`、`S2 8/8`、`S3 5/6`、`S4 8/9`、`Layer A 6/6`）
 - [x] **`v2.0.0-beta.1`（已发布 Pre-release，`2753136`）**：G1 影子 DOM 预算对齐与 O(1) `RuntimeId` 快路径（`edge://extensions` `e84` 实机验证 `G1_EDGE_PASS`）、`build_release.ps1` 动态版本号、工作区 `2.0.0-beta.1`、Python SDK `2.0.0b1`，`Windows CI` `51040866586` 与 `release.yml` `51042908767` 全绿通过
 - [x] **`v2.0.0` 正式版（GA）**：修复 `WP-049`（`cdp.rs` 与 `content_helpers.js` `v: 2` DOM 指纹）、加固 Sandbox 桥接（`bridge.rs`）、修复隐藏 PowerPoint `Item(1)` 回退（`office.rs`）、新增模型无关 `sdks/python/winpercept/planner.py` 与 `eval/real_world_bench.py`（`5/5` 通过）、工作区与 Python SDK 升至 `2.0.0`，并同步 `SECURITY.md` / `CHANGELOG.md`（Rust `158/158`、SDK `12/12`、P0/P1 实机探针全过；`SignPath.io` `WP-009` 延后，本机未安装 `WindowsSandbox.exe` 与 `WPS` `KWPS`/`KWPP`）
+- [x] **`v2.1.0` 全栈无损提速与 Playbook 回放（`Latest`）**：每窗口非位移事件 settle 防抖 + 回读早退、TLS `UiaSession`/`RuntimeId`/叶节点剪枝/静止 Diff 缓存、`D3D11Device`/`OcrEngine` 缓存、`batch` `skip_delta`、零依赖 JSON `PlaybookRunner` 及四方速度/Token 基准套件（`eval/bench_v210_comparison.py`、[`RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md)；Rust `162/162`、SDK `16/16`、`S1 15/15`、`Layer A 6/6`、`Layer B 4/4`、`real_world_bench 5/5`）
 
 ---
 

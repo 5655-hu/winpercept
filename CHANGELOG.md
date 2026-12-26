@@ -24,6 +24,8 @@ WinPercept is licensed under the [Apache License 2.0](./LICENSE) and compiles in
   - Added zero-dep `ControlSelector`, `PlaybookStep`, `Playbook`, `PlaybookRunner`, `PlaybookReport`, and CLI (`python -m winpercept.playbook validate|run`) with auto-batching, bounded `reobserve` recovery, and fail-closed `CONSENT_REQUIRED` / `USER_TAKEOVER_ACTIVE` guards.
 - **Minor Release Bump (`2.1.0`)**:
   - Bumped workspace (`wp-core`, `wp-cli`) and Python SDK (`sdks/python/`) from `2.0.1` to `2.1.0`.
+- **4-Way Speed, Token & Accuracy Benchmarks (`eval/bench_v210_comparison.py`, `docs/RELEASE_v2.1.0.md`, `docs/assets/v210-comparison.svg`)**:
+  - Same-host Windows 11 comparison across `Pure Screenshot`, `Naive Full-UIA`, `WinPercept v2.0.1`, and `WinPercept v2.1.0` (zero fabricated LLM scores): `act(set_value, txtNotes)` `374.80 -> 16.31 ms` (`22.98x`, `100%` verified), `canvas observe(diff)` `21.49 -> 0.65 ms` (`33.06x`), `act(click)` `371.88 -> 92.20 ms` (`4.03x`), `batch(5, skip_delta=True)` `522.68 ms` (`943` est. tokens vs `1,013` `v2.0.1 batch` / `2,510` screenshots / `3,325` naive UIA), `PlaybookRunner` 5-step `528.35 ms` (`95` est. tokens, `0` mid-task LLM turns, `0` misclicks, `0` PII leaks), and `Layer B` `4/4` completed at `364.85 ms` avg (`-33.1%` vs `v2.0.1` `545.74 ms`, `1,216` est. tokens vs `5,456` / `5,186`, `0` PII leaks). See [`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md) for full tables and non-improved rows.
 
 ## [2.0.1] - 2026-12-23
 

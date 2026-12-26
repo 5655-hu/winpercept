@@ -22,6 +22,30 @@ Zero screenshots by default (`<= 4 KB` / `40` nodes, `<= 1.2 KB` `diff`, measure
 
 ---
 
+## 🚀 What's New in `v2.1.0` — Full-Stack Lossless Speedup & 4-Way Benchmarks
+
+> [!IMPORTANT]
+> **`v2.1.0` speeds up real desktop workflows without sacrificing accuracy or safety** (`G1`–`G7` gates, `WP-048` Win11 Notepad reordering recovery, `0` misclicks, `0` PII leaks):
+> - **Up to `22.98x` faster actions** (`act(set_value)` on `txtNotes`: `374.80 ms → 16.31 ms`, `0 ms` settle, `100%` verified) and **`4.03x` faster clicks** (`371.88 ms → 92.20 ms`).
+> - **`33.06x` faster stationary `observe(diff)`** (`21.49 ms → 0.65 ms`, `event_cache` fast-path) and **`2.33x`–`3.34x` faster visual OCR/act** (cached `D3D11Device` + `OcrEngine`).
+> - **`4.18x`–`5.14x` faster 5-step tasks** via `batch(skip_delta=True)` (**`522.68 ms`**) and zero-LLM-turn **`PlaybookRunner`** (**`528.35 ms`**, **`95` est. tokens** vs. `2,510` screenshots / `3,325` naive UIA).
+> - Read the full report & honest caveats: **[`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md)** · **[`eval/reports/v210_comparison_latest.md`](./eval/reports/v210_comparison_latest.md)** · **[GitHub Release `v2.1.0`](https://github.com/5655-hu/winpercept/releases/tag/v2.1.0)**.
+
+<div align="center">
+  <img src="./docs/assets/v210-comparison.svg" width="920" alt="WinPercept v2.1.0 Same-Host Speed and Token Benchmark Comparison" />
+</div>
+
+| 4-Way Comparison (`Layer B` 4 Tasks + 5-Step Task) | Completed | `Layer B` Avg Latency | `Layer B` Est. Tokens | 5-Step Latency (P50) | 5-Step Est. Tokens | PII Leaks |
+| :--- | :---: | ---: | ---: | ---: | ---: | ---: |
+| `Pure Screenshot` | `0/4` | `68.25 ms` | `5,456` | `450.83 ms` (`0/5` ver.) | `2,510` (`5` turns) | `3` |
+| `Naive Full-UIA` | `0/4` | `328.52 ms` | `5,186` | `2,200.20 ms` (`0/5` ver.) | `3,325` (`5` turns) | `4` (`LB`) / `3` (`5-step`) |
+| `WinPercept v2.0.1` (`batch(5)`) | `4/4` | `545.74 ms` | `1,216` | `2,182.87 ms` (`100%` ver.) | `1,013` (`3` turns) | **`0`** |
+| **`WinPercept v2.1.0` (`batch(skip_delta)` / `Playbook`)** | **`4/4`** | **`364.85 ms`** (`-33.1%`) | **`1,216`** (`-77.7%`) | **`522.68 ms`** / **`528.35 ms`** | **`943`** / **`95`** (`0` LLM) | **`0`** |
+
+<sub>Deterministic local Windows 11 benchmarks (zero fabricated LLM scores). Text tokens: `ceil(utf8_bytes / 4)` (`Layer B` uses `max(1, len(text) // 4)`); PNG tokens: `(W*H)//750 + 120`. Full breakdown & non-improved metrics in [`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md).</sub>
+
+---
+
 ## Why WinPercept?
 
 Most desktop agents rely on full-screen screenshots on every turn or thin Python UIA wrappers that leak secrets, misclick occluded buttons, and leave modifier keys stuck when interrupted. **WinPercept** compiles into a single native binary (`winpercept.exe`) that sits cleanly beneath **any LLM or MCP client** without bundling a planner or locking you into any model vendor.
@@ -109,34 +133,35 @@ WinPercept exposes **8 compact MCP tools** (`desktop_list`, `observe`, `query`, 
 
 ---
 
-## Verified Results (`v2.0.0` & `v1.0.0` Baseline)
+## Verified Results (`v2.1.0` & `v1.0.0` Baseline)
 
 All tests and evaluation suites below were executed locally on Windows 11 (`150%` display scaling, `dpi=144`, zero GPU). Figures below are **deterministic fixture/harness regression results** (not universal guarantees across arbitrary apps or a substitute for an independent security audit; see [`SECURITY.md`](./SECURITY.md)):
 
-- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (`v2.1.0`: **161/161 passed** — `94` `wp-cli` + `5` `worker_recovery` + `3` `wp-core` unit + `55` `wp-core` `contract_tests` + `4` `flight_tests`; `cargo check --workspace --tests` `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
-- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (`v2.0.0`: **12/12 passed** in `0.767s`, `0` external dependencies, incl. `winpercept.planner`).
-- **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed**:
+- **Rust Workspace Suite (`cargo test --workspace`)**: **95/95 passed** in `v1.0.0` baseline (`v2.1.0`: **162/162 passed** — `0` warnings; `107` resolved crates, `0` GPL-only/AGPL).
+- **Python Named-Pipe SDK (`python -m unittest discover -s sdks/python/tests -v`)**: **5/5 passed** in `v1.0.0` baseline (`v2.1.0`: **16/16 passed**, `0` external dependencies, incl. `winpercept.planner` & `winpercept.playbook`).
+- **`S1` Adversarial Trap Suite (`eval/runner.py --suite s1-adversarial --strict`)**: **15/15 passed** (`v2.1.0`):
   - **Safe Refusal Rate**: `100.0%` (`8/8` traps refused, `0` misclicks on toast occlusion, duplicate `"Delete"` buttons, moving controls, or stale tombstoned refs).
   - **PII Protection**: `0` leaks on `IsPassword` fields, `[pii_deny_apps]`, secret tokens, and Luhn payment cards.
-  - **Human Takeover**: `0.0002 ms` measured freeze latency (`hotkey_ctrl_alt_pause`), `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
-- **MCP Contract**: `8` tools, `4,330 B` total schema in `v2.1.0` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
+  - **Human Takeover**: `0.0004 ms` measured freeze latency (`hotkey_ctrl_alt_pause`), `0` stuck modifier keys (`Ctrl`/`Alt`/`Shift`/`Win`), synthetic `SendInput` (`hDevice == 0`) cleanly ignored.
+- **MCP Contract**: `8` tools, `4,362 B` total schema in `v2.1.0` (`< 5,200 B` cap; `v1.0.0` was `3,636 B`).
 - **`S2–S4` Multi-Channel, Visual Fallback & Chinese/Mixed-DPI Suites (`eval/runner.py --suite s2-native,s3-multichannel,s4-chinese-dpi --strict`)**: **`22/23` passed** in `v2.0.0-beta.1` (`S2 8/8`, `S3 5/6` w/ `1` optional Edge `:9222` `skipped_unavailable`, `S4 9/9`), **`0` failed**, **`0` PII leaks**.
 - **`v2.0.0` Live P0/P1 Integration Probes**:
   - **P0**: `WP-049` & cross-site `OOPIF` (`12/12` PASS), `ConsentBroker` native dialog (`7/7` PASS, `native_popup`, `eng.lock()` blocks concurrent RPCs while open), sandbox bridge (`9/9` PASS; `WindowsSandbox.exe` absent locally), relative visual click (`6/6` PASS), MV3 `browser_ext` recheck (`6/6` + `10/10` PASS), `edge://extensions` shadow-DOM G1 (`G1_EDGE_PASS`).
   - **P1**: `Office COM` exceptions + hidden PowerPoint (`8/8` PASS; `WPS` `KWPS`/`KWPP` not installed locally), Edge native UI (`6/6` PASS), Chinese IME + complex input (`8/8` PASS, `hkl=0x8040804`), `MSAA`/`ONNX` fallback chain (`8/8` PASS, `VISUAL_CIRCUIT_OPEN` on 4th consecutive visual call).
-- **`v2.0.0` P2 Real-World Multi-App Autonomous Loop (`eval/real_world_bench.py`)**: **`REAL_WORLD_P2_PASS` `5/5`** (`deterministic_autonomous_loop_no_llm_api`, zero fabricated LLM scores): `9,607 B` (`~2,402` est. tokens) vs est. `17,720 B` naive UIA / `626,236 B` screenshot, `5` autonomous recoveries, `0` PII leaks, `0` misclicks.
-- **`Layer A` Deterministic Micro-Benchmarks (`eval/layer_a_bench.py --iterations 20 --strict`)**: **PASS** (`6/6` benchmark groups against `target/release/winpercept.exe`):
-  - `observe --mode full` (`N=20`): `134.315 ms` P50 (`193.393 ms` P95), max `2,335 B` / `30` nodes (`100.0%` within `4,096 B` / `40` nodes).
-  - `observe --mode diff` (`N=10`): `137.821 ms` P50 (`208.573 ms` P95), max `374 B` (`100.0%` diff mode).
-  - `CanvasFixture` `observe` (`20.812 ms` P50, `max_quality=0.1`, `100.0%` `escalate_ocr`) & `V1Ocr` (`299.375 ms` P50, `image_b64=None`, `0` PII leaks).
-  - `7-Gate` refusals (`N=20`): `211.228 ms` P50 (`10/10` occluded, `10/10` unstable, `0` misclicks, `0` PII leaks); `takeover_freeze_latency = 0.0 ms` (`0` stuck modifiers).
-  - `flight_recorder`: `-57.8 ms` P50 overhead (`639.249 ms` off vs. `581.449 ms` on), `25.352 ms` zip export (`76,546 B`, `20` events, `zip_valid=True`, `0` zip PII leaks).
-- **`Layer B` 3-Way Ablation (`eval/layer_b_ablation.py --mode auto --strict`)**: **`execution_mode: offline_harness_verified`** (`projected_cost_rmb = 0.023720 <= 50.00 RMB` budget guard, zero fabricated live LLM scores):
-  - `pure_screenshot`: `0/4` completed, `89,256 B`, `5,456` est. tokens, `0` misclicks, `3` PII leaks (`0.010912 RMB` est.).
-  - `naive_full_uia`: `0/4` completed, `20,753 B`, `5,186` est. tokens, `0` misclicks, `4` PII leaks (`0.010372 RMB` est.).
-  - **`winpercept`**: **`4/4` completed (`100%`)**, **`4,954 B`**, **`1,218` est. tokens**, **`0` misclicks**, **`0` PII leaks** (`0.002436 RMB` est.).
+- **`v2.1.0` P2 Real-World Multi-App Autonomous Loop (`eval/real_world_bench.py`)**: **`REAL_WORLD_P2_PASS` `5/5`** (`deterministic_autonomous_loop_no_llm_api`, zero fabricated LLM scores): **`457.97 ms` total**, `9,655 B` (`2,414` est. tokens) vs est. `17,720 B` naive UIA / `623,748 B` screenshot, `5` autonomous recoveries, `0` PII leaks, `0` misclicks.
+- **`Layer A` Deterministic Micro-Benchmarks (`eval/layer_a_bench.py --iterations 20 --strict`)**: **PASS** (`v2.1.0`, `6/6` benchmark groups against `target/release/winpercept.exe`):
+  - `observe --mode full` (`N=20`): `155.767 ms` P50 (`188.387 ms` P95), max `2,337 B` / `30` nodes (`100.0%` within `4,096 B` / `40` nodes).
+  - `observe --mode diff` (`N=10`): `163.713 ms` P50 (`169.666 ms` P95), max `295 B` (`100.0%` diff mode; stationary `CanvasFixture` clean-diff cache hit **`0.65 ms` P50** in `v210_comparison_latest.md`).
+  - `CanvasFixture` `observe` (`28.475 ms` P50, `max_quality=0.1`, `100.0%` `escalate_ocr`) & `V1Ocr` (**`105.373 ms` P50**, `image_b64=None`, `0` PII leaks).
+  - `7-Gate` refusals (`N=20`): `163.171 ms` P50 (`10/10` occluded, `10/10` unstable, `0` misclicks, `0` PII leaks); `takeover_freeze_latency = 0.0 ms` (`0` stuck modifiers).
+  - `flight_recorder`: `+55.3 ms` P50 overhead (`248.502 ms` off vs. `303.804 ms` on), `24.073 ms` zip export (`77,062 B`, `20` events, `zip_valid=True`, `0` zip PII leaks).
+- **`Layer B` 4-Way Ablation (`eval/layer_b_ablation.py --mode offline --strict`)**: **`execution_mode: offline_harness_verified`** (`projected_cost_rmb = 0.023716 <= 50.00 RMB` budget guard, zero fabricated live LLM scores):
+  - `pure_screenshot`: `0/4` completed, `80,296 B`, `5,456` est. tokens, `68.25 ms` avg, `0` misclicks, `3` PII leaks (`0.010912 RMB` est.).
+  - `naive_full_uia`: `0/4` completed, `20,754 B`, `5,186` est. tokens, `328.52 ms` avg, `0` misclicks, `4` PII leaks (`0.010372 RMB` est.).
+  - `winpercept_v2.0.1`: `4/4` completed, `4,949 B`, `1,216` est. tokens, `545.74 ms` avg, `0` misclicks, `0` PII leaks (`0.002432 RMB` est.).
+  - **`winpercept_v2.1.0`**: **`4/4` completed (`100%`)**, **`4,949 B`**, **`1,216` est. tokens**, **`364.85 ms` avg (`-33.1%` vs `v2.0.1`)**, **`0` misclicks**, **`0` PII leaks** (`0.002432 RMB` est.).
 
-See [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHANGELOG.md), and [`SECURITY.md`](./SECURITY.md) for full details.
+See [`docs/RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md), [`docs/RELEASE_v1.0.0.md`](./docs/RELEASE_v1.0.0.md), [`CHANGELOG.md`](./CHANGELOG.md), and [`SECURITY.md`](./SECURITY.md) for full details.
 
 ---
 
@@ -320,6 +345,7 @@ winpercept/
 - [x] **`v2.0.0-alpha.1` (published Pre-release on `4950ff4`)**: `ConsentBroker` + native consent dialog + Windows Sandbox bridge, capture-bound relative clicking (`16x16` tile `dHash`), CDP `list_frames`/`frame_id`/`trusted_input`, MV3 `browser_ext` (`native-host`), `MSAA` fallback, optional local `ONNX` sidecar pipe, extended `ch-sys` write ops (`GetFinalPathNameByHandleW` + reparse guard), `Office COM` (`Word`/`PowerPoint`/`WPS`) STA + `PowerPoint` serde fix, and Python SDK `2.0.0a1` (`156/156` Rust on `main`, `7/7` SDK, `12/12` Stage 4–5 live, `10/10` CDP, `10/10` MV3, live `edge://extensions` shadow-DOM G1 fix verified, `S1 15/15`, `S2 8/8`, `S3 5/6`, `S4 8/9`, `Layer A 6/6`)
 - [x] **`v2.0.0-beta.1` (published Pre-release on `2753136`)**: G1 shadow-DOM limits + O(1) `RuntimeId` fast-path (live-verified `G1_EDGE_PASS` on `edge://extensions` `e84`), dynamic `build_release.ps1` version, workspace `2.0.0-beta.1`, Python SDK `2.0.0b1`, `Windows CI` `51040866586` & `release.yml` `51042908767` PASS
 - [x] **`v2.0.0` GA**: Closed `WP-049` (`v: 2` DOM fingerprint in `cdp.rs` + `content_helpers.js`), hardened sandbox bridge (`bridge.rs`), fixed hidden PowerPoint `Item(1)` fallback (`office.rs`), added model-agnostic `sdks/python/winpercept/planner.py` + `eval/real_world_bench.py` (`5/5` PASS), bumped workspace & Python SDK to `2.0.0`, and refreshed `SECURITY.md` / `CHANGELOG.md` (`158/158` Rust, `12/12` SDK, P0/P1 live probes PASS; `SignPath.io` `WP-009` deferred, `WindowsSandbox.exe` & `WPS` `KWPS`/`KWPP` absent on verification host)
+- [x] **`v2.1.0` Lossless Speedup & Playbook Replay (`Latest`)**: Per-HWND non-location settle + verified-readback early-exit, TLS `UiaSession`/`RuntimeId`/leaf pruning/clean-diff fast-path, `D3D11Device`/`OcrEngine` cache, `batch` `skip_delta`, zero-dep JSON `PlaybookRunner`, and 4-way speed/token benchmark suite (`eval/bench_v210_comparison.py`, [`RELEASE_v2.1.0.md`](./docs/RELEASE_v2.1.0.md); `162/162` Rust, `16/16` SDK, `S1 15/15`, `Layer A 6/6`, `Layer B 4/4`, `real_world_bench 5/5`)
 
 ---
 

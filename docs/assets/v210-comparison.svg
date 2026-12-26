@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="WinPercept v2.1.0 Speed and Token Benchmark Comparison">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+  </defs>
+  <rect width="1120" height="620" rx="14" fill="url(#bgGrad)" stroke="#30363d" stroke-width="1.5"/>
+  <text x="36" y="42" fill="#f0f6fc" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700">WinPercept v2.1.0 — Same-Host Speed &amp; Token Benchmark</text>
+  <text x="36" y="64" fill="#8b949e" font-family="Consolas, monospace" font-size="12">Measured locally (Windows 11) | Zero fabricated LLM scores | Generated 2026-12-26T06:44:44Z</text>
+  <rect x="838" y="24" width="246" height="32" rx="16" fill="#0f2f21" stroke="#2ea043" stroke-width="1.2"/>
+  <text x="961" y="44" text-anchor="middle" fill="#3fb950" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">0 Misclicks • 0 PII Leaks • G1-G7 Intact</text>
+  <rect x="30" y="88" width="526" height="476" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <text x="50" y="116" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">1. Latency Speedup (P50 ms — Lower is Faster)</text>
+  <rect x="50" y="128" width="12" height="10" rx="2" fill="#64748b"/>
+  <text x="68" y="137" fill="#c9d1d9" font-family="Segoe UI, Arial, sans-serif" font-size="11">v2.0.1 baseline</text>
+  <rect x="172" y="128" width="12" height="10" rx="2" fill="#3fb950"/>
+  <text x="190" y="137" fill="#c9d1d9" font-family="Segoe UI, Arial, sans-serif" font-size="11">v2.1.0 lossless speedup</text>
+  <text x="176" y="184" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="11.5">set_value (txtNotes)</text>
+  <rect x="186" y="166" width="216.0" height="13" rx="3" fill="#64748b"/>
+  <text x="408.0" y="177" fill="#8b949e" font-family="Consolas, monospace" font-size="10.5">374.8 ms</text>
+  <rect x="186" y="183" width="9.4" height="13" rx="3" fill="#3fb950"/>
+  <text x="201.4" y="194" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.5" font-weight="700">16.31 ms</text>
+  <text x="538" y="186" text-anchor="end" fill="#3fb950" font-family="Consolas, monospace" font-size="11.5" font-weight="700">22.98x</text>
+  <text x="176" y="232" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="11.5">canvas diff (clean)</text>
+  <rect x="186" y="214" width="216.0" height="13" rx="3" fill="#64748b"/>
+  <text x="408.0" y="225" fill="#8b949e" font-family="Consolas, monospace" font-size="10.5">21.5 ms</text>
+  <rect x="186" y="231" width="6.5" height="13" rx="3" fill="#3fb950"/>
+  <text x="198.5" y="242" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.5" font-weight="700">0.65 ms</text>
+  <text x="538" y="234" text-anchor="end" fill="#3fb950" font-family="Consolas, monospace" font-size="11.5" font-weight="700">33.06x</text>
+  <text x="176" y="280" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="11.5">act(click) default</text>
+  <rect x="186" y="262" width="216.0" height="13" rx="3" fill="#64748b"/>
+  <text x="408.0" y="273" fill="#8b949e" font-family="Consolas, monospace" font-size="10.5">371.9 ms</text>
+  <rect x="186" y="279" width="53.6" height="13" rx="3" fill="#3fb950"/>
+  <text x="245.6" y="290" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.5" font-weight="700">92.20 ms</text>
+  <text x="538" y="282" text-anchor="end" fill="#3fb950" font-family="Consolas, monospace" font-size="11.5" font-weight="700">4.03x</text>
+  <text x="176" y="328" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="11.5">act(click) pointer</text>
+  <rect x="186" y="310" width="216.0" height="13" rx="3" fill="#64748b"/>
+  <text x="408.0" y="321" fill="#8b949e" font-family="Consolas, monospace" font-size="10.5">468.2 ms</text>
+  <rect x="186" y="327" width="86.0" height="13" rx="3" fill="#3fb950"/>
+  <text x="278.0" y="338" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.5" font-weight="700">186.33 ms</text>
+  <text x="538" y="330" text-anchor="end" fill="#3fb950" font-family="Consolas, monospace" font-size="11.5" font-weight="700">2.51x</text>
+  <text x="176" y="376" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="11.5">canvas v1_ocr</text>
+  <rect x="186" y="358" width="216.0" height="13" rx="3" fill="#64748b"/>
+  <text x="408.0" y="369" fill="#8b949e" font-family="Consolas, monospace" font-size="10.5">329.4 ms</text>
+  <rect x="186" y="375" width="92.8" height="13" rx="3" fill="#3fb950"/>
+  <text x="284.8" y="386" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.5" font-weight="700">141.57 ms</text>
+  <text x="538" y="378" text-anchor="end" fill="#3fb950" font-family="Consolas, monospace" font-size="11.5" font-weight="700">2.33x</text>
+  <text x="176" y="424" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="11.5">canvas visual_act</text>
+  <rect x="186" y="406" width="216.0" height="13" rx="3" fill="#64748b"/>
+  <text x="408.0" y="417" fill="#8b949e" font-family="Consolas, monospace" font-size="10.5">511.7 ms</text>
+  <rect x="186" y="423" width="64.7" height="13" rx="3" fill="#3fb950"/>
+  <text x="256.7" y="434" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.5" font-weight="700">153.23 ms</text>
+  <text x="538" y="426" text-anchor="end" fill="#3fb950" font-family="Consolas, monospace" font-size="11.5" font-weight="700">3.34x</text>
+  <text x="176" y="472" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="11.5">batch(5) skip_delta</text>
+  <rect x="186" y="454" width="216.0" height="13" rx="3" fill="#64748b"/>
+  <text x="408.0" y="465" fill="#8b949e" font-family="Consolas, monospace" font-size="10.5">2182.9 ms</text>
+  <rect x="186" y="471" width="51.7" height="13" rx="3" fill="#3fb950"/>
+  <text x="243.7" y="482" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.5" font-weight="700">522.68 ms</text>
+  <text x="538" y="474" text-anchor="end" fill="#3fb950" font-family="Consolas, monospace" font-size="11.5" font-weight="700">4.18x</text>
+  <text x="176" y="520" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="11.5">Playbook 5-step*</text>
+  <rect x="186" y="502" width="216.0" height="13" rx="3" fill="#64748b"/>
+  <text x="408.0" y="513" fill="#8b949e" font-family="Consolas, monospace" font-size="10.5">2715.3 ms</text>
+  <rect x="186" y="519" width="42.0" height="13" rx="3" fill="#3fb950"/>
+  <text x="234.0" y="530" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.5" font-weight="700">528.35 ms</text>
+  <text x="538" y="522" text-anchor="end" fill="#3fb950" font-family="Consolas, monospace" font-size="11.5" font-weight="700">5.14x</text>
+  <text x="50" y="551" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="10.5">*Bars scaled per row for readability. Playbook 5-step compared against v2.0.1 seq observe+query+act.</text>
+  <rect x="572" y="88" width="518" height="476" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+  <text x="592" y="116" fill="#38bdf8" font-family="Segoe UI, Arial, sans-serif" font-size="15" font-weight="700">2. Context Token Cost (Lower is Cheaper)</text>
+  <text x="592" y="142" fill="#c9d1d9" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">A. 5-Step TrapFixture Task (Total Est. Tokens)</text>
+  <text x="740" y="172" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">Pure Screenshot (5x)</text>
+  <rect x="748" y="160" width="101.6" height="15" rx="3" fill="#f43f5e"/>
+  <text x="855.6" y="172" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">2,510</text>
+  <text x="1074" y="172" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">3 PII | 0% ver.</text>
+  <text x="740" y="201" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">Naive Full-UIA (5x)</text>
+  <rect x="748" y="189" width="134.5" height="15" rx="3" fill="#f59e0b"/>
+  <text x="888.5" y="201" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">3,325</text>
+  <text x="1074" y="201" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">3 PII | 0% ver.</text>
+  <text x="740" y="230" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">v2.1.0 seq (15 turns)</text>
+  <rect x="748" y="218" width="136.0" height="15" rx="3" fill="#818cf8"/>
+  <text x="890.0" y="230" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">3,361</text>
+  <text x="1074" y="230" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">0 PII | 100% ver.</text>
+  <text x="740" y="259" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">v2.0.1 batch (3 turns)</text>
+  <rect x="748" y="247" width="41.0" height="15" rx="3" fill="#64748b"/>
+  <text x="795.0" y="259" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">1,013</text>
+  <text x="1074" y="259" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">0 PII | 100% ver.</text>
+  <text x="740" y="288" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">v2.1.0 batch skip_delta</text>
+  <rect x="748" y="276" width="38.2" height="15" rx="3" fill="#38bdf8"/>
+  <text x="792.2" y="288" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">943</text>
+  <text x="1074" y="288" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">0 PII | 100% ver.</text>
+  <text x="740" y="317" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">v2.1.0 Playbook (0 LLM)</text>
+  <rect x="748" y="305" width="4.0" height="15" rx="3" fill="#3fb950"/>
+  <text x="758.0" y="317" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">95</text>
+  <text x="1074" y="317" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">0 PII | 100% ver.</text>
+  <line x1="592" y1="342" x2="1070" y2="342" stroke="#30363d" stroke-width="1"/>
+  <text x="592" y="366" fill="#c9d1d9" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">B. Layer B 4-Task Suite (Total Est. Tokens &amp; Completion)</text>
+  <text x="740" y="398" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">Pure Screenshot</text>
+  <rect x="748" y="386" width="136.0" height="15" rx="3" fill="#f43f5e"/>
+  <text x="890.0" y="398" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">5,456</text>
+  <text x="1074" y="398" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">0/4 | 3 PII</text>
+  <text x="740" y="430" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">Naive Full-UIA</text>
+  <rect x="748" y="418" width="129.3" height="15" rx="3" fill="#f59e0b"/>
+  <text x="883.3" y="430" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">5,186</text>
+  <text x="1074" y="430" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">0/4 | 4 PII</text>
+  <text x="740" y="462" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">WinPercept v2.0.1</text>
+  <rect x="748" y="450" width="30.3" height="15" rx="3" fill="#64748b"/>
+  <text x="784.3" y="462" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">1,216</text>
+  <text x="1074" y="462" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">4/4 | 0 PII</text>
+  <text x="740" y="494" text-anchor="end" fill="#e6edf3" font-family="Consolas, monospace" font-size="10.2">WinPercept v2.1.0</text>
+  <rect x="748" y="482" width="30.3" height="15" rx="3" fill="#3fb950"/>
+  <text x="784.3" y="494" fill="#f0f6fc" font-family="Consolas, monospace" font-size="10.2" font-weight="700">1,216</text>
+  <text x="1074" y="494" text-anchor="end" fill="#8b949e" font-family="Consolas, monospace" font-size="9.5">4/4 | 0 PII</text>
+  <text x="592" y="534" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">Tokens: ceil(UTF-8 bytes / 4) for text; (W*H)//750 + 120 for PNG images.</text>
+  <text x="592" y="551" fill="#8b949e" font-family="Segoe UI, Arial, sans-serif" font-size="10.2">PlaybookRunner executes locally with 0 mid-task LLM turns (report JSON only).</text>
+  <text x="36" y="594" fill="#8b949e" font-family="Consolas, monospace" font-size="11">Reproduce: python eval/bench_v210_comparison.py --baseline-bin &lt;v2.0.1.exe&gt; --new-bin target/release/winpercept.exe --strict</text>
+  <text x="1084" y="594" text-anchor="end" fill="#38bdf8" font-family="Consolas, monospace" font-size="11">Apache-2.0 • github.com/5655-hu/winpercept</text>
+</svg>

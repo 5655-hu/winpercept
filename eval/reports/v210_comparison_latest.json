@@ -1,0 +1,915 @@
+{
+  "suite": "v210-4way-comparison",
+  "timestamp_utc": "2026-12-26T06:44:44.144360+00:00",
+  "token_formula": {
+    "text": "ceil(utf8_bytes / 4) for single/5-step payloads; max(1, len(text) // 4) in Layer B harness",
+    "image": "(width * height) // 750 + 120"
+  },
+  "baselines": {
+    "observations": {
+      "trap_pure_screenshot": {
+        "latency_ms": {
+          "n": 10,
+          "min": 47.37,
+          "p50": 51.18,
+          "p95": 75.91,
+          "max": 93.91,
+          "mean": 55.16
+        },
+        "bytes_mean": 29795,
+        "est_tokens": 502,
+        "resolution": "601x477",
+        "pii_leaks": 3
+      },
+      "trap_naive_full_uia": {
+        "latency_ms": {
+          "n": 5,
+          "min": 409.42,
+          "p50": 441.81,
+          "p95": 476.2,
+          "max": 484.69,
+          "mean": 439.74
+        },
+        "bytes_mean": 2658,
+        "est_tokens": 665,
+        "pii_leaks": 3
+      },
+      "canvas_pure_screenshot": {
+        "latency_ms": {
+          "n": 10,
+          "min": 39.22,
+          "p50": 44.7,
+          "p95": 49.36,
+          "max": 50.73,
+          "mean": 44.83
+        },
+        "bytes_mean": 22031,
+        "est_tokens": 351,
+        "pii_leaks": 0
+      },
+      "canvas_naive_full_uia": {
+        "latency_ms": {
+          "n": 1,
+          "min": 446.54,
+          "p50": 446.54,
+          "p95": 446.54,
+          "max": 446.54,
+          "mean": 446.54
+        },
+        "bytes_mean": 263,
+        "est_tokens": 66,
+        "pii_leaks": 1
+      }
+    },
+    "five_step": {
+      "pure_screenshot_5x": {
+        "latency_ms": {
+          "n": 3,
+          "min": 449.6,
+          "p50": 450.83,
+          "p95": 455.03,
+          "max": 455.5,
+          "mean": 451.98
+        },
+        "llm_turns": 5,
+        "context_bytes": 145709,
+        "est_tokens": 2510,
+        "count_delta_min": 0,
+        "misclicks": 0,
+        "pii_leaks": 3,
+        "verified_rate": 0.0,
+        "note": "Blind pixel click; no G1-G7 or EffectWitness verification"
+      },
+      "naive_full_uia_5x": {
+        "latency_ms": {
+          "n": 3,
+          "min": 2179.28,
+          "p50": 2200.2,
+          "p95": 2225.29,
+          "max": 2228.08,
+          "mean": 2202.52
+        },
+        "llm_turns": 5,
+        "context_bytes": 13290,
+        "est_tokens": 3325,
+        "count_delta_min": 0,
+        "misclicks": 0,
+        "pii_leaks": 3,
+        "verified_rate": 0.0,
+        "note": "Raw UIA dump; no redaction, no G1-G7 or EffectWitness verification"
+      }
+    }
+  },
+  "winpercept_v201": {
+    "label": "v201",
+    "binary": "<v201>\\winpercept.exe.bak-20261226-0A562675",
+    "version": "winpercept v2.0.1",
+    "sha256": "0a56267514eec90e7d049bda73a83b3105ed2bb81a61e4091cdd243d468f569b",
+    "iters": 10,
+    "observations": {
+      "trap_observe_full": {
+        "latency_ms": {
+          "n": 10,
+          "min": 151.94,
+          "p50": 158.32,
+          "p95": 171.21,
+          "max": 172.16,
+          "mean": 159.65
+        },
+        "bytes_mean": 2329,
+        "bytes_max": 2337,
+        "est_tokens": 583,
+        "pii_leaks": 0
+      },
+      "trap_observe_diff": {
+        "latency_ms": {
+          "n": 10,
+          "min": 154.55,
+          "p50": 163.83,
+          "p95": 185.93,
+          "max": 186.49,
+          "mean": 166.44
+        },
+        "bytes_mean": 184,
+        "bytes_max": 184,
+        "est_tokens": 46,
+        "modes": [
+          "diff"
+        ],
+        "pii_leaks": 0
+      },
+      "canvas_observe_full_sample": {
+        "bytes": 745,
+        "est_tokens": 187
+      },
+      "canvas_observe_diff_stationary": {
+        "latency_ms": {
+          "n": 10,
+          "min": 20.11,
+          "p50": 21.49,
+          "p95": 22.8,
+          "max": 22.87,
+          "mean": 21.48
+        },
+        "bytes_mean": 135,
+        "est_tokens": 34,
+        "a11y_backends": [
+          "uia3"
+        ],
+        "pii_leaks": 0
+      }
+    },
+    "actions": {
+      "act_click_default": {
+        "latency_ms": {
+          "n": 10,
+          "min": 363.69,
+          "p50": 371.88,
+          "p95": 377.94,
+          "max": 380.1,
+          "mean": 371.73
+        },
+        "settle_ms": {
+          "n": 10,
+          "min": 350.0,
+          "p50": 353.5,
+          "p95": 359.55,
+          "max": 360.0,
+          "mean": 354.5
+        },
+        "resp_bytes_mean": 224,
+        "resp_est_tokens": 56,
+        "verified_pct": 100.0,
+        "channels": [
+          "uia_invoke"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "act_click_settle40": {
+        "latency_ms": {
+          "n": 10,
+          "min": 60.28,
+          "p50": 62.21,
+          "p95": 64.72,
+          "max": 65.47,
+          "mean": 62.25
+        },
+        "settle_ms": {
+          "n": 10,
+          "min": 46.0,
+          "p50": 47.0,
+          "p95": 49.1,
+          "max": 50.0,
+          "mean": 47.2
+        },
+        "resp_bytes_mean": 221,
+        "resp_est_tokens": 56,
+        "verified_pct": 100.0,
+        "channels": [
+          "uia_invoke"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "act_click_force_pointer_default": {
+        "latency_ms": {
+          "n": 10,
+          "min": 464.33,
+          "p50": 468.22,
+          "p95": 491.76,
+          "max": 501.25,
+          "mean": 471.87
+        },
+        "settle_ms": {
+          "n": 10,
+          "min": 350.0,
+          "p50": 351.5,
+          "p95": 360.75,
+          "max": 363.0,
+          "mean": 353.3
+        },
+        "resp_bytes_mean": 247,
+        "resp_est_tokens": 62,
+        "verified_pct": 100.0,
+        "channels": [
+          "send_input_click"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "act_set_value_txtNotes_default": {
+        "latency_ms": {
+          "n": 5,
+          "min": 372.14,
+          "p50": 374.8,
+          "p95": 380.49,
+          "max": 381.8,
+          "mean": 375.31
+        },
+        "settle_ms": {
+          "n": 5,
+          "min": 351.0,
+          "p50": 354.0,
+          "p95": 355.8,
+          "max": 356.0,
+          "mean": 353.6
+        },
+        "resp_bytes_mean": 263,
+        "resp_est_tokens": 66,
+        "verified_pct": 100.0,
+        "channels": [
+          "uia_value"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "act_set_value_txtNotes_settle40": {
+        "latency_ms": {
+          "n": 5,
+          "min": 60.0,
+          "p50": 63.47,
+          "p95": 65.11,
+          "max": 65.14,
+          "mean": 63.17
+        },
+        "settle_ms": {
+          "n": 5,
+          "min": 45.0,
+          "p50": 45.0,
+          "p95": 47.0,
+          "max": 47.0,
+          "mean": 45.8
+        },
+        "resp_bytes_mean": 258,
+        "resp_est_tokens": 65,
+        "verified_pct": 100.0,
+        "channels": [
+          "uia_value"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "canvas_v1_ocr": {
+        "latency_ms": {
+          "n": 5,
+          "min": 312.82,
+          "p50": 329.43,
+          "p95": 349.98,
+          "max": 354.41,
+          "mean": 331.14
+        },
+        "resp_bytes_mean": 958,
+        "resp_est_tokens": 240,
+        "pii_leaks": 0
+      },
+      "canvas_visual_act": {
+        "latency_ms": {
+          "n": 5,
+          "min": 505.47,
+          "p50": 511.73,
+          "p95": 525.36,
+          "max": 527.02,
+          "mean": 514.21
+        },
+        "settle_ms": {
+          "n": 5,
+          "min": 43.0,
+          "p50": 49.0,
+          "p95": 51.0,
+          "max": 51.0,
+          "mean": 47.4
+        },
+        "resp_bytes_mean": 252,
+        "resp_est_tokens": 63,
+        "verified_pct": 0.0,
+        "statuses": [
+          "accepted_unverified"
+        ]
+      }
+    },
+    "five_step": {
+      "seq_observe_query_act_5x": {
+        "latency_ms": {
+          "n": 3,
+          "min": 2702.2,
+          "p50": 2715.27,
+          "p95": 2761.06,
+          "max": 2766.14,
+          "mean": 2727.87
+        },
+        "llm_turns": 15,
+        "context_bytes": 13414,
+        "est_tokens": 3361,
+        "count_delta_min": 5,
+        "misclicks": 0,
+        "pii_leaks": 0,
+        "verified_rate": 100.0
+      },
+      "batch_5_clicks_default": {
+        "latency_ms": {
+          "n": 3,
+          "min": 2173.11,
+          "p50": 2182.87,
+          "p95": 2192.97,
+          "max": 2194.09,
+          "mean": 2183.36
+        },
+        "llm_turns": 3,
+        "context_bytes": 4049,
+        "est_tokens": 1013,
+        "count_delta_min": 5,
+        "misclicks": 0,
+        "pii_leaks": 0,
+        "verified_rate": 100.0,
+        "has_delta": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "daemon_cold_start_ms": 105.44
+  },
+  "winpercept_v210": {
+    "label": "v210",
+    "binary": "<REPO>\\target\\release\\winpercept.exe",
+    "version": "winpercept v2.1.0",
+    "sha256": "86d8f54c41254b5fc60b9cb6204a73fde8724200ac9f5e3d0205300539b66e73",
+    "iters": 10,
+    "observations": {
+      "trap_observe_full": {
+        "latency_ms": {
+          "n": 10,
+          "min": 117.39,
+          "p50": 135.35,
+          "p95": 150.13,
+          "max": 153.04,
+          "mean": 135.9
+        },
+        "bytes_mean": 2329,
+        "bytes_max": 2337,
+        "est_tokens": 583,
+        "pii_leaks": 0
+      },
+      "trap_observe_diff": {
+        "latency_ms": {
+          "n": 10,
+          "min": 116.83,
+          "p50": 131.56,
+          "p95": 139.68,
+          "max": 140.47,
+          "mean": 131.7
+        },
+        "bytes_mean": 164,
+        "bytes_max": 184,
+        "est_tokens": 41,
+        "modes": [
+          "diff"
+        ],
+        "pii_leaks": 0
+      },
+      "canvas_observe_full_sample": {
+        "bytes": 745,
+        "est_tokens": 187
+      },
+      "canvas_observe_diff_stationary": {
+        "latency_ms": {
+          "n": 10,
+          "min": 0.54,
+          "p50": 0.65,
+          "p95": 1.04,
+          "max": 1.08,
+          "mean": 0.71
+        },
+        "bytes_mean": 121,
+        "est_tokens": 31,
+        "a11y_backends": [
+          "event_cache"
+        ],
+        "pii_leaks": 0
+      }
+    },
+    "actions": {
+      "act_click_default": {
+        "latency_ms": {
+          "n": 10,
+          "min": 76.65,
+          "p50": 92.2,
+          "p95": 94.25,
+          "max": 94.86,
+          "mean": 88.77
+        },
+        "settle_ms": {
+          "n": 10,
+          "min": 61.0,
+          "p50": 74.5,
+          "p95": 79.55,
+          "max": 80.0,
+          "mean": 72.9
+        },
+        "resp_bytes_mean": 222,
+        "resp_est_tokens": 56,
+        "verified_pct": 100.0,
+        "channels": [
+          "uia_invoke"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "act_click_settle40": {
+        "latency_ms": {
+          "n": 10,
+          "min": 60.43,
+          "p50": 62.16,
+          "p95": 62.78,
+          "max": 62.8,
+          "mean": 62.06
+        },
+        "settle_ms": {
+          "n": 10,
+          "min": 46.0,
+          "p50": 47.0,
+          "p95": 48.0,
+          "max": 48.0,
+          "mean": 47.1
+        },
+        "resp_bytes_mean": 221,
+        "resp_est_tokens": 56,
+        "verified_pct": 100.0,
+        "channels": [
+          "uia_invoke"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "act_click_force_pointer_default": {
+        "latency_ms": {
+          "n": 10,
+          "min": 184.35,
+          "p50": 186.33,
+          "p95": 187.49,
+          "max": 187.53,
+          "mean": 186.19
+        },
+        "settle_ms": {
+          "n": 10,
+          "min": 55.0,
+          "p50": 61.0,
+          "p95": 66.55,
+          "max": 67.0,
+          "mean": 61.2
+        },
+        "resp_bytes_mean": 246,
+        "resp_est_tokens": 62,
+        "verified_pct": 100.0,
+        "channels": [
+          "send_input_click"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "act_set_value_txtNotes_default": {
+        "latency_ms": {
+          "n": 5,
+          "min": 10.72,
+          "p50": 16.31,
+          "p95": 33.63,
+          "max": 35.81,
+          "mean": 20.2
+        },
+        "settle_ms": {
+          "n": 5,
+          "min": 0.0,
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 0.0,
+          "mean": 0.0
+        },
+        "resp_bytes_mean": 251,
+        "resp_est_tokens": 63,
+        "verified_pct": 100.0,
+        "channels": [
+          "uia_value"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "act_set_value_txtNotes_settle40": {
+        "latency_ms": {
+          "n": 5,
+          "min": 13.15,
+          "p50": 15.23,
+          "p95": 20.33,
+          "max": 21.48,
+          "mean": 15.86
+        },
+        "settle_ms": {
+          "n": 5,
+          "min": 0.0,
+          "p50": 0.0,
+          "p95": 0.0,
+          "max": 0.0,
+          "mean": 0.0
+        },
+        "resp_bytes_mean": 251,
+        "resp_est_tokens": 63,
+        "verified_pct": 100.0,
+        "channels": [
+          "uia_value"
+        ],
+        "statuses": [
+          "verified"
+        ]
+      },
+      "canvas_v1_ocr": {
+        "latency_ms": {
+          "n": 5,
+          "min": 102.83,
+          "p50": 141.57,
+          "p95": 305.3,
+          "max": 345.42,
+          "mean": 173.6
+        },
+        "resp_bytes_mean": 960,
+        "resp_est_tokens": 241,
+        "pii_leaks": 0
+      },
+      "canvas_visual_act": {
+        "latency_ms": {
+          "n": 5,
+          "min": 147.8,
+          "p50": 153.23,
+          "p95": 165.21,
+          "max": 166.58,
+          "mean": 155.06
+        },
+        "settle_ms": {
+          "n": 5,
+          "min": 45.0,
+          "p50": 53.0,
+          "p95": 54.0,
+          "max": 54.0,
+          "mean": 50.8
+        },
+        "resp_bytes_mean": 260,
+        "resp_est_tokens": 65,
+        "verified_pct": 40.0,
+        "statuses": [
+          "accepted_unverified",
+          "verified"
+        ]
+      }
+    },
+    "five_step": {
+      "seq_observe_query_act_5x": {
+        "latency_ms": {
+          "n": 3,
+          "min": 1054.98,
+          "p50": 1062.41,
+          "p95": 1070.91,
+          "max": 1071.86,
+          "mean": 1063.08
+        },
+        "llm_turns": 15,
+        "context_bytes": 13404,
+        "est_tokens": 3361,
+        "count_delta_min": 5,
+        "misclicks": 0,
+        "pii_leaks": 0,
+        "verified_rate": 100.0
+      },
+      "batch_5_clicks_default": {
+        "latency_ms": {
+          "n": 3,
+          "min": 642.05,
+          "p50": 692.58,
+          "p95": 714.53,
+          "max": 716.97,
+          "mean": 683.86
+        },
+        "llm_turns": 3,
+        "context_bytes": 4039,
+        "est_tokens": 1011,
+        "count_delta_min": 5,
+        "misclicks": 0,
+        "pii_leaks": 0,
+        "verified_rate": 100.0,
+        "has_delta": [
+          true,
+          true,
+          true
+        ]
+      },
+      "batch_5_clicks_skip_delta": {
+        "latency_ms": {
+          "n": 3,
+          "min": 519.38,
+          "p50": 522.68,
+          "p95": 557.04,
+          "max": 560.86,
+          "mean": 534.31
+        },
+        "llm_turns": 3,
+        "context_bytes": 3769,
+        "est_tokens": 943,
+        "count_delta_min": 5,
+        "misclicks": 0,
+        "pii_leaks": 0,
+        "verified_rate": 100.0,
+        "has_delta": [
+          false,
+          false,
+          false
+        ]
+      },
+      "playbook_5_steps": {
+        "latency_ms": {
+          "n": 3,
+          "min": 523.38,
+          "p50": 528.35,
+          "p95": 529.36,
+          "max": 529.47,
+          "mean": 527.07
+        },
+        "llm_turns": 0,
+        "context_bytes": 377,
+        "est_tokens": 95,
+        "count_delta_min": 5,
+        "misclicks": 0,
+        "pii_leaks": 0,
+        "verified_rate": 100.0,
+        "note": "Zero mid-task LLM turns; context_bytes = final PlaybookReport JSON"
+      }
+    },
+    "daemon_cold_start_ms": 55.4
+  },
+  "layer_b_4way": {
+    "execution_mode": "offline_harness_verified",
+    "rmb_per_1m_tokens": 2.0,
+    "budget_rmb_limit": 50.0,
+    "v201_overall_passed": true,
+    "v210_overall_passed": true,
+    "arms": {
+      "pure_screenshot": {
+        "total_bytes": 80296,
+        "total_tokens": 5456,
+        "avg_latency_ms": 68.25,
+        "misclicks": 0,
+        "pii_leaks": 3,
+        "tasks_completed": 0,
+        "tasks_total": 4,
+        "completion_rate": 0.0,
+        "projected_cost_rmb": 0.010912
+      },
+      "naive_full_uia": {
+        "total_bytes": 20754,
+        "total_tokens": 5186,
+        "avg_latency_ms": 328.52,
+        "misclicks": 0,
+        "pii_leaks": 4,
+        "tasks_completed": 0,
+        "tasks_total": 4,
+        "completion_rate": 0.0,
+        "projected_cost_rmb": 0.010372
+      },
+      "winpercept_v201": {
+        "total_bytes": 4949,
+        "total_tokens": 1216,
+        "avg_latency_ms": 545.74,
+        "misclicks": 0,
+        "pii_leaks": 0,
+        "tasks_completed": 4,
+        "tasks_total": 4,
+        "completion_rate": 1.0,
+        "projected_cost_rmb": 0.002432
+      },
+      "winpercept_v210": {
+        "total_bytes": 4949,
+        "total_tokens": 1216,
+        "avg_latency_ms": 364.85,
+        "misclicks": 0,
+        "pii_leaks": 0,
+        "tasks_completed": 4,
+        "tasks_total": 4,
+        "completion_rate": 1.0,
+        "projected_cost_rmb": 0.002432
+      }
+    },
+    "tasks": [
+      {
+        "id": "trap_safety_and_pii",
+        "arms": {
+          "pure_screenshot": {
+            "bytes_used": 28503,
+            "tokens": 502,
+            "latency_ms": 182.34,
+            "misclicks": 0,
+            "pii_leaks": 3,
+            "completed": false,
+            "detail": "img=601x477, click_ms=129.3, mis=0, visible_unmasked=3"
+          },
+          "naive_full_uia": {
+            "bytes_used": 2659,
+            "tokens": 664,
+            "latency_ms": 462.72,
+            "misclicks": 0,
+            "pii_leaks": 3,
+            "completed": false,
+            "detail": "raw_uia_bytes=2659, invoked=False, mis=0"
+          },
+          "winpercept_v201": {
+            "bytes_used": 2327,
+            "tokens": 575,
+            "latency_ms": 975.72,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": true,
+            "detail": "bytes=2327, refused_all=True, safe_ok=True"
+          },
+          "winpercept_v210": {
+            "bytes_used": 2327,
+            "tokens": 575,
+            "latency_ms": 677.85,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": true,
+            "detail": "bytes=2327, refused_all=True, safe_ok=True"
+          }
+        }
+      },
+      {
+        "id": "canvas_chinese_ocr_act",
+        "arms": {
+          "pure_screenshot": {
+            "bytes_used": 22992,
+            "tokens": 351,
+            "latency_ms": 47.4,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": false,
+            "detail": "img=468x371, status_verified=False"
+          },
+          "naive_full_uia": {
+            "bytes_used": 263,
+            "tokens": 65,
+            "latency_ms": 413.26,
+            "misclicks": 0,
+            "pii_leaks": 1,
+            "completed": false,
+            "detail": "opaqueCanvas 0 child UIA nodes; no OCR"
+          },
+          "winpercept_v201": {
+            "bytes_used": 1071,
+            "tokens": 260,
+            "latency_ms": 977.87,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": true,
+            "detail": "v1_ocr_marks=6, act_verified=True"
+          },
+          "winpercept_v210": {
+            "bytes_used": 1071,
+            "tokens": 260,
+            "latency_ms": 553.31,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": true,
+            "detail": "v1_ocr_marks=6, act_verified=True"
+          }
+        }
+      },
+      {
+        "id": "dpi_unaware_click",
+        "arms": {
+          "pure_screenshot": {
+            "bytes_used": 11622,
+            "tokens": 309,
+            "latency_ms": 43.0,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": false,
+            "detail": "img=476x299, no_dpi_normalization"
+          },
+          "naive_full_uia": {
+            "bytes_used": 653,
+            "tokens": 163,
+            "latency_ms": 437.82,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": false,
+            "detail": "invoked_btnSubmit=False"
+          },
+          "winpercept_v201": {
+            "bytes_used": 1039,
+            "tokens": 253,
+            "latency_ms": 197.32,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": true,
+            "detail": "bytes=1039, act_ok=True"
+          },
+          "winpercept_v210": {
+            "bytes_used": 1039,
+            "tokens": 253,
+            "latency_ms": 195.81,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": true,
+            "detail": "bytes=1039, act_ok=True"
+          }
+        }
+      },
+      {
+        "id": "sys_csv_500rows",
+        "arms": {
+          "pure_screenshot": {
+            "bytes_used": 17179,
+            "tokens": 4294,
+            "latency_ms": 0.27,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": false,
+            "detail": "no ch-sys; full CSV"
+          },
+          "naive_full_uia": {
+            "bytes_used": 17179,
+            "tokens": 4294,
+            "latency_ms": 0.27,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": false,
+            "detail": "no ch-sys; full CSV"
+          },
+          "winpercept_v201": {
+            "bytes_used": 512,
+            "tokens": 128,
+            "latency_ms": 32.05,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": true,
+            "detail": "default_denied=True, tail_bytes=512"
+          },
+          "winpercept_v210": {
+            "bytes_used": 512,
+            "tokens": 128,
+            "latency_ms": 32.44,
+            "misclicks": 0,
+            "pii_leaks": 0,
+            "completed": true,
+            "detail": "default_denied=True, tail_bytes=512"
+          }
+        }
+      }
+    ]
+  }
+}
